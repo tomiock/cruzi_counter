@@ -57,6 +57,38 @@ class NucleusDetection:
             payload["contour_xy"] = [[float(x), float(y)] for x, y in self.contour_xy]
         return payload
 
+    def move_to(self, x: float, y: float) -> None:
+        """Move the nucleus and keep its absolute-coordinate contour in sync."""
+        new_x = float(x)
+        new_y = float(y)
+        dx = new_x - float(self.x)
+        dy = new_y - float(self.y)
+        self.x = new_x
+        self.y = new_y
+        if self.contour_xy is not None:
+            self.contour_xy = [
+                (float(px) + dx, float(py) + dy) for px, py in self.contour_xy
+            ]
+
+    def resize_radius(self, radius: float) -> None:
+        """Set equivalent radius/area and scale any contour around the centroid."""
+        new_radius = float(radius)
+        old_radius = float(self.equiv_radius)
+        if self.contour_xy is not None:
+            if old_radius > 0.0:
+                factor = new_radius / old_radius
+                self.contour_xy = [
+                    (
+                        float(self.x) + (float(px) - float(self.x)) * factor,
+                        float(self.y) + (float(py) - float(self.y)) * factor,
+                    )
+                    for px, py in self.contour_xy
+                ]
+            else:
+                self.contour_xy = None
+        self.equiv_radius = new_radius
+        self.area = int(round(np.pi * new_radius * new_radius))
+
     @classmethod
     def from_dict(cls, d: dict) -> "NucleusDetection":
         contour_raw = d.get("contour_xy")

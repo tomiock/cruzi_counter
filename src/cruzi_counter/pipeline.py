@@ -158,6 +158,74 @@ class ImageAnalysisResult:
     membrane_unknown: bool = False
     border_warning: Optional[str] = None
 
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "_labels_geometry_key",
+            self._geometry_signature() if self.nuclei_labels is not None else None,
+        )
+
+    def __setattr__(self, name: str, value) -> None:
+        object.__setattr__(self, name, value)
+        if name == "nuclei_labels":
+            object.__setattr__(
+                self,
+                "_labels_geometry_key",
+                self._geometry_signature() if value is not None else None,
+            )
+        elif name in ("nuclei", "border_nuclei"):
+            object.__setattr__(self, "nuclei_labels", None)
+            object.__setattr__(self, "_labels_geometry_key", None)
+
+    def _geometry_signature(self) -> tuple:
+        def _item(item: NucleusDetection) -> tuple:
+            contour = None
+            if item.contour_xy is not None:
+                contour = tuple(
+                    (round(float(px), 3), round(float(py), 3))
+                    for px, py in item.contour_xy
+                )
+            return (
+                int(item.id),
+                round(float(item.x), 4),
+                round(float(item.y), 4),
+                int(item.area),
+                round(float(item.equiv_radius), 4),
+                round(float(item.solidity), 4),
+                contour,
+            )
+
+        return (
+            tuple(_item(n) for n in self.nuclei),
+            tuple(_item(b) for b in self.border_nuclei),
+        )
+
+    def labels_conform_to_geometry(self) -> bool:
+        """True when the cached label map (if any) matches current geometry."""
+        if self.nuclei_labels is None:
+            return True
+        return getattr(self, "_labels_geometry_key", None) == self._geometry_signature()
+
+    def invalidate_nuclei_labels(self) -> None:
+        """Drop cached labels after a geometry mutation (None cache is conforming)."""
+        self.nuclei_labels = None
+
+    def ensure_nuclei_labels(
+        self, config: DetectionConfig | None = None
+    ) -> Optional[np.ndarray]:
+        """Return geometry-conforming labels, re-rasterizing a stale/missing cache."""
+        if self.nuclei_labels is not None and self.labels_conform_to_geometry():
+            return self.nuclei_labels
+        self.invalidate_nuclei_labels()
+        shape = self._image_shape()
+        if shape is None:
+            return None
+        labels = rasterize_nuclei_labels(
+            self.nuclei, self.border_nuclei, shape, config
+        )
+        self.nuclei_labels = labels
+        return labels
+
     def _image_shape(self) -> Optional[tuple[int, int]]:
         if self.image_height > 0 and self.image_width > 0:
             return (int(self.image_height), int(self.image_width))
@@ -173,14 +241,9 @@ class ImageAnalysisResult:
         self.border_warning = diag.border_warning
 
     def recompute_association(self, config: DetectionConfig) -> ImageStats:
-        """Re-assign amastigotes using the same geometry/labels as initial analysis."""
+        """Re-assign amastigotes using labels conforming to current geometry."""
         shape = self._image_shape()
-        labels = self.nuclei_labels
-        if labels is None and shape is not None:
-            labels = rasterize_nuclei_labels(
-                self.nuclei, self.border_nuclei, shape, config
-            )
-            self.nuclei_labels = labels
+        labels = self.ensure_nuclei_labels(config)
         stats, diag = associate_parasites_to_cells(
             self.nuclei,
             self.parasites,
@@ -194,14 +257,18 @@ class ImageAnalysisResult:
         self._apply_association_diagnostics(diag)
         return self.stats
 
-    def recompute_stats_only(self) -> ImageStats:
-        """Recompute stats without altering existing assignments."""
+    def recompute_stats_only(
+        self, config: DetectionConfig | None = None
+    ) -> ImageStats:
+        """Recompute stats without altering assignments, syncing label geometry."""
+        self.ensure_nuclei_labels(config)
         self.stats = compute_stats(
             self.nuclei, self.parasites, border_nuclei=self.border_nuclei
         )
         return self.stats
 
-    def to_dict(self) -> dict:
+    def to_dict(self, config: DetectionConfig | None = None) -> dict:
+        self.ensure_nuclei_labels(config)
         payload = {
             "sample_id": self.sample_id,
             "condition": self.condition,
@@ -228,7 +295,9 @@ class ImageAnalysisResult:
         return payload
 
     @classmethod
-    def from_dict(cls, d: dict) -> "ImageAnalysisResult":
+    def from_dict(
+        cls, d: dict, config: DetectionConfig | None = None
+    ) -> "ImageAnalysisResult":
         if not isinstance(d, dict):
             raise ValueError(
                 f"Image result payload must be a JSON object, got {type(d).__name__}"
@@ -273,7 +342,7 @@ class ImageAnalysisResult:
             membrane_unknown=bool(d.get("membrane_unknown", False)),
             border_warning=d.get("border_warning"),
         )
-        res.recompute_stats_only()
+        res.recompute_stats_only(config)
         return res
 
 
@@ -298,7 +367,7 @@ class SessionData:
             "version": SESSION_VERSION,
             "root_dir": self.root_dir,
             "config": self.config.to_dict(),
-            "results": [r.to_dict() for r in self.results],
+            "results": [r.to_dict(config=self.config) for r in self.results],
             "errors": [[sample_id, message] for sample_id, message in self.errors],
             "cancelled": bool(self.cancelled),
         }
@@ -349,7 +418,7 @@ class SessionData:
         results: list[ImageAnalysisResult] = []
         for idx, raw_result in enumerate(results_raw):
             try:
-                results.append(ImageAnalysisResult.from_dict(raw_result))
+                results.append(ImageAnalysisResult.from_dict(raw_result, cfg))
             except ValueError as exc:
                 raise ValueError(f"Session result #{idx}: {exc}") from exc
         errors = [

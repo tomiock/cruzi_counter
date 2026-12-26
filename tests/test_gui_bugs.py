@@ -14,6 +14,7 @@ import pytest
 from PySide6.QtCore import QSettings, Qt, QThread
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
+from cruzi_counter.associate import associate_parasites_to_cells
 from cruzi_counter.config import DetectionConfig
 from cruzi_counter.gui import (
     BatchWorker,
@@ -21,7 +22,7 @@ from cruzi_counter.gui import (
     ExcelExportWorker,
 )
 from cruzi_counter.io_utils import ImageSet, discover_image_sets
-from cruzi_counter.nuclei import NucleusDetection
+from cruzi_counter.nuclei import NucleusDetection, rasterize_nuclei_labels
 from cruzi_counter.parasites import ParasiteDetection
 from cruzi_counter.pipeline import (
     ImageAnalysisResult,
@@ -100,6 +101,7 @@ def _make_result(
     parasites: list[ParasiteDetection] | None = None,
     border_nuclei: list[NucleusDetection] | None = None,
     reviewed: bool = False,
+    image_shape: tuple[int, int] | None = None,
 ) -> ImageAnalysisResult:
     candidate = tmp_path / f"{name}_CH1.tif"
     if not candidate.exists():
@@ -117,6 +119,8 @@ def _make_result(
         parasites=list(parasites or []),
         border_nuclei=list(border_nuclei or []),
         reviewed=reviewed,
+        image_height=image_shape[0] if image_shape is not None else 0,
+        image_width=image_shape[1] if image_shape is not None else 0,
     )
     res.recompute_stats_only()
     return res
@@ -1096,4 +1100,244 @@ def test_start_batch_folder_preserves_existing_session_config(
     assert window._worker is None
     assert prior_session.config == existing
     assert prior_session.config.nuclei_min_area == 100
+
+
+# ---------------------------------------------------------------------------
+# Ticket 07 review: GUI geometry edits must keep label geometry conforming
+# ---------------------------------------------------------------------------
+
+
+def _circle_contour(
+    cx: float, cy: float, radius: float, points: int = 24
+) -> list[tuple[float, float]]:
+    angles = np.linspace(0.0, 2.0 * np.pi, points, endpoint=False)
+    return [
+        (float(cx + radius * np.cos(a)), float(cy + radius * np.sin(a)))
+        for a in angles
+    ]
+
+
+def _assert_labels_match_geometry(
+    res: ImageAnalysisResult, cfg: DetectionConfig
+) -> None:
+    assert res.labels_conform_to_geometry()
+    assert res.nuclei_labels is not None
+    expected = rasterize_nuclei_labels(
+        res.nuclei,
+        res.border_nuclei,
+        (res.image_height, res.image_width),
+        cfg,
+    )
+    assert expected is not None
+    assert np.array_equal(res.nuclei_labels, expected)
+
+
+def test_gui_resize_nucleus_updates_labels_before_association_and_save(
+    window, tmp_path: Path
+):
+    cfg = DetectionConfig()
+    shape = (300, 300)
+    nucleus = _nuc(1, 150, 150, radius=10.0)
+    parasite = _ama(1, 240, 150)
+    res = _make_result(
+        tmp_path, nuclei=[nucleus], parasites=[parasite], image_shape=shape
+    )
+    res.recompute_association(cfg)
+    assert parasite.kind == "extracellular"
+    assert res.stats.n_amas == 0
+    stale_labels = res.nuclei_labels.copy()
+    assert res.nuclei_labels is not None
+
+    sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
+    window._load_session_object(sess, dirty=False)
+    window.current_index = 0
+    window._undo_stack.clear()
+
+    assert window.resize_nucleus(1, 20.0) is True
+    assert nucleus.equiv_radius == pytest.approx(30.0)
+    assert parasite.kind == "amastigote" and parasite.assigned_cell_id == 1
+    assert res.stats.n_amas == 1 and res.stats.n_cells_infected == 1
+    _assert_labels_match_geometry(res, cfg)
+
+    # With the new radius but the old cached disk labels, this geometry would
+    # still be out of range; proves the label refresh is what drives the fix.
+    resized_nucleus = _nuc(1, 150, 150, radius=30.0)
+    stale_parasite = _ama(99, 240, 150)
+    stale_stats = associate_parasites_to_cells(
+        [resized_nucleus],
+        [stale_parasite],
+        cfg,
+        nuclei_labels=stale_labels,
+        border_nuclei=res.border_nuclei,
+        image_shape=shape,
+    )
+    assert stale_stats.n_amas == 0
+    assert stale_parasite.kind == "extracellular"
+
+    session_path = tmp_path / "resize_roundtrip.json"
+    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
+    loaded = SessionData.load(session_path).results[0]
+    _assert_labels_match_geometry(loaded, cfg)
+    assert np.array_equal(loaded.nuclei_labels, res.nuclei_labels)
+    loaded.recompute_association(cfg)
+    assert loaded.stats.n_amas == 1 and loaded.stats.n_cells_infected == 1
+
+
+def test_gui_move_nucleus_updates_labels_before_association_save_and_undo(
+    window, tmp_path: Path
+):
+    cfg = DetectionConfig()
+    shape = (260, 420)
+    nucleus = _nuc(1, 100, 130, radius=20.0)
+    parasite = _ama(1, 260, 130)
+    res = _make_result(
+        tmp_path, nuclei=[nucleus], parasites=[parasite], image_shape=shape
+    )
+    res.recompute_association(cfg)
+    assert parasite.kind == "extracellular"
+    assert res.stats.n_amas == 0
+    stale_labels = res.nuclei_labels.copy()
+
+    sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
+    window._load_session_object(sess, dirty=False)
+    window.current_index = 0
+    window._undo_stack.clear()
+
+    assert window.move_item("nucleus", 1, 200, 130) is True
+    assert nucleus.x == pytest.approx(200.0)
+    assert parasite.kind == "amastigote" and parasite.assigned_cell_id == 1
+    assert res.stats.n_amas == 1 and res.stats.n_cells_infected == 1
+    _assert_labels_match_geometry(res, cfg)
+    assert res.nuclei_labels[130, 200] == 1
+    assert res.nuclei_labels[130, 100] == 0
+
+    moved_nucleus = _nuc(1, 200, 130, radius=20.0)
+    stale_parasite = _ama(99, 260, 130)
+    stale_stats = associate_parasites_to_cells(
+        [moved_nucleus],
+        [stale_parasite],
+        cfg,
+        nuclei_labels=stale_labels,
+        border_nuclei=res.border_nuclei,
+        image_shape=shape,
+    )
+    assert stale_stats.n_amas == 0
+    assert stale_parasite.kind == "extracellular"
+
+    session_path = tmp_path / "move_roundtrip.json"
+    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
+    loaded = SessionData.load(session_path).results[0]
+    _assert_labels_match_geometry(loaded, cfg)
+    assert np.array_equal(loaded.nuclei_labels, res.nuclei_labels)
+    loaded.recompute_association(cfg)
+    assert loaded.stats.n_amas == 1 and loaded.stats.n_cells_infected == 1
+
+    window._on_undo()
+    assert res.nuclei[0].x == pytest.approx(100.0)
+    assert res.parasites[0].kind == "extracellular"
+    _assert_labels_match_geometry(res, cfg)
+    assert res.nuclei_labels[130, 200] == 0
+    assert res.nuclei_labels[130, 100] == 1
+
+
+def test_gui_add_and_delete_nucleus_refresh_labels_and_session_roundtrip(
+    window, tmp_path: Path
+):
+    cfg = DetectionConfig()
+    shape = (300, 300)
+    existing = _nuc(1, 150, 150, radius=20.0)
+    parasite = _ama(1, 50, 50)
+    res = _make_result(
+        tmp_path, nuclei=[existing], parasites=[parasite], image_shape=shape
+    )
+    res.recompute_association(cfg)
+    assert parasite.kind == "extracellular"
+    assert res.stats.n_amas == 0
+
+    sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
+    window._load_session_object(sess, dirty=False)
+    window.current_index = 0
+    window._undo_stack.clear()
+
+    window.tool_buttons["add_nuc"].setChecked(True)
+    window._on_canvas_left_press(60.0, 50.0)
+    window._on_canvas_left_release(60.0, 50.0)
+    assert [n.id for n in res.nuclei] == [1, 2]
+    added = res.nuclei[-1]
+    assert added.x == pytest.approx(60.0) and added.y == pytest.approx(50.0)
+    assert parasite.kind == "amastigote" and parasite.assigned_cell_id == 2
+    assert res.stats.n_amas == 1 and res.stats.n_cells_infected == 1
+    _assert_labels_match_geometry(res, cfg)
+    assert res.nuclei_labels[50, 60] == 2
+
+    session_path = tmp_path / "add_roundtrip.json"
+    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
+    loaded = SessionData.load(session_path).results[0]
+    _assert_labels_match_geometry(loaded, cfg)
+    assert np.array_equal(loaded.nuclei_labels, res.nuclei_labels)
+    loaded.recompute_association(cfg)
+    assert loaded.stats.n_amas == 1 and loaded.stats.n_cells_infected == 1
+
+    window._on_canvas_right_click(75.0, 65.0)
+    assert [n.id for n in res.nuclei] == [1]
+    assert parasite.kind == "extracellular"
+    assert res.stats.n_amas == 0
+    _assert_labels_match_geometry(res, cfg)
+    assert np.all(res.nuclei_labels != 2)
+
+
+def test_gui_nucleus_contour_helpers_stay_synced_with_labels(
+    window, tmp_path: Path
+):
+    cfg = DetectionConfig()
+    shape = (260, 320)
+    nucleus = _nuc(1, 100, 100, radius=20.0)
+    nucleus.contour_xy = _circle_contour(100.0, 100.0, 20.0)
+    original_contour = list(nucleus.contour_xy)
+    res = _make_result(tmp_path, nuclei=[nucleus], image_shape=shape)
+    res.recompute_association(cfg)
+    window._load_session_object(
+        SessionData(root_dir=str(tmp_path), config=cfg, results=[res]),
+        dirty=False,
+    )
+    window.current_index = 0
+    window._undo_stack.clear()
+
+    assert window.resize_nucleus(1, 10.0) is True
+    for (ox, oy), (nx, ny) in zip(original_contour, nucleus.contour_xy):
+        assert nx == pytest.approx(100.0 + (ox - 100.0) * 1.5)
+        assert ny == pytest.approx(100.0 + (oy - 100.0) * 1.5)
+    _assert_labels_match_geometry(res, cfg)
+
+    resized_contour = list(nucleus.contour_xy)
+    assert window.move_item("nucleus", 1, 130, 110) is True
+    for (ox, oy), (nx, ny) in zip(resized_contour, nucleus.contour_xy):
+        assert nx == pytest.approx(ox + 30.0)
+        assert ny == pytest.approx(oy + 10.0)
+    _assert_labels_match_geometry(res, cfg)
+
+    session_path = tmp_path / "contour_roundtrip.json"
+    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
+    loaded = SessionData.load(session_path).results[0]
+    assert loaded.nuclei[0].contour_xy is not None
+    assert len(loaded.nuclei[0].contour_xy) == len(nucleus.contour_xy)
+    _assert_labels_match_geometry(loaded, cfg)
+
+
+def test_direct_geometry_mutation_is_detected_and_repairs_labels(
+    window, tmp_path: Path
+):
+    cfg = DetectionConfig()
+    shape = (260, 320)
+    nucleus = _nuc(1, 100, 100, radius=20.0)
+    res = _make_result(tmp_path, nuclei=[nucleus], image_shape=shape)
+    res.recompute_association(cfg)
+    assert res.labels_conform_to_geometry()
+
+    nucleus.x = 180.0
+    assert res.labels_conform_to_geometry() is False
+    res.recompute_association(cfg)
+    _assert_labels_match_geometry(res, cfg)
+    assert res.nuclei_labels[100, 180] == 1
+    assert res.nuclei_labels[100, 100] == 0
 

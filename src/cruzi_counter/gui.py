@@ -1107,6 +1107,7 @@ class CruziMainWindow(QMainWindow):
         if res is None:
             self.canvas.clear_overlays()
             return
+        res.ensure_nuclei_labels(self._active_config())
         self.canvas.draw_detections(
             res,
             show_overlays=self.chk_overlay.isChecked(),
@@ -1179,7 +1180,8 @@ class CruziMainWindow(QMainWindow):
             return
         res.nuclei, res.parasites, res.border_nuclei, res.reviewed = self._undo_stack.pop()
         self._last_undo_tag = None
-        res.recompute_stats_only()
+        res.invalidate_nuclei_labels()
+        res.recompute_stats_only(self._active_config())
         self._dirty = True
         self._refresh_overlays()
         self._refresh_stats_panel()
@@ -1230,9 +1232,9 @@ class CruziMainWindow(QMainWindow):
         if abs(new_r - nuc.equiv_radius) < 1e-3:
             return False
         self._push_undo(tag=("resize", nucleus_id))
-        nuc.equiv_radius = round(new_r, 2)
-        nuc.area = int(round(np.pi * new_r * new_r))
+        nuc.resize_radius(round(new_r, 2))
         nuc.manual = True
+        res.invalidate_nuclei_labels()
         res.recompute_association(self._active_config())
         self._refresh_overlays()
         self._refresh_stats_panel()
@@ -1313,9 +1315,9 @@ class CruziMainWindow(QMainWindow):
             if nuc is None:
                 return False
             self._push_undo()
-            nuc.x = round(float(new_x), 2)
-            nuc.y = round(float(new_y), 2)
+            nuc.move_to(round(float(new_x), 2), round(float(new_y), 2))
             nuc.manual = True
+            res.invalidate_nuclei_labels()
             res.recompute_association(cfg)
             self._refresh_overlays()
             self._refresh_stats_panel()
@@ -1468,6 +1470,7 @@ class CruziMainWindow(QMainWindow):
                     manual=True,
                 )
             )
+            res.invalidate_nuclei_labels()
             res.recompute_association(cfg)
             self._refresh_overlays()
             self._refresh_stats_panel()
@@ -1561,6 +1564,7 @@ class CruziMainWindow(QMainWindow):
         if n is not None:
             self._push_undo()
             res.nuclei = [item for item in res.nuclei if item.id != n.id]
+            res.invalidate_nuclei_labels()
             for item in res.parasites:
                 if item.assigned_cell_id == n.id:
                     item.assigned_cell_id = None
@@ -1667,6 +1671,14 @@ class CruziMainWindow(QMainWindow):
         res.stats = fresh.stats
         res.border_nuclei = fresh.border_nuclei
         res.reviewed = False
+        res.nuclei_labels = fresh.nuclei_labels
+        res.image_width = fresh.image_width
+        res.image_height = fresh.image_height
+        res.r_mem_px = fresh.r_mem_px
+        res.reference_info = fresh.reference_info
+        res.border_eval_state = fresh.border_eval_state
+        res.membrane_unknown = fresh.membrane_unknown
+        res.border_warning = fresh.border_warning
         self._refresh_overlays()
         self._refresh_stats_panel()
         self.status_bar.showMessage(f"Re-detected {res.sample_id} with updated parameters.")
