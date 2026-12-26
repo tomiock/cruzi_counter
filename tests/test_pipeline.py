@@ -145,5 +145,43 @@ def test_gui_offscreen_smoke(tmp_path: Path):
         win._on_undo()
         assert win._current_result().parasites[0].kind == old_kind
 
+    # Test resizing a nucleus via Ctrl+Scroll and undoing
+    cur = win._current_result()
+    assert len(cur.nuclei) >= 2
+    n0 = cur.nuclei[0]
+    old_r = n0.equiv_radius
+    win._on_ctrl_wheel(n0.x, n0.y, 2)  # +6 px
+    assert abs(n0.equiv_radius - (old_r + 6.0)) < 0.1
+    assert n0.manual is True
+    win._on_undo()
+    assert abs(win._current_result().nuclei[0].equiv_radius - old_r) < 0.1
+
+    # Test click-and-drag adding a nucleus with custom radius
+    cur = win._current_result()
+    n_before = len(cur.nuclei)
+    win.tool_buttons["add_nuc"].setChecked(True)
+    win._on_canvas_left_press(100.0, 100.0)
+    win._on_canvas_left_drag(140.0, 100.0)
+    win._on_canvas_left_release(140.0, 100.0)
+    assert len(cur.nuclei) == n_before + 1
+    assert abs(cur.nuclei[-1].equiv_radius - 40.0) < 0.1
+
+    # Test direct parasite -> nucleus re-linking (click-then-click)
+    win.tool_buttons["relink"].setChecked(True)
+    ama = next(p for p in cur.parasites if p.kind == "amastigote")
+    target_nuc = next(n for n in cur.nuclei if n.id != ama.assigned_cell_id)
+    old_owner = ama.assigned_cell_id
+    win._on_canvas_left_press(ama.x, ama.y)
+    win._on_canvas_left_release(ama.x, ama.y)
+    assert win._relink_parasite_id == ama.id
+    win._on_canvas_left_press(target_nuc.x, target_nuc.y)
+    win._on_canvas_left_release(target_nuc.x, target_nuc.y)
+    assert ama.assigned_cell_id == target_nuc.id
+    assert ama.manual is True
+    assert cur.stats.per_cell_ama_counts[target_nuc.id] >= 1
+    win._on_undo()
+    restored_ama = next(p for p in win._current_result().parasites if p.id == ama.id)
+    assert restored_ama.assigned_cell_id == old_owner
+
     win.close()
     app.processEvents()

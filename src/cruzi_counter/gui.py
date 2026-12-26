@@ -128,11 +128,15 @@ class ExcelExportWorker(QThread):
 
 
 class ImageCanvasView(QGraphicsView):
-    """Zoomable, pannable microscopy canvas that emits image-coordinate clicks."""
+    """Zoomable, pannable microscopy canvas that emits image-coordinate interactions."""
 
     left_clicked = Signal(float, float)
+    left_pressed = Signal(float, float)
+    left_dragged = Signal(float, float)
+    left_released = Signal(float, float)
     right_clicked = Signal(float, float)
     cursor_moved = Signal(float, float)
+    ctrl_wheel = Signal(float, float, int)
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
@@ -145,7 +149,9 @@ class ImageCanvasView(QGraphicsView):
 
         self._pixmap_item: Optional[QGraphicsPixmapItem] = None
         self._overlay_items: list[QGraphicsItem] = []
+        self._preview_items: list[QGraphicsItem] = []
         self._panning = False
+        self._left_down = False
         self._pan_start = QPointF()
         self._img_w = 0
         self._img_h = 0
@@ -175,12 +181,32 @@ class ImageCanvasView(QGraphicsView):
             self.scene().removeItem(item)
         self._overlay_items.clear()
 
+    def clear_preview(self) -> None:
+        for item in self._preview_items:
+            self.scene().removeItem(item)
+        self._preview_items.clear()
+
+    def set_preview_circle(self, cx: float, cy: float, radius: float) -> None:
+        self.clear_preview()
+        pen = QPen(QColor(80, 230, 255, 230), 2.0, Qt.DashLine)
+        ell = self.scene().addEllipse(cx - radius, cy - radius, 2 * radius, 2 * radius, pen)
+        ell.setZValue(30)
+        self._preview_items.append(ell)
+
+    def set_preview_line(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        self.clear_preview()
+        pen = QPen(QColor(80, 240, 255, 235), 2.2, Qt.DashLine)
+        line = self.scene().addLine(x1, y1, x2, y2, pen)
+        line.setZValue(30)
+        self._preview_items.append(line)
+
     def draw_detections(
         self,
         result: ImageAnalysisResult,
         show_overlays: bool = True,
         show_links: bool = True,
         show_numbers: bool = True,
+        selected_parasite_id: Optional[int] = None,
     ) -> None:
         self.clear_overlays()
         if not show_overlays:
@@ -266,7 +292,20 @@ class ImageCanvasView(QGraphicsView):
                 ring.setZValue(19)
                 self._overlay_items.append(ring)
 
+            if selected_parasite_id is not None and p.id == selected_parasite_id:
+                pen_sel = QPen(QColor(80, 240, 255, 255), 2.5)
+                sel_ring = scene.addEllipse(p.x - 13, p.y - 13, 26, 26, pen_sel)
+                sel_ring.setZValue(25)
+                self._overlay_items.append(sel_ring)
+
     def wheelEvent(self, event: QWheelEvent) -> None:
+        if event.modifiers() & Qt.ControlModifier:
+            pt = self.mapToScene(event.position().toPoint())
+            if 0 <= pt.x() < self._img_w and 0 <= pt.y() < self._img_h:
+                steps = 1 if event.angleDelta().y() > 0 else -1
+                self.ctrl_wheel.emit(pt.x(), pt.y(), steps)
+                event.accept()
+                return
         factor = 1.18 if event.angleDelta().y() > 0 else 1.0 / 1.18
         self.scale(factor, factor)
 
@@ -283,6 +322,8 @@ class ImageCanvasView(QGraphicsView):
         pt = self.mapToScene(event.position().toPoint())
         if 0 <= pt.x() < self._img_w and 0 <= pt.y() < self._img_h:
             if event.button() == Qt.LeftButton:
+                self._left_down = True
+                self.left_pressed.emit(pt.x(), pt.y())
                 self.left_clicked.emit(pt.x(), pt.y())
                 event.accept()
                 return
@@ -302,6 +343,8 @@ class ImageCanvasView(QGraphicsView):
             return
         pt = self.mapToScene(event.position().toPoint())
         if 0 <= pt.x() < self._img_w and 0 <= pt.y() < self._img_h:
+            if self._left_down:
+                self.left_dragged.emit(pt.x(), pt.y())
             self.cursor_moved.emit(pt.x(), pt.y())
         super().mouseMoveEvent(event)
 
@@ -309,6 +352,14 @@ class ImageCanvasView(QGraphicsView):
         if self._panning:
             self._panning = False
             self.setCursor(Qt.ArrowCursor)
+            event.accept()
+            return
+        if event.button() == Qt.LeftButton and self._left_down:
+            self._left_down = False
+            pt = self.mapToScene(event.position().toPoint())
+            cx = float(np.clip(pt.x(), 0, max(0, self._img_w - 1)))
+            cy = float(np.clip(pt.y(), 0, max(0, self._img_h - 1)))
+            self.left_released.emit(cx, cy)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -330,6 +381,10 @@ class CruziMainWindow(QMainWindow):
         self._ch4_cache: Optional[np.ndarray] = None
         self._undo_stack: list[tuple[list[NucleusDetection], list[ParasiteDetection]]] = []
         self._worker: Optional[QThread] = None
+        self._relink_parasite_id: Optional[int] = None
+        self._relink_drag_active: bool = False
+        self._add_nuc_origin: Optional[tuple[float, float]] = None
+        self._last_cursor: Optional[tuple[float, float]] = None
 
         self._build_ui()
         self._sync_config_to_widgets()
@@ -408,6 +463,22 @@ class CruziMainWindow(QMainWindow):
         act_mark.triggered.connect(self._on_mark_reviewed_and_next)
         tb.addAction(act_mark)
 
+        # Keyboard shortcuts for canceling selection and trackpad-friendly nucleus resizing
+        act_cancel = QAction("Cancel Selection", self)
+        act_cancel.setShortcut(QKeySequence("Escape"))
+        act_cancel.triggered.connect(self._cancel_interactive_state)
+        self.addAction(act_cancel)
+
+        act_shrink = QAction("Shrink Nucleus Radius", self)
+        act_shrink.setShortcut(QKeySequence("["))
+        act_shrink.triggered.connect(lambda: self._on_resize_hovered_nucleus(-3.0))
+        self.addAction(act_shrink)
+
+        act_grow = QAction("Grow Nucleus Radius", self)
+        act_grow.setShortcut(QKeySequence("]"))
+        act_grow.triggered.connect(lambda: self._on_resize_hovered_nucleus(3.0))
+        self.addAction(act_grow)
+
         # --- Main Splitter (Left queue | Center canvas | Right stats & config) ---
         splitter = QSplitter(Qt.Horizontal, self)
         self.setCentralWidget(splitter)
@@ -435,9 +506,10 @@ class CruziMainWindow(QMainWindow):
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
         tools = [
-            ("verify", "Verify / Flip Parasite (V)", "V"),
-            ("add_ama", "+ Amastigote (A)", "A"),
-            ("add_tripo", "+ Trypomastigote (T)", "T"),
+            ("verify", "Verify / Flip (V)", "V"),
+            ("relink", "Re-link (L)", "L"),
+            ("add_ama", "+ Ama (A)", "A"),
+            ("add_tripo", "+ Tripo (T)", "T"),
             ("add_nuc", "+ Nucleus (N)", "N"),
             ("delete", "Delete (X)", "X"),
         ]
@@ -446,21 +518,26 @@ class CruziMainWindow(QMainWindow):
             btn = QPushButton(label)
             btn.setCheckable(True)
             btn.setShortcut(QKeySequence(shortcut))
+            btn.clicked.connect(self._cancel_interactive_state)
             self.tool_group.addButton(btn)
             self.tool_buttons[mode_id] = btn
             tool_bar.addWidget(btn)
         self.tool_buttons["verify"].setChecked(True)
         tool_bar.addStretch()
 
-        hint = QLabel("Shift+Drag / Middle-Drag: Pan | Scroll: Zoom | Right-Click: Delete")
+        hint = QLabel("Ctrl+Scroll or [/]: Resize Nucleus | Shift+Drag: Pan | Scroll: Zoom | Right-Click: Delete")
         hint.setStyleSheet("color: #8b949e; font-size: 11px;")
         tool_bar.addWidget(hint)
         center_lay.addLayout(tool_bar)
 
         self.canvas = ImageCanvasView(self)
         self.canvas.left_clicked.connect(self._on_canvas_left_click)
+        self.canvas.left_pressed.connect(self._on_canvas_left_press)
+        self.canvas.left_dragged.connect(self._on_canvas_left_drag)
+        self.canvas.left_released.connect(self._on_canvas_left_release)
         self.canvas.right_clicked.connect(self._on_canvas_right_click)
         self.canvas.cursor_moved.connect(self._on_cursor_moved)
+        self.canvas.ctrl_wheel.connect(self._on_ctrl_wheel)
         center_lay.addWidget(self.canvas, stretch=1)
 
         # Bottom channel & display controls
@@ -565,8 +642,9 @@ class CruziMainWindow(QMainWindow):
             "• <b>Yellow X</b>: Trypomastigote (flagellated)<br>"
             "• <b>Orange dot</b>: Extracellular / border cell<br>"
             "• <b>Dashed white ring</b>: Borderline — check!<br><br>"
-            "In <b>Verify (V)</b> mode, click any parasite to cycle:<br>"
-            "<i>Amastigote → Trypomastigote → Extracellular</i>."
+            "• <b>Verify (V)</b>: Click parasite to cycle <i>Ama → Tripo → Extra</i>.<br>"
+            "• <b>Re-link (L)</b>: Click-drag (or click then click) parasite → target nucleus.<br>"
+            "• <b>Resize Nucleus</b>: Hover + <i>Ctrl+Scroll</i> or <i>[</i> / <i>]</i>; or drag in <b>+ Nucleus (N)</b>."
         )
         legend.setWordWrap(True)
         legend.setStyleSheet("color: #9da7b3; font-size: 11px; padding: 6px;")
@@ -778,6 +856,7 @@ class CruziMainWindow(QMainWindow):
             return
         self.current_index = row
         self._undo_stack.clear()
+        self._cancel_interactive_state()
         res = self.session.results[row]
         try:
             self._ch1_cache = load_rgb_image(res.ch1_path)
@@ -827,6 +906,7 @@ class CruziMainWindow(QMainWindow):
             show_overlays=self.chk_overlay.isChecked(),
             show_links=self.chk_links.isChecked(),
             show_numbers=self.chk_numbers.isChecked(),
+            selected_parasite_id=self._relink_parasite_id,
         )
 
     def _refresh_stats_panel(self) -> None:
@@ -882,24 +962,197 @@ class CruziMainWindow(QMainWindow):
                 best = p
         return best
 
+    def _cancel_interactive_state(self) -> None:
+        self._relink_parasite_id = None
+        self._relink_drag_active = False
+        self._add_nuc_origin = None
+        self.canvas.clear_preview()
+        self._refresh_overlays()
+
     def _find_nearest_nucleus(
         self, res: ImageAnalysisResult, x: float, y: float, max_dist: float = 32.0
     ) -> Optional[NucleusDetection]:
         best = None
-        best_d = max_dist
+        best_d = float("inf")
         for n in res.nuclei:
             d = float(np.hypot(n.x - x, n.y - y))
-            limit = max(max_dist, n.equiv_radius * 0.9)
+            limit = max(max_dist, n.equiv_radius + 8.0)
             if d < limit and d < best_d:
                 best_d = d
                 best = n
         return best
+
+    def resize_nucleus(self, nucleus_id: int, delta_radius: float) -> bool:
+        """Grow or shrink a nucleus radius directly and update its area."""
+        res = self._current_result()
+        if res is None:
+            return False
+        nuc = next((n for n in res.nuclei if n.id == nucleus_id), None)
+        if nuc is None:
+            return False
+        new_r = float(np.clip(nuc.equiv_radius + delta_radius, 8.0, 140.0))
+        if abs(new_r - nuc.equiv_radius) < 1e-3:
+            return False
+        self._push_undo()
+        nuc.equiv_radius = round(new_r, 2)
+        nuc.area = int(round(np.pi * new_r * new_r))
+        nuc.manual = True
+        self._refresh_overlays()
+        self.status_bar.showMessage(
+            f"Nucleus #{nuc.id} radius set to {nuc.equiv_radius:.1f} px"
+        )
+        return True
+
+    def relink_parasite_to_nucleus(self, parasite_id: int, nucleus_id: int) -> bool:
+        """Directly assign a parasite to a specific host nucleus (locks as manual)."""
+        res = self._current_result()
+        if res is None:
+            return False
+        par = next((p for p in res.parasites if p.id == parasite_id), None)
+        nuc = next((n for n in res.nuclei if n.id == nucleus_id), None)
+        if par is None or nuc is None:
+            return False
+        self._push_undo()
+        par.kind = "amastigote"
+        par.assigned_cell_id = nuc.id
+        par.distance_to_nucleus = max(
+            0.0, float(np.hypot(par.x - nuc.x, par.y - nuc.y)) - nuc.equiv_radius
+        )
+        par.manual = True
+        par.uncertain = False
+        res.recompute_stats_only()
+        self._refresh_overlays()
+        self._refresh_stats_panel()
+        self.status_bar.showMessage(
+            f"Linked parasite #{par.id} → cell #{nuc.id}"
+        )
+        return True
+
+    def _on_ctrl_wheel(self, x: float, y: float, steps: int) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        nuc = self._find_nearest_nucleus(res, x, y, max_dist=32.0)
+        if nuc is not None:
+            self.resize_nucleus(nuc.id, steps * 3.0)
+
+    def _on_resize_hovered_nucleus(self, delta: float) -> None:
+        res = self._current_result()
+        if res is None or self._last_cursor is None:
+            return
+        nuc = self._find_nearest_nucleus(res, self._last_cursor[0], self._last_cursor[1], max_dist=32.0)
+        if nuc is not None:
+            self.resize_nucleus(nuc.id, delta)
+
+    def _on_canvas_left_press(self, x: float, y: float) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        mode = self._active_tool()
+
+        if mode == "add_nuc":
+            self._add_nuc_origin = (x, y)
+            self.canvas.set_preview_circle(x, y, 23.0)
+            return
+
+        if mode == "relink":
+            if self._relink_parasite_id is None:
+                p = self._find_nearest_parasite(res, x, y, max_dist=24.0)
+                if p is not None:
+                    self._relink_parasite_id = p.id
+                    self._relink_drag_active = True
+                    self._refresh_overlays()
+                    self.canvas.set_preview_line(p.x, p.y, x, y)
+                    self.status_bar.showMessage(
+                        f"Selected parasite #{p.id} — drag or click target nucleus (Esc to cancel)"
+                    )
+            else:
+                # Second click: assign to clicked nucleus (or switch selection if another parasite clicked)
+                nuc = self._find_nearest_nucleus(res, x, y, max_dist=36.0)
+                if nuc is not None:
+                    pid = self._relink_parasite_id
+                    self._relink_parasite_id = None
+                    self._relink_drag_active = False
+                    self.canvas.clear_preview()
+                    self.relink_parasite_to_nucleus(pid, nuc.id)
+                else:
+                    p = self._find_nearest_parasite(res, x, y, max_dist=24.0)
+                    if p is not None:
+                        self._relink_parasite_id = p.id
+                        self._relink_drag_active = True
+                        self._refresh_overlays()
+                        self.canvas.set_preview_line(p.x, p.y, x, y)
+                    else:
+                        self._cancel_interactive_state()
+
+    def _on_canvas_left_drag(self, x: float, y: float) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        mode = self._active_tool()
+
+        if mode == "add_nuc" and self._add_nuc_origin is not None:
+            ox, oy = self._add_nuc_origin
+            r = float(np.clip(np.hypot(x - ox, y - oy), 8.0, 140.0))
+            self.canvas.set_preview_circle(ox, oy, r)
+            self.status_bar.showMessage(f"New nucleus radius: {r:.1f} px")
+        elif mode == "relink" and self._relink_parasite_id is not None:
+            par = next((p for p in res.parasites if p.id == self._relink_parasite_id), None)
+            if par is not None:
+                self.canvas.set_preview_line(par.x, par.y, x, y)
+
+    def _on_canvas_left_release(self, x: float, y: float) -> None:
+        res = self._current_result()
+        if res is None:
+            self._cancel_interactive_state()
+            return
+        mode = self._active_tool()
+        cfg = self._read_config_from_widgets()
+
+        if mode == "add_nuc" and self._add_nuc_origin is not None:
+            ox, oy = self._add_nuc_origin
+            self._add_nuc_origin = None
+            self.canvas.clear_preview()
+            drag_r = float(np.hypot(x - ox, y - oy))
+            radius = float(np.clip(drag_r, 8.0, 140.0)) if drag_r >= 6.0 else 23.0
+            self._push_undo()
+            new_id = max((n.id for n in res.nuclei), default=0) + 1
+            res.nuclei.append(
+                NucleusDetection(
+                    id=new_id,
+                    x=ox,
+                    y=oy,
+                    area=int(round(np.pi * radius * radius)),
+                    equiv_radius=round(radius, 2),
+                    solidity=0.95,
+                    mean_intensity=60.0,
+                    manual=True,
+                )
+            )
+            res.recompute_association(cfg)
+            self._refresh_overlays()
+            self._refresh_stats_panel()
+            return
+
+        if mode == "relink" and self._relink_drag_active and self._relink_parasite_id is not None:
+            self._relink_drag_active = False
+            par = next((p for p in res.parasites if p.id == self._relink_parasite_id), None)
+            if par is not None and float(np.hypot(x - par.x, y - par.y)) >= 10.0:
+                nuc = self._find_nearest_nucleus(res, x, y, max_dist=36.0)
+                if nuc is not None:
+                    pid = self._relink_parasite_id
+                    self._relink_parasite_id = None
+                    self.canvas.clear_preview()
+                    self.relink_parasite_to_nucleus(pid, nuc.id)
 
     def _on_canvas_left_click(self, x: float, y: float) -> None:
         res = self._current_result()
         if res is None:
             return
         mode = self._active_tool()
+        if mode in ("add_nuc", "relink"):
+            # Handled via press/drag/release for smooth interactive radius & link drawing
+            return
         cfg = self._read_config_from_widgets()
 
         if mode == "verify":
@@ -957,23 +1210,6 @@ class CruziMainWindow(QMainWindow):
             )
             res.recompute_stats_only()
 
-        elif mode == "add_nuc":
-            self._push_undo()
-            new_id = max((n.id for n in res.nuclei), default=0) + 1
-            res.nuclei.append(
-                NucleusDetection(
-                    id=new_id,
-                    x=x,
-                    y=y,
-                    area=1600,
-                    equiv_radius=23.0,
-                    solidity=0.95,
-                    mean_intensity=60.0,
-                    manual=True,
-                )
-            )
-            res.recompute_association(cfg)
-
         elif mode == "delete":
             self._delete_nearest(res, x, y, cfg)
             return
@@ -1011,9 +1247,14 @@ class CruziMainWindow(QMainWindow):
             self._refresh_stats_panel()
 
     def _on_cursor_moved(self, x: float, y: float) -> None:
+        self._last_cursor = (x, y)
         res = self._current_result()
         if res is None:
             return
+        if self._active_tool() == "relink" and self._relink_parasite_id is not None and not self._relink_drag_active:
+            par = next((p for p in res.parasites if p.id == self._relink_parasite_id), None)
+            if par is not None:
+                self.canvas.set_preview_line(par.x, par.y, x, y)
         self.status_bar.showMessage(
             f"{res.sample_id}  |  x={x:.0f}, y={y:.0f}  |  "
             f"Cells={res.stats.n_cells_total}, Inf={res.stats.n_cells_infected} ({res.stats.pct_infected:.1f}%), "

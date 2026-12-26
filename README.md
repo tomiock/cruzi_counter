@@ -114,10 +114,12 @@ Select any image in the left-hand list to inspect it in the center viewer.
 | Action | Shortcut / Mouse |
 |---|---|
 | **Verify / Flip Parasite** *(default tool)* | Press `V`, then **Left-Click** any parasite to cycle: `Amastigote` → `Trypomastigote` → `Extracellular` |
-| **Delete** any false-positive parasite or nucleus | **Right-Click** on it (or press `X` and Left-Click) |
+| **Re-link Parasite to a Different Cell** | Press `L`, then **Click-and-Drag** (or **Click** parasite, then **Click** target nucleus); press `Esc` to cancel |
+| **Resize Any Nucleus Radius** | Hover over the nucleus and use **`Ctrl + Scroll Wheel`** (or press **`[`** to shrink / **`]`** to grow) |
+| **Add missed Nucleus** | Press `N`, then **Click-and-Drag** outward to draw its exact radius (or single-click for default size) |
 | **Add missed Amastigote** | Press `A`, then **Left-Click** on the parasite |
 | **Add missed Trypomastigote** | Press `T`, then **Left-Click** on the parasite |
-| **Add missed Nucleus** | Press `N`, then **Left-Click** on the nucleus |
+| **Delete** any false-positive parasite or nucleus | **Right-Click** on it (or press `X` and Left-Click) |
 | **Undo last edit** | `Ctrl + Z` |
 | **Zoom in / out** | Mouse scroll wheel |
 | **Pan image** | Hold `Shift` + Left-Drag (or Middle-Click Drag) |
