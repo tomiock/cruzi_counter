@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from time import perf_counter
 import cv2
 import numpy as np
 from scipy import ndimage as ndi
@@ -56,6 +57,26 @@ class NucleusDetection:
         )
 
 
+@dataclass
+class NucleiDiagnostics:
+    """Optional low-cost diagnostics for the nuclei segmentation stage."""
+
+    sigma_noise: float = 0.0
+    threshold: float = 0.0
+    n_binary_cc: int = 0
+    n_peaks: int = 0
+    n_multi_peak_cc: int = 0
+    n_candidates: int = 0
+    n_selected: int = 0
+    n_border_owned: int = 0
+    n_out_of_range: int = 0
+    n_low_solidity: int = 0
+    ms: float = 0.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
 def _estimate_background_and_illumination(
     gray: np.ndarray, bg_radius: int
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -91,13 +112,18 @@ def _estimate_background_and_illumination(
 def segment_nuclei(
     ch1_rgb: np.ndarray,
     config: DetectionConfig | None = None,
-) -> tuple[list[NucleusDetection], np.ndarray]:
+    return_diagnostics: bool = False,
+) -> (
+    tuple[list[NucleusDetection], np.ndarray]
+    | tuple[list[NucleusDetection], np.ndarray, NucleiDiagnostics]
+):
     """Segment COLO-680N nuclei from CH1 image using vignetting-corrected watershed.
 
     Returns:
         (detections, label_mask) where label_mask has integer IDs matching NucleusDetection.id
         (0 = background; excluded border nuclei are removed from label_mask).
     """
+    t0 = perf_counter()
     cfg = config or DetectionConfig()
     gray = extract_dominant_channel(ch1_rgb)
     h, w = gray.shape
@@ -119,6 +145,7 @@ def segment_nuclei(
     mad = float(np.median(np.abs(low_pixels - med))) if low_pixels.size else 1.0
     sigma_noise = max(1.4826 * mad, 0.75)
     thresh = max(cfg.nuclei_min_intensity, med + cfg.nuclei_snr_threshold * sigma_noise)
+    diag = NucleiDiagnostics(sigma_noise=float(sigma_noise), threshold=float(thresh))
 
     binary = smooth > thresh
 
@@ -130,6 +157,9 @@ def segment_nuclei(
     binary = ndi.binary_fill_holes(binary)
 
     if not np.any(binary):
+        diag.ms = (perf_counter() - t0) * 1000.0
+        if return_diagnostics:
+            return [], np.zeros((h, w), dtype=np.int32), diag
         return [], np.zeros((h, w), dtype=np.int32)
 
     # 5. Distance-transform watershed to split touching nuclei without over-splitting giant nuclei
@@ -142,13 +172,19 @@ def segment_nuclei(
         threshold_abs=6.0,
         labels=binary.astype(np.int32),
     )
+    cc_labels, n_cc = ndi.label(binary)
+    diag.n_binary_cc = int(n_cc)
+    diag.n_peaks = int(len(coords))
+    if return_diagnostics and len(coords) > 0:
+        peak_cc = cc_labels[coords[:, 0], coords[:, 1]]
+        _, peak_counts = np.unique(peak_cc[peak_cc > 0], return_counts=True)
+        diag.n_multi_peak_cc = int(np.sum(peak_counts > 1))
 
     markers = np.zeros((h, w), dtype=np.int32)
     if len(coords) > 0:
         for idx, (r, c) in enumerate(coords, start=1):
             markers[r, c] = idx
         # Ensure every connected component in `binary` has at least one marker (for small dim nuclei)
-        cc_labels, n_cc = ndi.label(binary)
         next_id = len(coords) + 1
         for cc_id in range(1, n_cc + 1):
             cc_mask = cc_labels == cc_id
@@ -159,7 +195,7 @@ def segment_nuclei(
                 next_id += 1
         raw_labels = watershed(-dist_smooth, markers, mask=binary)
     else:
-        raw_labels, _ = ndi.label(binary)
+        raw_labels = cc_labels
 
     # 6. Filter by border exclusion, area, and solidity
     # Border nuclei are marked -1 in clean_labels BEFORE area/solidity rejections so
@@ -174,6 +210,7 @@ def segment_nuclei(
 
     # Sort deterministically top-to-bottom, left-to-right (in coarse rows) for readable numbering
     props = regionprops(raw_labels, intensity_image=fg_corr)
+    diag.n_candidates = int(len(props))
     valid_props = []
     for p in props:
         area = int(p.area)
@@ -186,14 +223,18 @@ def segment_nuclei(
         )
         if cfg.exclude_border_nuclei and touches_border and area >= tiny_noise_area:
             clean_labels[raw_labels == p.label] = -1
+            diag.n_border_owned += 1
             continue
         if area < cfg.nuclei_min_area or area > cfg.nuclei_max_area:
+            diag.n_out_of_range += 1
             continue
         if float(p.solidity) < cfg.nuclei_min_solidity:
+            diag.n_low_solidity += 1
             continue
         valid_props.append((p, touches_border))
 
     valid_props.sort(key=lambda item: (int(item[0].centroid[0] // 80), item[0].centroid[1]))
+    diag.n_selected = int(len(valid_props))
 
     for new_id, (p, touches_border) in enumerate(valid_props, start=1):
         cy, cx = p.centroid
@@ -213,6 +254,9 @@ def segment_nuclei(
             )
         )
 
+    diag.ms = (perf_counter() - t0) * 1000.0
+    if return_diagnostics:
+        return detections, clean_labels, diag
     return detections, clean_labels
 
 

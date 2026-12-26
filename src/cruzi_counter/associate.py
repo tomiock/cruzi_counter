@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from time import perf_counter
 from typing import Optional
 
 import numpy as np
@@ -46,6 +47,22 @@ class ImageStats:
         }
 
 
+@dataclass
+class AssociationDiagnostics:
+    """Optional low-cost diagnostics for the cell-association stage."""
+
+    n_candidates: int = 0
+    n_assigned: int = 0
+    n_border_owned: int = 0
+    n_out_of_range: int = 0
+    n_trypos: int = 0
+    max_cytoplasm_distance_px: float = 0.0
+    ms: float = 0.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
 def distance_to_nucleus_border(px: float, py: float, nucleus: NucleusDetection) -> float:
     """Distance from point (px, py) to the nucleus' estimated circular boundary (0 if inside)."""
     return max(0.0, float(np.hypot(px - nucleus.x, py - nucleus.y)) - nucleus.equiv_radius)
@@ -57,13 +74,19 @@ def associate_parasites_to_cells(
     config: DetectionConfig | None = None,
     nuclei_labels: Optional[np.ndarray] = None,
     border_nuclei: Optional[list[NucleusDetection]] = None,
-) -> ImageStats:
+    return_diagnostics: bool = False,
+) -> ImageStats | tuple[ImageStats, AssociationDiagnostics]:
     """Assign each amastigote to its nearest host nucleus and compute statistics.
 
     Modifies `parasites` in-place (setting `assigned_cell_id`, `distance_to_nucleus`,
     and demoting out-of-range non-manual amastigotes to `extracellular` if configured).
     """
+    t0 = perf_counter()
     cfg = config or DetectionConfig()
+    diag = AssociationDiagnostics(
+        n_candidates=len(parasites),
+        max_cytoplasm_distance_px=float(cfg.max_cytoplasm_distance_px),
+    )
     valid_ids = {n.id for n in nuclei}
 
     dist_map: Optional[np.ndarray] = None
@@ -115,6 +138,7 @@ def associate_parasites_to_cells(
             p.assigned_cell_id = None
             _, d, _ = _nearest_nucleus(p.x, p.y)
             p.distance_to_nucleus = d
+            diag.n_trypos += 1
             continue
 
         if p.kind == "extracellular" and p.manual:
@@ -128,6 +152,7 @@ def associate_parasites_to_cells(
         if p.manual and p.kind == "amastigote" and p.assigned_cell_id in valid_ids:
             n_match = next(n for n in nuclei if n.id == p.assigned_cell_id)
             p.distance_to_nucleus = distance_to_nucleus_border(p.x, p.y, n_match)
+            diag.n_assigned += 1
             continue
 
         best_id, best_d, is_border_owner = _nearest_nucleus(p.x, p.y)
@@ -140,6 +165,13 @@ def associate_parasites_to_cells(
 
         # Orphan amastigotes (no valid locked cell) follow the normal distance rules;
         # border ownership, missing owner, or out-of-range demote them even if manual.
+        if is_border_owner:
+            diag.n_border_owned += 1
+        elif out_of_range or best_id is None:
+            diag.n_out_of_range += 1
+        else:
+            diag.n_assigned += 1
+
         if is_border_owner or out_of_range or best_id is None:
             p.kind = "extracellular"
             p.assigned_cell_id = None
@@ -148,7 +180,11 @@ def associate_parasites_to_cells(
             p.assigned_cell_id = best_id
         p.manual = False
 
-    return compute_stats(nuclei, parasites)
+    stats = compute_stats(nuclei, parasites)
+    diag.ms = (perf_counter() - t0) * 1000.0
+    if return_diagnostics:
+        return stats, diag
+    return stats
 
 
 def compute_stats(

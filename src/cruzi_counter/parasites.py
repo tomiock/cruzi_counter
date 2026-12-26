@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from time import perf_counter
 from typing import Literal, Optional
 
 import cv2
@@ -89,10 +90,31 @@ class ParasiteDetection:
         )
 
 
+@dataclass
+class ParasiteDiagnostics:
+    """Optional low-cost diagnostics for the parasite detection stage."""
+
+    sigma_noise: float = 0.0
+    core_threshold: float = 0.0
+    tail_threshold: float = 0.0
+    n_core_cc: int = 0
+    n_peaks: int = 0
+    n_multi_peak_cc: int = 0
+    n_candidates: int = 0
+    n_clusters: int = 0
+    n_collapse: int = 0
+    n_detections: int = 0
+    ms: float = 0.0
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
 def detect_parasites(
     ch2_rgb: np.ndarray,
     config: DetectionConfig | None = None,
-) -> list[ParasiteDetection]:
+    return_diagnostics: bool = False,
+) -> list[ParasiteDetection] | tuple[list[ParasiteDetection], ParasiteDiagnostics]:
     """Detect T. cruzi bodies in CH2, split dense clusters, and classify flagella.
 
     Pipeline:
@@ -105,6 +127,7 @@ def detect_parasites(
          (`trypomastigote`) vs round (`amastigote`) using tail reach, aspect ratio, major axis,
          and solidity—conservatively tuned to avoid false-positive infections.
     """
+    t0 = perf_counter()
     cfg = config or DetectionConfig()
     gray = extract_dominant_channel(ch2_rgb)
     h, w = gray.shape
@@ -124,15 +147,26 @@ def detect_parasites(
 
     core_thresh = max(cfg.parasite_core_min_intensity, med + cfg.parasite_core_snr * sigma_noise)
     tail_thresh = max(cfg.parasite_tail_min_intensity, med + cfg.parasite_tail_snr * sigma_noise)
+    diag = ParasiteDiagnostics(
+        sigma_noise=float(sigma_noise),
+        core_threshold=float(core_thresh),
+        tail_threshold=float(tail_thresh),
+    )
 
     core_mask = fg_smooth > core_thresh
     if not np.any(core_mask):
+        diag.ms = (perf_counter() - t0) * 1000.0
+        if return_diagnostics:
+            return [], diag
         return []
 
     # Clean tiny 1-2px hot pixels from core mask
     k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     core_mask = cv2.morphologyEx(core_mask.astype(np.uint8), cv2.MORPH_OPEN, k3) > 0
     if not np.any(core_mask):
+        diag.ms = (perf_counter() - t0) * 1000.0
+        if return_diagnostics:
+            return [], diag
         return []
 
     # Low-threshold mask for faint flagella/tails (gentle closing to bridge 1-2px gaps in thin tails)
@@ -150,19 +184,26 @@ def detect_parasites(
     tail_labels = np.where(tail_mask, tail_labels, 0)
 
     # 2. Split dense amastigote clusters using intensity peaks inside core_mask
+    core_cc, n_core_cc = ndi.label(core_mask)
+    diag.n_core_cc = int(n_core_cc)
+
     peaks = peak_local_max(
         fg_smooth,
         min_distance=cfg.parasite_split_min_distance,
         threshold_abs=cfg.parasite_min_peak_intensity,
         labels=core_mask.astype(np.int32),
     )
+    diag.n_peaks = int(len(peaks))
+    if return_diagnostics and len(peaks) > 0:
+        peak_cc = core_cc[peaks[:, 0], peaks[:, 1]]
+        _, peak_counts = np.unique(peak_cc[peak_cc > 0], return_counts=True)
+        diag.n_multi_peak_cc = int(np.sum(peak_counts > 1))
 
     markers = np.zeros((h, w), dtype=np.int32)
     for idx, (r, c) in enumerate(peaks, start=1):
         markers[r, c] = idx
 
     # Ensure every bright core component without a detected peak still gets one if above min_peak_intensity
-    core_cc, n_core_cc = ndi.label(core_mask)
     next_id = len(peaks) + 1
     for cc_id in range(1, n_core_cc + 1):
         m = core_cc == cc_id
@@ -175,6 +216,9 @@ def detect_parasites(
                 next_id += 1
 
     if next_id == 1:
+        diag.ms = (perf_counter() - t0) * 1000.0
+        if return_diagnostics:
+            return [], diag
         return []
 
     core_labels = watershed(-fg_smooth, markers, mask=core_mask)
@@ -198,6 +242,7 @@ def detect_parasites(
             nonzero = t_vals[t_vals > 0]
             t_id = int(nonzero[0]) if nonzero.size else 0
         tail_to_cores.setdefault(t_id, []).append(cp)
+        diag.n_candidates += 1
 
     detections: list[ParasiteDetection] = []
     for t_id, cores in tail_to_cores.items():
@@ -217,6 +262,7 @@ def detect_parasites(
             t_len = float(dists.max()) if dists.size else 0.0
             enc_fill = float(tp.area) / max(float(np.pi * t_len * t_len), 1.0)
             if tp_aspect >= 2.8 and enc_fill <= 0.30 and t_len >= cfg.flagellum_max_tail_length:
+                diag.n_collapse += 1
                 detections.append(
                     ParasiteDetection(
                         id=0,
@@ -236,6 +282,8 @@ def detect_parasites(
                 continue
 
         is_cluster = len(cores) >= 2
+        if is_cluster:
+            diag.n_clusters += 1
 
         for cp in cores:
             cy, cx = cp.centroid
@@ -319,4 +367,8 @@ def detect_parasites(
     for i, det in enumerate(detections, start=1):
         det.id = i
 
+    diag.n_detections = int(len(detections))
+    diag.ms = (perf_counter() - t0) * 1000.0
+    if return_diagnostics:
+        return detections, diag
     return detections
