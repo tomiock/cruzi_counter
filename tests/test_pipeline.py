@@ -214,5 +214,12 @@ def test_gui_offscreen_smoke(tmp_path: Path):
     assert autosave_target.exists()
     assert win._dirty is False
 
+    # Test light/dark theme toggle
+    initial_theme = win._theme
+    win._on_toggle_theme()
+    assert win._theme != initial_theme
+    win._on_toggle_theme()
+    assert win._theme == initial_theme
+
     win.close()
     app.processEvents()

@@ -9,7 +9,7 @@ import sys
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QPointF, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -390,6 +390,10 @@ class CruziMainWindow(QMainWindow):
         self._last_cursor: Optional[tuple[float, float]] = None
         self._session_path: Optional[Path] = None
         self._dirty: bool = False
+        self._settings = QSettings("CruziCounter", "CruziCounter")
+        self._theme: str = str(self._settings.value("theme", "dark"))
+        if self._theme not in ("dark", "light"):
+            self._theme = "dark"
 
         # Auto-save session every 10 minutes (600,000 ms) so manual verification is never lost
         self._autosave_timer = QTimer(self)
@@ -399,27 +403,72 @@ class CruziMainWindow(QMainWindow):
 
         self._build_ui()
         self._sync_config_to_widgets()
-        self._apply_dark_palette()
+        self._apply_theme(self._theme)
 
         if initial_dir and initial_dir.exists():
             self._start_batch_folder(initial_dir)
 
-    def _apply_dark_palette(self) -> None:
-        self.setStyleSheet(
-            """
-            QMainWindow, QWidget { background-color: #1b1e24; color: #e4e8ef; font-size: 12px; }
-            QToolBar { background-color: #232830; border-bottom: 1px solid #323946; spacing: 6px; padding: 4px; }
-            QPushButton { background-color: #2c3442; border: 1px solid #3f4b5e; border-radius: 4px; padding: 5px 10px; }
-            QPushButton:hover { background-color: #394456; }
-            QPushButton:checked { background-color: #1f6feb; border-color: #58a6ff; font-weight: bold; }
-            QGroupBox { border: 1px solid #323946; border-radius: 5px; margin-top: 8px; padding-top: 10px; font-weight: bold; }
-            QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #9db4d0; }
-            QListWidget { background-color: #14171c; border: 1px solid #323946; }
-            QListWidget::item:selected { background-color: #1f6feb; color: #ffffff; }
-            QSpinBox, QDoubleSpinBox, QComboBox { background-color: #14171c; border: 1px solid #3f4b5e; padding: 3px; border-radius: 3px; }
-            QStatusBar { background-color: #232830; border-top: 1px solid #323946; }
-            """
-        )
+    def _apply_theme(self, theme: str) -> None:
+        self._theme = "light" if theme == "light" else "dark"
+        self._settings.setValue("theme", self._theme)
+
+        if self._theme == "dark":
+            self.setStyleSheet(
+                """
+                QMainWindow, QWidget { background-color: #1b1e24; color: #e4e8ef; font-size: 12px; }
+                QToolBar { background-color: #232830; border-bottom: 1px solid #323946; spacing: 6px; padding: 4px; }
+                QToolButton { background-color: transparent; color: #e4e8ef; padding: 4px 8px; border-radius: 4px; }
+                QToolButton:hover { background-color: #323946; }
+                QPushButton { background-color: #2c3442; color: #e4e8ef; border: 1px solid #3f4b5e; border-radius: 4px; padding: 5px 10px; }
+                QPushButton:hover { background-color: #394456; }
+                QPushButton:checked { background-color: #1f6feb; color: #ffffff; border-color: #58a6ff; font-weight: bold; }
+                QGroupBox { border: 1px solid #323946; border-radius: 5px; margin-top: 8px; padding-top: 10px; font-weight: bold; }
+                QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #9db4d0; }
+                QListWidget { background-color: #14171c; color: #e4e8ef; border: 1px solid #323946; }
+                QListWidget::item:selected { background-color: #1f6feb; color: #ffffff; }
+                QSpinBox, QDoubleSpinBox, QComboBox { background-color: #14171c; color: #e4e8ef; border: 1px solid #3f4b5e; padding: 3px; border-radius: 3px; }
+                QTabWidget::pane { border: 1px solid #323946; }
+                QTabBar::tab { background-color: #232830; color: #c9d1d9; padding: 6px 12px; border: 1px solid #323946; }
+                QTabBar::tab:selected { background-color: #1b1e24; color: #ffffff; font-weight: bold; }
+                QStatusBar { background-color: #232830; color: #e4e8ef; border-top: 1px solid #323946; }
+                """
+            )
+            self.canvas.setBackgroundBrush(QBrush(QColor(18, 20, 24)))
+            self.lbl_queue.setStyleSheet("font-weight: bold; color: #9db4d0;")
+            self.lbl_hint.setStyleSheet("color: #8b949e; font-size: 11px;")
+            self.lbl_legend.setStyleSheet("color: #9da7b3; font-size: 11px; padding: 6px;")
+            self.lbl_pct.setStyleSheet("font-size: 15px; font-weight: bold; color: #ff7b72;")
+            self.act_theme.setText("Light Mode")
+        else:
+            self.setStyleSheet(
+                """
+                QMainWindow, QWidget { background-color: #f4f6f9; color: #1f2328; font-size: 12px; }
+                QToolBar { background-color: #ffffff; border-bottom: 1px solid #d0d7de; spacing: 6px; padding: 4px; }
+                QToolButton { background-color: transparent; color: #1f2328; padding: 4px 8px; border-radius: 4px; }
+                QToolButton:hover { background-color: #eaeef2; }
+                QPushButton { background-color: #ffffff; color: #1f2328; border: 1px solid #c5cdd6; border-radius: 4px; padding: 5px 10px; }
+                QPushButton:hover { background-color: #eaeef2; }
+                QPushButton:checked { background-color: #0969da; color: #ffffff; border-color: #0550ae; font-weight: bold; }
+                QGroupBox { border: 1px solid #d0d7de; border-radius: 5px; margin-top: 8px; padding-top: 10px; font-weight: bold; background-color: #ffffff; }
+                QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #0969da; }
+                QListWidget { background-color: #ffffff; color: #1f2328; border: 1px solid #d0d7de; }
+                QListWidget::item:selected { background-color: #0969da; color: #ffffff; }
+                QSpinBox, QDoubleSpinBox, QComboBox { background-color: #ffffff; color: #1f2328; border: 1px solid #c5cdd6; padding: 3px; border-radius: 3px; }
+                QTabWidget::pane { border: 1px solid #d0d7de; background-color: #f4f6f9; }
+                QTabBar::tab { background-color: #eaeef2; color: #57606a; padding: 6px 12px; border: 1px solid #d0d7de; }
+                QTabBar::tab:selected { background-color: #ffffff; color: #1f2328; font-weight: bold; }
+                QStatusBar { background-color: #ffffff; color: #1f2328; border-top: 1px solid #d0d7de; }
+                """
+            )
+            self.canvas.setBackgroundBrush(QBrush(QColor(36, 40, 48)))
+            self.lbl_queue.setStyleSheet("font-weight: bold; color: #0969da;")
+            self.lbl_hint.setStyleSheet("color: #57606a; font-size: 11px;")
+            self.lbl_legend.setStyleSheet("color: #424a53; font-size: 11px; padding: 6px;")
+            self.lbl_pct.setStyleSheet("font-size: 15px; font-weight: bold; color: #cf222e;")
+            self.act_theme.setText("Dark Mode")
+
+    def _on_toggle_theme(self) -> None:
+        self._apply_theme("light" if self._theme == "dark" else "dark")
 
     def _build_ui(self) -> None:
         # --- Top Toolbar ---
@@ -473,6 +522,11 @@ class CruziMainWindow(QMainWindow):
         act_mark.setShortcut(QKeySequence("Space"))
         act_mark.triggered.connect(self._on_mark_reviewed_and_next)
         tb.addAction(act_mark)
+
+        tb.addSeparator()
+        self.act_theme = QAction("Light Mode", self)
+        self.act_theme.triggered.connect(self._on_toggle_theme)
+        tb.addAction(self.act_theme)
 
         # Keyboard shortcuts for canceling selection and trackpad-friendly nucleus resizing
         act_cancel = QAction("Cancel Selection", self)
@@ -536,9 +590,9 @@ class CruziMainWindow(QMainWindow):
         self.tool_buttons["verify"].setChecked(True)
         tool_bar.addStretch()
 
-        hint = QLabel("Ctrl+Scroll or [/]: Resize Nucleus | Shift+Drag: Pan | Scroll: Zoom | Right-Click: Delete")
-        hint.setStyleSheet("color: #8b949e; font-size: 11px;")
-        tool_bar.addWidget(hint)
+        self.lbl_hint = QLabel("Ctrl+Scroll or [/]: Resize Nucleus | Shift+Drag: Pan | Scroll: Zoom | Right-Click: Delete")
+        self.lbl_hint.setStyleSheet("color: #8b949e; font-size: 11px;")
+        tool_bar.addWidget(self.lbl_hint)
         center_lay.addLayout(tool_bar)
 
         self.canvas = ImageCanvasView(self)
@@ -644,7 +698,7 @@ class CruziMainWindow(QMainWindow):
         btn_redetect.clicked.connect(self._on_redetect_current)
         stats_lay.addWidget(btn_redetect)
 
-        legend = QLabel(
+        self.lbl_legend = QLabel(
             "<b>Quick Verification Guide:</b><br>"
             "• <b>Red ring</b>: Cell with 1 amastigote<br>"
             "• <b>Magenta ring</b>: Cell with 2+ amastigotes<br>"
@@ -657,9 +711,9 @@ class CruziMainWindow(QMainWindow):
             "• <b>Re-link (L)</b>: Click-drag (or click then click) parasite → target nucleus.<br>"
             "• <b>Resize Nucleus</b>: Hover + <i>Ctrl+Scroll</i> or <i>[</i> / <i>]</i>; or drag in <b>+ Nucleus (N)</b>."
         )
-        legend.setWordWrap(True)
-        legend.setStyleSheet("color: #9da7b3; font-size: 11px; padding: 6px;")
-        stats_lay.addWidget(legend)
+        self.lbl_legend.setWordWrap(True)
+        self.lbl_legend.setStyleSheet("color: #9da7b3; font-size: 11px; padding: 6px;")
+        stats_lay.addWidget(self.lbl_legend)
         stats_lay.addStretch()
         right_tabs.addTab(stats_tab, "Counts")
 
