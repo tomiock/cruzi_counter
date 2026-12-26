@@ -464,7 +464,9 @@ def test_resize_nucleus_recomputes_association_and_coalesces_undo(
     window._dirty = False
 
     assert window.resize_nucleus(1, -5.0) is True
-    assert p.kind == "amastigote"
+    # Shrinking the nucleus scales the cytoplasmic reach (35 px radius -> 17.5 px);
+    # the parasite sits 20 px beyond the border, so it is now outside.
+    assert p.kind == "extracellular" and p.assigned_cell_id is None
     assert window.resize_nucleus(1, -5.0) is True
     assert p.kind == "extracellular" and p.assigned_cell_id is None
     assert res.stats.n_amas == 0 and res.stats.n_extracellular == 1
@@ -963,7 +965,9 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     p = _ama(1, 25, 100, assigned=None, manual=False)
     res = _make_result(tmp_path, nuclei=[interior], parasites=[p], border_nuclei=[border])
     res.recompute_association(DetectionConfig())
-    assert p.kind == "extracellular" and p.assigned_cell_id is None
+    assert p.kind == "amastigote"
+    assert p.assigned_cell_id == -1
+    assert p.count_state == "excluded_border"
 
     sess_path = tmp_path / "border_session.json"
     SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res]).save(
@@ -975,7 +979,9 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     assert lres.border_nuclei[0].id == -1
     assert lres.border_nuclei[0].touches_border is True
     lres.recompute_association(DetectionConfig())
-    assert lres.parasites[0].kind == "extracellular"
+    assert lres.parasites[0].kind == "amastigote"
+    assert lres.parasites[0].assigned_cell_id == -1
+    assert lres.parasites[0].count_state == "excluded_border"
 
     window._load_session_object(loaded, dirty=False)
     window._push_undo()
@@ -983,7 +989,9 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     window._on_undo()
     assert [b.id for b in lres.border_nuclei] == [-1]
     window._on_relink_current()
-    assert lres.parasites[0].kind == "extracellular"
+    assert lres.parasites[0].kind == "amastigote"
+    assert lres.parasites[0].assigned_cell_id == -1
+    assert lres.parasites[0].count_state == "excluded_border"
 
 
 # ---------------------------------------------------------------------------

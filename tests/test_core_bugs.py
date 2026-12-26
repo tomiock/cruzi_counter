@@ -114,11 +114,13 @@ def test_border_nucleus_failing_solidity_is_protected_and_blocks_stealing():
 
     parasites = detect_parasites(ch2, cfg)
     assert len(parasites) == 1
+    # Non-nuclear fragments (below blocker min area or low solidity) cannot block.
+    assert extract_border_nuclei(labels, cfg) == []
     stats = associate_parasites_to_cells(nuclei, parasites, cfg, nuclei_labels=labels)
-    assert parasites[0].kind == "extracellular"
-    assert parasites[0].assigned_cell_id is None
-    assert stats.n_amas == 0
-    assert stats.n_extracellular == 1
+    assert parasites[0].kind == "amastigote"
+    assert parasites[0].assigned_cell_id == 1
+    assert stats.n_amas == 1
+    assert stats.n_extracellular == 0
 
 
 def test_segment_nuclei_signature_backwards_compatible():
@@ -184,22 +186,26 @@ def _make_border_fixture(tmp_path: Path):
 
 
 def test_associate_fallback_uses_border_nuclei_blockers():
-    interior = NucleusDetection(1, 150.0, 150.0, 1963, 25.0, 1.0, 50.0)
+    interior = NucleusDetection(1, 150.0, 150.0, 1963, 40.0, 1.0, 50.0)
     border = NucleusDetection(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
     p = ParasiteDetection(1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
 
     cfg = DetectionConfig()
-    # Without border blockers, the interior cell steals the parasite (distance 95 <= 95).
+    # Without border blockers, the interior cell owns the parasite (distance 80 <= 95).
     associate_parasites_to_cells([interior], [p], cfg)
     assert p.kind == "amastigote"
     assert p.assigned_cell_id == 1
 
     p2 = ParasiteDetection(1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
     stats = associate_parasites_to_cells([interior], [p2], cfg, border_nuclei=[border])
-    assert p2.kind == "extracellular"
-    assert p2.assigned_cell_id is None
+    assert p2.kind == "amastigote"
+    assert p2.assigned_cell_id == -1
+    assert p2.count_state == "excluded_border"
+    assert border.border_state == "out"
     assert stats.n_amas == 0
+    assert stats.n_extracellular == 0
     assert stats.n_cells_infected == 0
+    assert sum(stats.per_cell_ama_counts.values()) == stats.n_amas
 
 
 def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: Path):
@@ -215,21 +221,30 @@ def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: 
     assert abs(res.border_nuclei[0].y - 100.0) < 3.0
 
     assert len(res.parasites) == 1
-    assert res.parasites[0].kind == "extracellular"
-    assert res.parasites[0].assigned_cell_id is None
+    # No accepted cell is infected -> geometric 2 px fallback. The clipped border nucleus
+    # centroid is away from the edge, so it is revived and keeps ownership of its parasite.
+    assert res.border_eval_state == "fallback_geometric_2px_unknown"
+    assert res.membrane_unknown is True
+    assert res.reference_info["mode"] == "geometric_2px_no_reference"
+    assert res.reference_info["n_cells"] == 0
+    assert res.parasites[0].kind == "amastigote"
+    assert res.parasites[0].assigned_cell_id == res.border_nuclei[0].id
+    assert res.stats.n_amas == 1
+    assert res.stats.n_extracellular == 0
 
-    # Simulate a manual edit (nucleus moved, parasite reclassified) then recompute: still protected.
+    # Simulate a manual edit (nucleus moved, parasite reclassified) then recompute: owned.
     res.nuclei[0].x = 170.0
     res.parasites[0].kind = "amastigote"
     res.parasites[0].assigned_cell_id = None
     res.recompute_association(cfg)
-    assert res.parasites[0].kind == "extracellular"
-    assert res.parasites[0].assigned_cell_id is None
+    assert res.parasites[0].kind == "amastigote"
+    assert res.parasites[0].assigned_cell_id == res.border_nuclei[0].id
 
-    # Serialized form stays compact and JSON-safe (no full image mask).
+    # Serialized form persists compact label geometry instead of a full JSON mask.
     payload = res.to_dict()
     assert "border_nuclei" in payload and len(payload["border_nuclei"]) == 1
     assert "nuclei_labels" not in payload
+    assert "label_map" in payload
     serialized = json.dumps(payload)
     assert len(serialized) < 20_000
 
@@ -241,7 +256,9 @@ def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: 
     assert len(loaded_res.border_nuclei) == 1
     assert abs(loaded_res.border_nuclei[0].x - res.border_nuclei[0].x) < 0.1
     loaded_res.recompute_association(cfg)
-    assert loaded_res.parasites[0].kind == "extracellular"
+    assert loaded_res.parasites[0].kind == "amastigote"
+    assert loaded_res.parasites[0].assigned_cell_id == loaded_res.border_nuclei[0].id
+    assert loaded_res.stats.n_amas == 1
 
     # from_dict works without border_nuclei key (older sessions) and defaults to [].
     legacy = payload.copy()
@@ -340,15 +357,16 @@ def test_associate_manual_link_and_orphan_invariants():
     assert stats.n_extracellular == 2
 
 
-def test_associate_manual_unlinked_amastigote_near_border_cell_is_extracellular():
+def test_associate_manual_unlinked_amastigote_near_border_cell_is_excluded_border():
     interior = NucleusDetection(1, 150.0, 150.0, 1963, 25.0, 1.0, 50.0)
     border = NucleusDetection(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
     p = ParasiteDetection(
         1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, manual=True,
     )
     associate_parasites_to_cells([interior], [p], DetectionConfig(), border_nuclei=[border])
-    assert p.kind == "extracellular"
-    assert p.assigned_cell_id is None
+    assert p.kind == "amastigote"
+    assert p.assigned_cell_id == -1
+    assert p.count_state == "excluded_border"
 
 
 def test_associate_auto_assignment_clears_manual_flag_but_keeps_explicit_links():

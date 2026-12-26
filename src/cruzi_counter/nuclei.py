@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from time import perf_counter
+from typing import Optional
 import cv2
 import numpy as np
 from scipy import ndimage as ndi
@@ -28,22 +29,42 @@ class NucleusDetection:
     mean_intensity: float
     touches_border: bool = False
     manual: bool = False  # True if added by human reviewer
+    # None means legacy/default: negative or border-touching entries are out, accepted nuclei in.
+    border_state: Optional[str] = None
+    border_uncertain_reason: Optional[str] = None
+    membrane_unknown: bool = False
+    contour_xy: Optional[list[tuple[float, float]]] = None
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "id": self.id,
-            "x": round(float(self.x), 2),
-            "y": round(float(self.y), 2),
+            "x": float(self.x),
+            "y": float(self.y),
             "area": int(self.area),
-            "equiv_radius": round(float(self.equiv_radius), 2),
-            "solidity": round(float(self.solidity), 3),
-            "mean_intensity": round(float(self.mean_intensity), 2),
+            "equiv_radius": float(self.equiv_radius),
+            "solidity": float(self.solidity),
+            "mean_intensity": float(self.mean_intensity),
             "touches_border": bool(self.touches_border),
             "manual": bool(self.manual),
         }
+        if self.border_state is not None:
+            payload["border_state"] = self.border_state
+        if self.border_uncertain_reason is not None:
+            payload["border_uncertain_reason"] = self.border_uncertain_reason
+        if self.membrane_unknown:
+            payload["membrane_unknown"] = True
+        if self.contour_xy is not None:
+            payload["contour_xy"] = [[float(x), float(y)] for x, y in self.contour_xy]
+        return payload
 
     @classmethod
     def from_dict(cls, d: dict) -> "NucleusDetection":
+        contour_raw = d.get("contour_xy")
+        contour = (
+            [(float(pt[0]), float(pt[1])) for pt in contour_raw]
+            if contour_raw
+            else None
+        )
         return cls(
             id=int(d["id"]),
             x=float(d["x"]),
@@ -54,6 +75,10 @@ class NucleusDetection:
             mean_intensity=float(d.get("mean_intensity", 50.0)),
             touches_border=bool(d.get("touches_border", False)),
             manual=bool(d.get("manual", False)),
+            border_state=d.get("border_state"),
+            border_uncertain_reason=d.get("border_uncertain_reason"),
+            membrane_unknown=bool(d.get("membrane_unknown", False)),
+            contour_xy=contour,
         )
 
 
@@ -260,14 +285,37 @@ def segment_nuclei(
     return detections, clean_labels
 
 
-def extract_border_nuclei(clean_labels: np.ndarray) -> list[NucleusDetection]:
-    """Extract compact blocker entries for border-excluded nuclei (`clean_labels == -1`)."""
-    border_mask = clean_labels == -1
+def extract_border_nuclei(
+    clean_labels: np.ndarray,
+    config: DetectionConfig | None = None,
+    *,
+    return_label_map: bool = False,
+) -> list[NucleusDetection] | tuple[list[NucleusDetection], np.ndarray]:
+    """Extract nuclear-aspect border blockers and optionally a remapped label image.
+
+    Only components with nuclear aspect (area >= border_blocker_min_area and
+    solidity >= nuclei_min_solidity) are blockers. Tiny/non-nuclear border fragments
+    remain background and cannot steal parasites from interior cells. When
+    ``return_label_map`` is True the returned map has positive accepted-nucleus ids
+    and distinct negative ids matching the returned blockers; non-qualifying border
+    pixels are zeroed.
+    """
+    cfg = config or DetectionConfig()
+    border_mask = clean_labels < 0
+    assoc_labels = clean_labels
     if not np.any(border_mask):
-        return []
+        return ([], assoc_labels) if return_label_map else []
     cc_labels, _ = ndi.label(border_mask, structure=np.ones((3, 3), dtype=int))
     blockers: list[NucleusDetection] = []
-    for idx, p in enumerate(regionprops(cc_labels), start=1):
+    assoc_labels = np.zeros_like(clean_labels, dtype=np.int32)
+    accepted = clean_labels > 0
+    assoc_labels[accepted] = clean_labels[accepted]
+    for p in regionprops(cc_labels):
+        if int(p.area) < cfg.border_blocker_min_area:
+            continue
+        if float(p.solidity) < cfg.nuclei_min_solidity:
+            continue
+        idx = len(blockers) + 1
         cy, cx = p.centroid
         blockers.append(
             NucleusDetection(
@@ -275,11 +323,56 @@ def extract_border_nuclei(clean_labels: np.ndarray) -> list[NucleusDetection]:
                 x=float(cx),
                 y=float(cy),
                 area=int(p.area),
-                equiv_radius=float(np.sqrt(p.area / np.pi)),
+                equiv_radius=float(
+                    min(np.sqrt(p.area / np.pi), cfg.border_blocker_max_radius_px)
+                ),
                 solidity=float(p.solidity),
                 mean_intensity=0.0,
                 touches_border=True,
                 manual=False,
+                border_state="out",
             )
         )
-    return blockers
+        assoc_labels[cc_labels == p.label] = -idx
+    return (blockers, assoc_labels) if return_label_map else blockers
+
+
+def rasterize_nuclei_labels(
+    nuclei: list[NucleusDetection],
+    border_nuclei: list[NucleusDetection] | None = None,
+    image_shape: tuple[int, int] | None = None,
+    config: DetectionConfig | None = None,
+) -> Optional[np.ndarray]:
+    """Deterministic label raster for legacy sessions that predate persisted labels.
+
+    Uses contour polygons when present, otherwise the reported equivalent-radius disk.
+    This is a compatibility fallback only; normal analyses always persist exact labels.
+    """
+    if image_shape is None:
+        return None
+    cfg = config or DetectionConfig()
+    h, w = int(image_shape[0]), int(image_shape[1])
+    labels = np.zeros((h, w), dtype=np.int32)
+
+    def _draw(item: NucleusDetection, radius: float) -> None:
+        if item.contour_xy is not None and len(item.contour_xy) >= 3:
+            pts = np.round(np.asarray(item.contour_xy, dtype=np.float32)).astype(np.int32)
+            cv2.fillPoly(labels, [pts.reshape(-1, 1, 2)], int(item.id))
+        else:
+            cv2.circle(
+                labels,
+                (int(round(item.x)), int(round(item.y))),
+                max(1, int(round(radius))),
+                int(item.id),
+                thickness=-1,
+            )
+
+    for blocker in border_nuclei or []:
+        if blocker.area < cfg.border_blocker_min_area:
+            continue
+        if blocker.solidity < cfg.nuclei_min_solidity:
+            continue
+        _draw(blocker, min(blocker.equiv_radius, cfg.border_blocker_max_radius_px))
+    for nucleus in nuclei:
+        _draw(nucleus, nucleus.equiv_radius)
+    return labels

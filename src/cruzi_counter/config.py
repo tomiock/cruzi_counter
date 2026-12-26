@@ -65,7 +65,19 @@ class DetectionConfig:
     # --- Phase 2: Cell-Parasite association ---
     # Maximum distance (in pixels) from a parasite centroid to the *boundary* of its nearest nucleus
     # to consider the parasite intracellular (inside the cell's unstained cytoplasm).
+    # This is the distance at reference scale (reference_nucleus_radius_px); actual fields scale it
+    # by median nuclear equivalent radius / reference_nucleus_radius_px.
     max_cytoplasm_distance_px: float = 95.0
+    reference_nucleus_radius_px: float = 40.0
+    cytoplasm_scale_min: float = 0.25
+    cytoplasm_scale_max: float = 4.0
+    # Border blockers: only nuclear-aspect components >= this area and solidity may block,
+    # and their fallback geometric influence radius is capped.
+    border_blocker_min_area: int = 1000
+    border_blocker_max_radius_px: float = 60.0
+    # Provisional M_far reference edge threshold (normalized by scale in a later ticket).
+    border_reference_edge_px: float = 80.0
+    border_geometric_fallback_px: float = 2.0
     # Parasites farther than this from every valid (non-border) nucleus are marked extracellular/uninfected
     # unless manually overridden by the human reviewer.
     require_near_nucleus_for_infection: bool = True

@@ -43,26 +43,37 @@ class ParasiteDetection:
     distance_to_nucleus: Optional[float] = None
     uncertain: bool = False  # Flagged for quick human verification
     manual: bool = False
+    # Explicit border-excluded state (distinct from extracellular); None = counted normally.
+    count_state: Optional[str] = None
+    border_uncertain_reason: Optional[str] = None
+    membrane_unknown: bool = False
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "id": self.id,
-            "x": round(float(self.x), 2),
-            "y": round(float(self.y), 2),
+            "x": float(self.x),
+            "y": float(self.y),
             "kind": self.kind,
             "core_area": int(self.core_area),
-            "peak_intensity": round(float(self.peak_intensity), 2),
-            "tail_length": round(float(self.tail_length), 2),
-            "aspect_ratio": round(float(self.aspect_ratio), 2),
-            "solidity": round(float(self.solidity), 3),
+            "peak_intensity": float(self.peak_intensity),
+            "tail_length": float(self.tail_length),
+            "aspect_ratio": float(self.aspect_ratio),
+            "solidity": float(self.solidity),
             "in_cluster": bool(self.in_cluster),
             "assigned_cell_id": self.assigned_cell_id,
             "distance_to_nucleus": (
-                None if self.distance_to_nucleus is None else round(float(self.distance_to_nucleus), 2)
+                None if self.distance_to_nucleus is None else float(self.distance_to_nucleus)
             ),
             "uncertain": bool(self.uncertain),
             "manual": bool(self.manual),
         }
+        if self.count_state is not None:
+            payload["count_state"] = self.count_state
+        if self.border_uncertain_reason is not None:
+            payload["border_uncertain_reason"] = self.border_uncertain_reason
+        if self.membrane_unknown:
+            payload["membrane_unknown"] = True
+        return payload
 
     @classmethod
     def from_dict(cls, d: dict) -> "ParasiteDetection":
@@ -87,6 +98,9 @@ class ParasiteDetection:
             distance_to_nucleus=d.get("distance_to_nucleus"),
             uncertain=bool(d.get("uncertain", False)),
             manual=bool(d.get("manual", False)),
+            count_state=d.get("count_state"),
+            border_uncertain_reason=d.get("border_uncertain_reason"),
+            membrane_unknown=bool(d.get("membrane_unknown", False)),
         )
 
 

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import base64
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from typing import Callable, Optional
+import zlib
 
+import numpy as np
 from PIL import Image
 
 from .associate import ImageStats, associate_parasites_to_cells, compute_stats
@@ -21,9 +24,110 @@ from .io_utils import (
     safe_overlay_filename,
     validate_image_shapes,
 )
-from .nuclei import NucleusDetection, extract_border_nuclei, segment_nuclei
+from .nuclei import (
+    NucleusDetection,
+    extract_border_nuclei,
+    rasterize_nuclei_labels,
+    segment_nuclei,
+)
 from .overlay import render_overlay
 from .parasites import ParasiteDetection, detect_parasites
+
+
+def _put_varint(value: int, out: bytearray) -> None:
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return
+
+
+def _read_varint(raw: bytes, pos: int) -> tuple[int, int]:
+    value = 0
+    shift = 0
+    while True:
+        if pos >= len(raw):
+            raise ValueError("Truncated label_map RLE payload")
+        byte = raw[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            return value, pos
+        shift += 7
+
+
+def _zigzag_encode(value: int) -> int:
+    return (value << 1) if value >= 0 else ((-value << 1) - 1)
+
+
+def _zigzag_decode(value: int) -> int:
+    return (value >> 1) if not (value & 1) else -((value + 1) >> 1)
+
+
+def pack_label_map(labels: np.ndarray) -> dict:
+    """Encode a 2D integer label map as deterministic RLE + zlib + base64."""
+    arr = np.asarray(labels, dtype=np.int32)
+    if arr.ndim != 2:
+        raise ValueError(f"labels must be 2D, got shape {arr.shape}")
+    h, w = int(arr.shape[0]), int(arr.shape[1])
+    flat = arr.ravel()
+    if flat.size == 0:
+        values = np.zeros(0, dtype=np.int32)
+        lengths = np.zeros(0, dtype=np.int64)
+    else:
+        changes = np.flatnonzero(flat[1:] != flat[:-1]) + 1
+        starts = np.concatenate(([0], changes))
+        ends = np.concatenate((changes, [flat.size]))
+        values = flat[starts]
+        lengths = ends - starts
+    out = bytearray()
+    _put_varint(len(values), out)
+    for value in values.tolist():
+        _put_varint(_zigzag_encode(int(value)), out)
+    for length in lengths.tolist():
+        _put_varint(int(length), out)
+    data = base64.b64encode(zlib.compress(bytes(out), 9)).decode("ascii")
+    return {"shape": [h, w], "encoding": "rle-zlib-b64", "data": data}
+
+
+def unpack_label_map(payload: dict) -> np.ndarray:
+    """Decode a label_map produced by :func:`pack_label_map`."""
+    if not isinstance(payload, dict):
+        raise ValueError("label_map must be a JSON object")
+    shape = payload.get("shape")
+    if not isinstance(shape, (list, tuple)) or len(shape) != 2:
+        raise ValueError("label_map.shape must be [height, width]")
+    h, w = int(shape[0]), int(shape[1])
+    if h < 0 or w < 0:
+        raise ValueError("label_map.shape cannot be negative")
+    try:
+        raw = zlib.decompress(base64.b64decode(str(payload.get("data", ""))))
+        pos = 0
+        n_runs, pos = _read_varint(raw, pos)
+        values = np.empty(n_runs, dtype=np.int32)
+        lengths = np.empty(n_runs, dtype=np.int64)
+        for idx in range(n_runs):
+            encoded, pos = _read_varint(raw, pos)
+            values[idx] = _zigzag_decode(encoded)
+        for idx in range(n_runs):
+            length, pos = _read_varint(raw, pos)
+            lengths[idx] = length
+        if pos != len(raw):
+            raise ValueError("Trailing bytes in label_map RLE payload")
+        total = int(lengths.sum()) if n_runs else 0
+        if total != h * w:
+            raise ValueError(
+                f"label_map RLE total {total} does not match shape ({h}, {w})"
+            )
+        flat = np.repeat(values, lengths) if n_runs else np.zeros(0, dtype=np.int32)
+        return flat.reshape((h, w)).astype(np.int32, copy=False)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Invalid label_map payload: {exc}") from exc
 
 
 @dataclass
@@ -45,24 +149,60 @@ class ImageAnalysisResult:
         default_factory=lambda: compute_stats([], [])
     )
     reviewed: bool = False
+    nuclei_labels: Optional[np.ndarray] = None
+    image_width: int = 0
+    image_height: int = 0
+    r_mem_px: float = 0.0
+    reference_info: dict = field(default_factory=dict)
+    border_eval_state: str = ""
+    membrane_unknown: bool = False
+    border_warning: Optional[str] = None
+
+    def _image_shape(self) -> Optional[tuple[int, int]]:
+        if self.image_height > 0 and self.image_width > 0:
+            return (int(self.image_height), int(self.image_width))
+        if self.nuclei_labels is not None:
+            return (int(self.nuclei_labels.shape[0]), int(self.nuclei_labels.shape[1]))
+        return None
+
+    def _apply_association_diagnostics(self, diag) -> None:
+        self.r_mem_px = float(diag.r_mem_px)
+        self.reference_info = dict(diag.reference_info)
+        self.border_eval_state = str(diag.border_eval_state)
+        self.membrane_unknown = bool(diag.membrane_unknown)
+        self.border_warning = diag.border_warning
 
     def recompute_association(self, config: DetectionConfig) -> ImageStats:
-        """Re-assign amastigotes to nearest nuclei after manual edits & update stats."""
-        self.stats = associate_parasites_to_cells(
+        """Re-assign amastigotes using the same geometry/labels as initial analysis."""
+        shape = self._image_shape()
+        labels = self.nuclei_labels
+        if labels is None and shape is not None:
+            labels = rasterize_nuclei_labels(
+                self.nuclei, self.border_nuclei, shape, config
+            )
+            self.nuclei_labels = labels
+        stats, diag = associate_parasites_to_cells(
             self.nuclei,
             self.parasites,
             config,
+            nuclei_labels=labels,
             border_nuclei=self.border_nuclei,
+            return_diagnostics=True,
+            image_shape=shape,
         )
+        self.stats = stats
+        self._apply_association_diagnostics(diag)
         return self.stats
 
     def recompute_stats_only(self) -> ImageStats:
         """Recompute stats without altering existing assignments."""
-        self.stats = compute_stats(self.nuclei, self.parasites)
+        self.stats = compute_stats(
+            self.nuclei, self.parasites, border_nuclei=self.border_nuclei
+        )
         return self.stats
 
     def to_dict(self) -> dict:
-        return {
+        payload = {
             "sample_id": self.sample_id,
             "condition": self.condition,
             "field_label": self.field_label,
@@ -75,7 +215,17 @@ class ImageAnalysisResult:
             "border_nuclei": [b.to_dict() for b in self.border_nuclei],
             "parasites": [p.to_dict() for p in self.parasites],
             "reviewed": self.reviewed,
+            "image_width": int(self.image_width),
+            "image_height": int(self.image_height),
+            "r_mem_px": float(self.r_mem_px),
+            "reference_info": dict(self.reference_info),
+            "border_eval_state": self.border_eval_state,
+            "membrane_unknown": bool(self.membrane_unknown),
+            "border_warning": self.border_warning,
         }
+        if self.nuclei_labels is not None:
+            payload["label_map"] = pack_label_map(self.nuclei_labels)
+        return payload
 
     @classmethod
     def from_dict(cls, d: dict) -> "ImageAnalysisResult":
@@ -92,6 +242,15 @@ class ImageAnalysisResult:
         nuclei = [NucleusDetection.from_dict(x) for x in d.get("nuclei", [])]
         border_nuclei = [NucleusDetection.from_dict(x) for x in d.get("border_nuclei", [])]
         parasites = [ParasiteDetection.from_dict(x) for x in d.get("parasites", [])]
+        label_map = d.get("label_map")
+        nuclei_labels = unpack_label_map(label_map) if label_map is not None else None
+        image_height = int(d.get("image_height", 0) or 0)
+        image_width = int(d.get("image_width", 0) or 0)
+        if nuclei_labels is not None:
+            if image_height <= 0:
+                image_height = int(nuclei_labels.shape[0])
+            if image_width <= 0:
+                image_width = int(nuclei_labels.shape[1])
         res = cls(
             sample_id=d["sample_id"],
             condition=d["condition"],
@@ -105,6 +264,14 @@ class ImageAnalysisResult:
             border_nuclei=border_nuclei,
             parasites=parasites,
             reviewed=bool(d.get("reviewed", False)),
+            nuclei_labels=nuclei_labels,
+            image_width=image_width,
+            image_height=image_height,
+            r_mem_px=float(d.get("r_mem_px", 0.0) or 0.0),
+            reference_info=dict(d.get("reference_info") or {}),
+            border_eval_state=str(d.get("border_eval_state", "") or ""),
+            membrane_unknown=bool(d.get("membrane_unknown", False)),
+            border_warning=d.get("border_warning"),
         )
         res.recompute_stats_only()
         return res
@@ -224,14 +391,18 @@ def analyze_image_set(
             )
 
     nuclei, nuc_labels = segment_nuclei(ch1, cfg)
-    border_nuclei = extract_border_nuclei(nuc_labels)
+    border_nuclei, assoc_labels = extract_border_nuclei(
+        nuc_labels, cfg, return_label_map=True
+    )
     parasites = detect_parasites(ch2, cfg)
-    stats = associate_parasites_to_cells(
+    stats, assoc_diag = associate_parasites_to_cells(
         nuclei,
         parasites,
         cfg,
-        nuclei_labels=nuc_labels,
+        nuclei_labels=assoc_labels,
         border_nuclei=border_nuclei,
+        return_diagnostics=True,
+        image_shape=(int(ch1.shape[0]), int(ch1.shape[1])),
     )
 
     return ImageAnalysisResult(
@@ -248,6 +419,14 @@ def analyze_image_set(
         parasites=parasites,
         stats=stats,
         reviewed=False,
+        nuclei_labels=assoc_labels,
+        image_width=int(ch1.shape[1]),
+        image_height=int(ch1.shape[0]),
+        r_mem_px=float(assoc_diag.r_mem_px),
+        reference_info=dict(assoc_diag.reference_info),
+        border_eval_state=str(assoc_diag.border_eval_state),
+        membrane_unknown=bool(assoc_diag.membrane_unknown),
+        border_warning=assoc_diag.border_warning,
     )
 
 

@@ -243,15 +243,17 @@ def test_border_owned_amastigote_is_not_assigned_to_interior_cell():
     )
 
     assert len(parasites) == 1
-    assert stats.n_amas == 0
-    assert parasites[0].assigned_cell_id is None
+    # No infected accepted cells exist -> geometric 2 px fallback; the clipped border
+    # nucleus centroid is >= 2 px from the edge, so it is revived as a valid cell and owns
+    # its parasite instead of letting the interior nucleus steal it.
+    assert stats.n_amas == 1
+    assert parasites[0].assigned_cell_id == -1
+    assert parasites[0].kind == "amastigote"
     assert diag.n_border_owned == 1
+    assert diag.reference_info["mode"] == "geometric_2px_no_reference"
+    assert diag.border_eval_state == "fallback_geometric_2px_unknown"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Ticket 07: border-owned amastigotes are still demoted to kind='extracellular'",
-)
 def test_border_owned_amastigote_is_not_classified_as_extracellular():
     cfg = DetectionConfig()
     ch1, ch2 = _border_nucleus_scene()
@@ -269,6 +271,8 @@ def test_border_owned_amastigote_is_not_classified_as_extracellular():
     assert diag.n_border_owned == 1
     assert stats.n_extracellular == 0
     assert parasites[0].kind != "extracellular"
+    assert parasites[0].kind == "amastigote"
+    assert parasites[0].assigned_cell_id == -1
 
 
 def _object_at_111px_scene() -> tuple[np.ndarray, np.ndarray]:
@@ -307,10 +311,6 @@ def test_object_at_111px_is_out_of_range_and_extracellular():
     assert diag.n_out_of_range == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Ticket 07: recompute_association omits nuclei_labels and drifts from initial EDT geometry",
-)
 def test_recompute_association_matches_initial_assignment():
     cfg = DetectionConfig()
     ch1 = _blank(400, 520)
@@ -343,6 +343,9 @@ def test_recompute_association_matches_initial_assignment():
         border_nuclei=border_nuclei,
         parasites=parasites,
         stats=stats,
+        nuclei_labels=labels,
+        image_width=520,
+        image_height=400,
     )
     result.recompute_association(cfg)
     first = [(p.kind, p.assigned_cell_id, p.distance_to_nucleus) for p in result.parasites]
@@ -378,6 +381,9 @@ def test_repeated_recompute_after_first_pass_is_stable():
         border_nuclei=border_nuclei,
         parasites=parasites,
         stats=stats,
+        nuclei_labels=labels,
+        image_width=520,
+        image_height=400,
     )
     result.recompute_association(cfg)
     snapshot = [(p.kind, p.assigned_cell_id, p.distance_to_nucleus) for p in result.parasites]
