@@ -1,0 +1,74 @@
+{
+  "MOI10/New/4hpi_1": {
+    "cells": 42,
+    "tripos": 2,
+    "infected_cells": 10,
+    "amas": 11,
+    "cells_1_ama": 9,
+    "cells_2plus_ama": 1
+  },
+  "MOI10/New/4hpi_2": {
+    "cells": 31,
+    "tripos": 2,
+    "infected_cells": 9,
+    "amas": 10,
+    "cells_1_ama": 8,
+    "cells_2plus_ama": 1
+  },
+  "MOI10/New/4hpi_3": {
+    "cells": 49,
+    "tripos": 12,
+    "infected_cells": 9,
+    "amas": 15,
+    "cells_1_ama": 6,
+    "cells_2plus_ama": 3
+  },
+  "MOI10/New/4hpi_4": {
+    "cells": 65,
+    "tripos": 8,
+    "infected_cells": 15,
+    "amas": 18,
+    "cells_1_ama": 12,
+    "cells_2plus_ama": 3
+  },
+  "MOI10/New/4hpi_5": {
+    "cells": 85,
+    "tripos": 1,
+    "infected_cells": 18,
+    "amas": 22,
+    "cells_1_ama": 14,
+    "cells_2plus_ama": 4
+  },
+  "MOI10/New/4hpi_6": {
+    "cells": 95,
+    "tripos": 1,
+    "infected_cells": 12,
+    "amas": 12,
+    "cells_1_ama": 12,
+    "cells_2plus_ama": 0
+  },
+  "MOI10/New/4hpi_7": {
+    "cells": 80,
+    "tripos": 9,
+    "infected_cells": 7,
+    "amas": 8,
+    "cells_1_ama": 6,
+    "cells_2plus_ama": 1
+  },
+  "MOI10/New/4hpi_8": {
+    "cells": 96,
+    "tripos": 4,
+    "infected_cells": 12,
+    "amas": 12,
+    "cells_1_ama": 12,
+    "cells_2plus_ama": 0
+  },
+  "MOI10/New/4hpi_9": {
+    "cells": 59,
+    "tripos": 7,
+    "infected_cells": 12,
+    "amas": 12,
+    "cells_1_ama": 12,
+    "cells_2plus_ama": 0
+  }
+}

@@ -1,0 +1,212 @@
+"""Phase 1a: Traditional CV segmentation & counting of COLO-680N nuclei from CH1."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import cv2
+import numpy as np
+from scipy import ndimage as ndi
+from skimage.feature import peak_local_max
+from skimage.measure import regionprops
+from skimage.segmentation import watershed
+
+from .config import DetectionConfig
+from .io_utils import extract_dominant_channel
+
+
+@dataclass
+class NucleusDetection:
+    """Single detected host cell nucleus."""
+
+    id: int  # 1-based label
+    x: float  # centroid x (col)
+    y: float  # centroid y (row)
+    area: int
+    equiv_radius: float
+    solidity: float
+    mean_intensity: float
+    touches_border: bool = False
+    manual: bool = False  # True if added by human reviewer
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "x": round(float(self.x), 2),
+            "y": round(float(self.y), 2),
+            "area": int(self.area),
+            "equiv_radius": round(float(self.equiv_radius), 2),
+            "solidity": round(float(self.solidity), 3),
+            "mean_intensity": round(float(self.mean_intensity), 2),
+            "touches_border": bool(self.touches_border),
+            "manual": bool(self.manual),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "NucleusDetection":
+        return cls(
+            id=int(d["id"]),
+            x=float(d["x"]),
+            y=float(d["y"]),
+            area=int(d.get("area", 1500)),
+            equiv_radius=float(d.get("equiv_radius", 22.0)),
+            solidity=float(d.get("solidity", 1.0)),
+            mean_intensity=float(d.get("mean_intensity", 50.0)),
+            touches_border=bool(d.get("touches_border", False)),
+            manual=bool(d.get("manual", False)),
+        )
+
+
+def _estimate_background_and_illumination(
+    gray: np.ndarray, bg_radius: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Estimate smooth additive background and multiplicative vignetting envelope.
+
+    Uses a 4x downsampled morphological opening (rolling-ball approximation) so
+    even giant 140px nuclei do not leak into the background estimate, while running in ~3ms on CPU.
+    """
+    h, w = gray.shape
+    scale = 4
+    small_w = max(16, w // scale)
+    small_h = max(16, h // scale)
+    small = cv2.resize(gray, (small_w, small_h), interpolation=cv2.INTER_AREA)
+
+    k = max(5, int(round(bg_radius / scale)) * 2 + 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    bg_small = cv2.morphologyEx(small, cv2.MORPH_OPEN, kernel)
+    # Smooth out morphological facets
+    sigma_s = max(3.0, k * 0.35)
+    bg_small = cv2.GaussianBlur(bg_small, (0, 0), sigmaX=sigma_s, sigmaY=sigma_s)
+    bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+    # Smooth illumination envelope: large Gaussian of background (normalized to median=1)
+    illum_med = float(np.median(bg))
+    if illum_med > 2.0:
+        illum = bg / illum_med
+    else:
+        illum = np.ones_like(bg, dtype=np.float32)
+
+    return bg, illum
+
+
+def segment_nuclei(
+    ch1_rgb: np.ndarray,
+    config: DetectionConfig | None = None,
+) -> tuple[list[NucleusDetection], np.ndarray]:
+    """Segment COLO-680N nuclei from CH1 image using vignetting-corrected watershed.
+
+    Returns:
+        (detections, label_mask) where label_mask has integer IDs matching NucleusDetection.id
+        (0 = background; excluded border nuclei are removed from label_mask).
+    """
+    cfg = config or DetectionConfig()
+    gray = extract_dominant_channel(ch1_rgb)
+    h, w = gray.shape
+
+    # 1. Flat-field / vignetting correction so faint corner nuclei match center nuclei
+    bg, illum = _estimate_background_and_illumination(gray, cfg.nuclei_bg_radius)
+    fg = np.maximum(gray - bg, 0.0)
+    gain = np.clip(illum, cfg.nuclei_illum_floor, 1.8)
+    fg_corr = fg / gain
+
+    # 2. Gentle Gaussian smoothing to suppress camera shot noise
+    smooth = cv2.GaussianBlur(
+        fg_corr, (0, 0), sigmaX=cfg.nuclei_smooth_sigma, sigmaY=cfg.nuclei_smooth_sigma
+    )
+
+    # 3. Robust noise floor (MAD on lower 65% of pixels, which are guaranteed background)
+    low_pixels = smooth[smooth <= np.percentile(smooth, 65)]
+    med = float(np.median(low_pixels)) if low_pixels.size else 0.0
+    mad = float(np.median(np.abs(low_pixels - med))) if low_pixels.size else 1.0
+    sigma_noise = max(1.4826 * mad, 0.75)
+    thresh = max(cfg.nuclei_min_intensity, med + cfg.nuclei_snr_threshold * sigma_noise)
+
+    binary = smooth > thresh
+
+    # 4. Morphological cleanup: fill dark nucleoli holes & remove tiny specks
+    k_small = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    binary = cv2.morphologyEx(binary.astype(np.uint8), cv2.MORPH_OPEN, k_small) > 0
+    binary = ndi.binary_fill_holes(binary)
+    binary = cv2.morphologyEx(binary.astype(np.uint8), cv2.MORPH_CLOSE, k_small) > 0
+    binary = ndi.binary_fill_holes(binary)
+
+    if not np.any(binary):
+        return [], np.zeros((h, w), dtype=np.int32)
+
+    # 5. Distance-transform watershed to split touching nuclei without over-splitting giant nuclei
+    dist = ndi.distance_transform_edt(binary)
+    dist_smooth = ndi.gaussian_filter(dist, sigma=cfg.nuclei_split_smooth_sigma)
+
+    coords = peak_local_max(
+        dist_smooth,
+        min_distance=cfg.nuclei_split_min_distance,
+        threshold_abs=6.0,
+        labels=binary.astype(np.int32),
+    )
+
+    markers = np.zeros((h, w), dtype=np.int32)
+    if len(coords) > 0:
+        for idx, (r, c) in enumerate(coords, start=1):
+            markers[r, c] = idx
+        # Ensure every connected component in `binary` has at least one marker (for small dim nuclei)
+        cc_labels, n_cc = ndi.label(binary)
+        next_id = len(coords) + 1
+        for cc_id in range(1, n_cc + 1):
+            cc_mask = cc_labels == cc_id
+            if not np.any(markers[cc_mask]):
+                sub_dist = np.where(cc_mask, dist, -1.0)
+                r_max, c_max = np.unravel_index(int(np.argmax(sub_dist)), sub_dist.shape)
+                markers[r_max, c_max] = next_id
+                next_id += 1
+        raw_labels = watershed(-dist_smooth, markers, mask=binary)
+    else:
+        raw_labels, _ = ndi.label(binary)
+
+    # 6. Filter by area, solidity, and border exclusion
+    # Keep excluded border nuclei as negative IDs (-1) in clean_labels so Phase 2
+    # does not steal border cells' amastigotes and assign them to interior cells.
+    margin = cfg.nuclei_border_margin
+    detections: list[NucleusDetection] = []
+    clean_labels = np.zeros((h, w), dtype=np.int32)
+
+    # Sort deterministically top-to-bottom, left-to-right (in coarse rows) for readable numbering
+    props = regionprops(raw_labels, intensity_image=fg_corr)
+    valid_props = []
+    for p in props:
+        area = int(p.area)
+        if area < cfg.nuclei_min_area or area > cfg.nuclei_max_area:
+            continue
+        if float(p.solidity) < cfg.nuclei_min_solidity:
+            continue
+        min_r, min_c, max_r, max_c = p.bbox
+        touches_border = (
+            min_r <= margin
+            or min_c <= margin
+            or max_r >= h - margin
+            or max_c >= w - margin
+        )
+        if cfg.exclude_border_nuclei and touches_border:
+            clean_labels[raw_labels == p.label] = -1
+            continue
+        valid_props.append((p, touches_border))
+
+    valid_props.sort(key=lambda item: (int(item[0].centroid[0] // 80), item[0].centroid[1]))
+
+    for new_id, (p, touches_border) in enumerate(valid_props, start=1):
+        cy, cx = p.centroid
+        equiv_r = float(np.sqrt(p.area / np.pi))
+        clean_labels[raw_labels == p.label] = new_id
+        detections.append(
+            NucleusDetection(
+                id=new_id,
+                x=float(cx),
+                y=float(cy),
+                area=int(p.area),
+                equiv_radius=equiv_r,
+                solidity=float(p.solidity),
+                mean_intensity=float(p.intensity_mean),
+                touches_border=touches_border,
+                manual=False,
+            )
+        )
+
+    return detections, clean_labels

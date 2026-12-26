@@ -1,0 +1,1177 @@
+"""Phase 3: Interactive PySide6 desktop GUI for batch auto-counting & human verification."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+import sys
+from typing import Optional
+
+import numpy as np
+from PySide6.QtCore import QPointF, Qt, QThread, Signal
+from PySide6.QtGui import (
+    QAction,
+    QBrush,
+    QColor,
+    QFont,
+    QImage,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+    QWheelEvent,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGraphicsEllipseItem,
+    QGraphicsItem,
+    QGraphicsLineItem,
+    QGraphicsPixmapItem,
+    QGraphicsScene,
+    QGraphicsSimpleTextItem,
+    QGraphicsView,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMessageBox,
+    QProgressDialog,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSlider,
+    QSpinBox,
+    QSplitter,
+    QStatusBar,
+    QTabWidget,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .config import DetectionConfig
+from .export_excel import export_to_excel
+from .io_utils import discover_image_sets, load_rgb_image, make_merged_rgb
+from .nuclei import NucleusDetection
+from .parasites import ParasiteDetection
+from .pipeline import ImageAnalysisResult, SessionData, analyze_image_set
+
+
+class BatchWorker(QThread):
+    """Runs CPU traditional-CV detection over a folder in a background thread."""
+
+    progress = Signal(int, int, str)
+    finished_session = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, root_dir: Path, config: DetectionConfig):
+        super().__init__()
+        self.root_dir = root_dir
+        self.config = copy.deepcopy(config)
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        try:
+            sets = discover_image_sets(self.root_dir)
+            if not sets:
+                self.failed.emit(
+                    f"No matched CH1/CH2 TIFF pairs found under:\n{self.root_dir}"
+                )
+                return
+            results: list[ImageAnalysisResult] = []
+            total = len(sets)
+            for idx, img_set in enumerate(sets, start=1):
+                if self._cancelled:
+                    break
+                self.progress.emit(idx, total, img_set.sample_id)
+                results.append(analyze_image_set(img_set, self.config))
+            session = SessionData(
+                root_dir=str(self.root_dir),
+                config=self.config,
+                results=results,
+            )
+            self.finished_session.emit(session)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ExcelExportWorker(QThread):
+    """Exports Excel workbook (including optional overlay images) without blocking UI."""
+
+    finished_export = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, results: list[ImageAnalysisResult], output_path: Path, embed_images: bool):
+        super().__init__()
+        self.results = results
+        self.output_path = output_path
+        self.embed_images = embed_images
+
+    def run(self) -> None:
+        try:
+            out = export_to_excel(self.results, self.output_path, embed_images=self.embed_images)
+            self.finished_export.emit(str(out))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ImageCanvasView(QGraphicsView):
+    """Zoomable, pannable microscopy canvas that emits image-coordinate clicks."""
+
+    left_clicked = Signal(float, float)
+    right_clicked = Signal(float, float)
+    cursor_moved = Signal(float, float)
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.setScene(QGraphicsScene(self))
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setBackgroundBrush(QBrush(QColor(18, 20, 24)))
+        self.setMouseTracking(True)
+
+        self._pixmap_item: Optional[QGraphicsPixmapItem] = None
+        self._overlay_items: list[QGraphicsItem] = []
+        self._panning = False
+        self._pan_start = QPointF()
+        self._img_w = 0
+        self._img_h = 0
+
+    def set_base_image(self, rgb: np.ndarray, fit: bool = False) -> None:
+        h, w, _ = rgb.shape
+        self._img_w, self._img_h = w, h
+        rgb_c = np.ascontiguousarray(rgb)
+        qimg = QImage(rgb_c.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+        pix = QPixmap.fromImage(qimg)
+        if self._pixmap_item is None:
+            self._pixmap_item = self.scene().addPixmap(pix)
+            self._pixmap_item.setZValue(0)
+            self.setSceneRect(0, 0, w, h)
+        else:
+            self._pixmap_item.setPixmap(pix)
+            self.setSceneRect(0, 0, w, h)
+        if fit:
+            self.fit_to_window()
+
+    def fit_to_window(self) -> None:
+        if self._pixmap_item is not None:
+            self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
+
+    def clear_overlays(self) -> None:
+        for item in self._overlay_items:
+            self.scene().removeItem(item)
+        self._overlay_items.clear()
+
+    def draw_detections(
+        self,
+        result: ImageAnalysisResult,
+        show_overlays: bool = True,
+        show_links: bool = True,
+        show_numbers: bool = True,
+    ) -> None:
+        self.clear_overlays()
+        if not show_overlays:
+            return
+
+        scene = self.scene()
+        nuc_map = {n.id: n for n in result.nuclei}
+
+        # 1. Links from amastigotes to host nuclei
+        if show_links:
+            pen_link = QPen(QColor(235, 70, 70, 190), 1.3)
+            for p in result.parasites:
+                if p.kind == "amastigote" and p.assigned_cell_id in nuc_map:
+                    n = nuc_map[p.assigned_cell_id]
+                    line = scene.addLine(p.x, p.y, n.x, n.y, pen_link)
+                    line.setZValue(5)
+                    self._overlay_items.append(line)
+
+        # 2. Nuclei circles & labels
+        font_num = QFont("Sans", 9, QFont.Bold)
+        for n in result.nuclei:
+            ama_cnt = result.stats.per_cell_ama_counts.get(n.id, 0)
+            r = max(12.0, n.equiv_radius)
+            if ama_cnt == 0:
+                pen = QPen(QColor(90, 175, 255, 200), 1.4)
+            elif ama_cnt == 1:
+                pen = QPen(QColor(255, 65, 65, 240), 2.4)
+                r += 4.0
+            else:
+                pen = QPen(QColor(255, 45, 165, 245), 2.8)
+                r += 4.0
+
+            ell = scene.addEllipse(n.x - r, n.y - r, 2 * r, 2 * r, pen)
+            ell.setZValue(10)
+            self._overlay_items.append(ell)
+
+            if show_numbers:
+                label = f"{n.id}" if ama_cnt == 0 else f"{n.id} ({ama_cnt})"
+                txt = scene.addSimpleText(label, font_num)
+                txt.setBrush(QBrush(QColor(255, 110, 110) if ama_cnt > 0 else QColor(180, 220, 255)))
+                br = txt.boundingRect()
+                txt.setPos(n.x - br.width() / 2.0, n.y - br.height() / 2.0)
+                txt.setZValue(15)
+                self._overlay_items.append(txt)
+
+        # 3. Parasites
+        tripo_idx = 0
+        for p in result.parasites:
+            if p.kind == "amastigote":
+                pen = QPen(QColor(255, 55, 55), 2.0)
+                dot = scene.addEllipse(p.x - 5.5, p.y - 5.5, 11, 11, pen)
+                dot.setZValue(20)
+                self._overlay_items.append(dot)
+                center = scene.addEllipse(
+                    p.x - 1.5, p.y - 1.5, 3, 3, QPen(Qt.NoPen), QBrush(QColor(255, 255, 255))
+                )
+                center.setZValue(21)
+                self._overlay_items.append(center)
+            elif p.kind == "trypomastigote":
+                tripo_idx += 1
+                pen = QPen(QColor(255, 230, 0), 2.2)
+                s = 6.5
+                l1 = scene.addLine(p.x - s, p.y - s, p.x + s, p.y + s, pen)
+                l2 = scene.addLine(p.x - s, p.y + s, p.x + s, p.y - s, pen)
+                l1.setZValue(20)
+                l2.setZValue(20)
+                self._overlay_items.extend([l1, l2])
+                if show_numbers:
+                    t = scene.addSimpleText(f"T{tripo_idx}", font_num)
+                    t.setBrush(QBrush(QColor(255, 230, 0)))
+                    t.setPos(p.x + 8, p.y - 12)
+                    t.setZValue(22)
+                    self._overlay_items.append(t)
+            else:  # extracellular
+                pen = QPen(QColor(255, 165, 45), 2.0)
+                dot = scene.addEllipse(p.x - 5.5, p.y - 5.5, 11, 11, pen)
+                dot.setZValue(20)
+                self._overlay_items.append(dot)
+
+            if p.uncertain and not p.manual:
+                pen_u = QPen(QColor(255, 255, 255, 210), 1.3, Qt.DashLine)
+                ring = scene.addEllipse(p.x - 11, p.y - 11, 22, 22, pen_u)
+                ring.setZValue(19)
+                self._overlay_items.append(ring)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        factor = 1.18 if event.angleDelta().y() > 0 else 1.0 / 1.18
+        self.scale(factor, factor)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MiddleButton or (
+            event.button() == Qt.LeftButton and event.modifiers() & Qt.ShiftModifier
+        ):
+            self._panning = True
+            self._pan_start = event.position()
+            self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
+
+        pt = self.mapToScene(event.position().toPoint())
+        if 0 <= pt.x() < self._img_w and 0 <= pt.y() < self._img_h:
+            if event.button() == Qt.LeftButton:
+                self.left_clicked.emit(pt.x(), pt.y())
+                event.accept()
+                return
+            if event.button() == Qt.RightButton:
+                self.right_clicked.emit(pt.x(), pt.y())
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._panning:
+            delta = event.position() - self._pan_start
+            self._pan_start = event.position()
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - int(delta.x()))
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - int(delta.y()))
+            event.accept()
+            return
+        pt = self.mapToScene(event.position().toPoint())
+        if 0 <= pt.x() < self._img_w and 0 <= pt.y() < self._img_h:
+            self.cursor_moved.emit(pt.x(), pt.y())
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._panning:
+            self._panning = False
+            self.setCursor(Qt.ArrowCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class CruziMainWindow(QMainWindow):
+    """Main desktop window for batch auto-counting & fast human infection verification."""
+
+    def __init__(self, initial_dir: Optional[Path] = None):
+        super().__init__()
+        self.setWindowTitle("Cruzi Counter — T. cruzi Infection Analyzer")
+        self.resize(1460, 900)
+
+        self.config = DetectionConfig()
+        self.session: Optional[SessionData] = None
+        self.current_index: int = -1
+        self._ch1_cache: Optional[np.ndarray] = None
+        self._ch2_cache: Optional[np.ndarray] = None
+        self._ch4_cache: Optional[np.ndarray] = None
+        self._undo_stack: list[tuple[list[NucleusDetection], list[ParasiteDetection]]] = []
+        self._worker: Optional[QThread] = None
+
+        self._build_ui()
+        self._sync_config_to_widgets()
+        self._apply_dark_palette()
+
+        if initial_dir and initial_dir.exists():
+            self._start_batch_folder(initial_dir)
+
+    def _apply_dark_palette(self) -> None:
+        self.setStyleSheet(
+            """
+            QMainWindow, QWidget { background-color: #1b1e24; color: #e4e8ef; font-size: 12px; }
+            QToolBar { background-color: #232830; border-bottom: 1px solid #323946; spacing: 6px; padding: 4px; }
+            QPushButton { background-color: #2c3442; border: 1px solid #3f4b5e; border-radius: 4px; padding: 5px 10px; }
+            QPushButton:hover { background-color: #394456; }
+            QPushButton:checked { background-color: #1f6feb; border-color: #58a6ff; font-weight: bold; }
+            QGroupBox { border: 1px solid #323946; border-radius: 5px; margin-top: 8px; padding-top: 10px; font-weight: bold; }
+            QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #9db4d0; }
+            QListWidget { background-color: #14171c; border: 1px solid #323946; }
+            QListWidget::item:selected { background-color: #1f6feb; color: #ffffff; }
+            QSpinBox, QDoubleSpinBox, QComboBox { background-color: #14171c; border: 1px solid #3f4b5e; padding: 3px; border-radius: 3px; }
+            QStatusBar { background-color: #232830; border-top: 1px solid #323946; }
+            """
+        )
+
+    def _build_ui(self) -> None:
+        # --- Top Toolbar ---
+        tb = QToolBar("Main", self)
+        tb.setMovable(False)
+        self.addToolBar(tb)
+
+        act_open = QAction("Open Folder & Auto-Count", self)
+        act_open.triggered.connect(self._on_open_folder)
+        tb.addAction(act_open)
+
+        act_load_sess = QAction("Load Session", self)
+        act_load_sess.triggered.connect(self._on_load_session)
+        tb.addAction(act_load_sess)
+
+        act_save_sess = QAction("Save Session", self)
+        act_save_sess.setShortcut(QKeySequence("Ctrl+S"))
+        act_save_sess.triggered.connect(self._on_save_session)
+        tb.addAction(act_save_sess)
+
+        tb.addSeparator()
+
+        act_export = QAction("Export Excel (.xlsx)", self)
+        act_export.setShortcut(QKeySequence("Ctrl+E"))
+        act_export.triggered.connect(self._on_export_excel)
+        tb.addAction(act_export)
+
+        tb.addSeparator()
+
+        act_undo = QAction("Undo", self)
+        act_undo.setShortcut(QKeySequence("Ctrl+Z"))
+        act_undo.triggered.connect(self._on_undo)
+        tb.addAction(act_undo)
+
+        act_fit = QAction("Fit View (F)", self)
+        act_fit.setShortcut(QKeySequence("F"))
+        act_fit.triggered.connect(lambda: self.canvas.fit_to_window())
+        tb.addAction(act_fit)
+
+        act_prev = QAction("← Prev", self)
+        act_prev.setShortcut(QKeySequence("Left"))
+        act_prev.triggered.connect(lambda: self._step_image(-1))
+        tb.addAction(act_prev)
+
+        act_next = QAction("Next →", self)
+        act_next.setShortcut(QKeySequence("Right"))
+        act_next.triggered.connect(lambda: self._step_image(1))
+        tb.addAction(act_next)
+
+        act_mark = QAction("Mark Reviewed & Next (Space)", self)
+        act_mark.setShortcut(QKeySequence("Space"))
+        act_mark.triggered.connect(self._on_mark_reviewed_and_next)
+        tb.addAction(act_mark)
+
+        # --- Main Splitter (Left queue | Center canvas | Right stats & config) ---
+        splitter = QSplitter(Qt.Horizontal, self)
+        self.setCentralWidget(splitter)
+
+        # Left Panel: Image Queue
+        left_w = QWidget()
+        left_lay = QVBoxLayout(left_w)
+        left_lay.setContentsMargins(6, 6, 6, 6)
+        self.lbl_queue = QLabel("Images (0 / 0 reviewed)")
+        self.lbl_queue.setStyleSheet("font-weight: bold; color: #9db4d0;")
+        left_lay.addWidget(self.lbl_queue)
+
+        self.list_images = QListWidget()
+        self.list_images.currentRowChanged.connect(self._on_select_image)
+        left_lay.addWidget(self.list_images)
+        splitter.addWidget(left_w)
+
+        # Center Panel: Tools bar + Canvas + Channel Controls
+        center_w = QWidget()
+        center_lay = QVBoxLayout(center_w)
+        center_lay.setContentsMargins(4, 4, 4, 4)
+
+        # Interactive tool mode bar
+        tool_bar = QHBoxLayout()
+        self.tool_group = QButtonGroup(self)
+        self.tool_group.setExclusive(True)
+        tools = [
+            ("verify", "Verify / Flip Parasite (V)", "V"),
+            ("add_ama", "+ Amastigote (A)", "A"),
+            ("add_tripo", "+ Trypomastigote (T)", "T"),
+            ("add_nuc", "+ Nucleus (N)", "N"),
+            ("delete", "Delete (X)", "X"),
+        ]
+        self.tool_buttons: dict[str, QPushButton] = {}
+        for mode_id, label, shortcut in tools:
+            btn = QPushButton(label)
+            btn.setCheckable(True)
+            btn.setShortcut(QKeySequence(shortcut))
+            self.tool_group.addButton(btn)
+            self.tool_buttons[mode_id] = btn
+            tool_bar.addWidget(btn)
+        self.tool_buttons["verify"].setChecked(True)
+        tool_bar.addStretch()
+
+        hint = QLabel("Shift+Drag / Middle-Drag: Pan | Scroll: Zoom | Right-Click: Delete")
+        hint.setStyleSheet("color: #8b949e; font-size: 11px;")
+        tool_bar.addWidget(hint)
+        center_lay.addLayout(tool_bar)
+
+        self.canvas = ImageCanvasView(self)
+        self.canvas.left_clicked.connect(self._on_canvas_left_click)
+        self.canvas.right_clicked.connect(self._on_canvas_right_click)
+        self.canvas.cursor_moved.connect(self._on_cursor_moved)
+        center_lay.addWidget(self.canvas, stretch=1)
+
+        # Bottom channel & display controls
+        disp_bar = QHBoxLayout()
+        self.cmb_channel = QComboBox()
+        self.cmb_channel.addItems(["Merged (CH4)", "Nuclei (CH1)", "Parasites (CH2)"])
+        self.cmb_channel.currentIndexChanged.connect(self._refresh_display_image)
+        disp_bar.addWidget(QLabel("View:"))
+        disp_bar.addWidget(self.cmb_channel)
+
+        disp_bar.addWidget(QLabel("CH1 Gain:"))
+        self.sld_ch1 = QSlider(Qt.Horizontal)
+        self.sld_ch1.setRange(50, 350)
+        self.sld_ch1.setValue(100)
+        self.sld_ch1.setFixedWidth(100)
+        self.sld_ch1.valueChanged.connect(self._refresh_display_image)
+        disp_bar.addWidget(self.sld_ch1)
+
+        disp_bar.addWidget(QLabel("CH2 Gain:"))
+        self.sld_ch2 = QSlider(Qt.Horizontal)
+        self.sld_ch2.setRange(50, 350)
+        self.sld_ch2.setValue(100)
+        self.sld_ch2.setFixedWidth(100)
+        self.sld_ch2.valueChanged.connect(self._refresh_display_image)
+        disp_bar.addWidget(self.sld_ch2)
+
+        self.chk_overlay = QCheckBox("Overlays")
+        self.chk_overlay.setChecked(True)
+        self.chk_overlay.stateChanged.connect(self._refresh_overlays)
+        disp_bar.addWidget(self.chk_overlay)
+
+        self.chk_links = QCheckBox("Links")
+        self.chk_links.setChecked(True)
+        self.chk_links.stateChanged.connect(self._refresh_overlays)
+        disp_bar.addWidget(self.chk_links)
+
+        self.chk_numbers = QCheckBox("IDs")
+        self.chk_numbers.setChecked(True)
+        self.chk_numbers.stateChanged.connect(self._refresh_overlays)
+        disp_bar.addWidget(self.chk_numbers)
+
+        disp_bar.addStretch()
+        center_lay.addLayout(disp_bar)
+        splitter.addWidget(center_w)
+
+        # Right Panel: Tabs (Stats + Parameters)
+        right_tabs = QTabWidget()
+
+        # Tab 1: Live Counts & Legend
+        stats_tab = QWidget()
+        stats_lay = QVBoxLayout(stats_tab)
+
+        grp_par = QGroupBox("Parasites (Ana Template)")
+        f_par = QFormLayout(grp_par)
+        self.lbl_amas = QLabel("0")
+        self.lbl_tripos = QLabel("0")
+        self.lbl_extra = QLabel("0")
+        self.lbl_par_tot = QLabel("0")
+        self.lbl_uncertain = QLabel("0")
+        f_par.addRow("Nº amas (red):", self.lbl_amas)
+        f_par.addRow("Nº tripos (yellow X):", self.lbl_tripos)
+        f_par.addRow("Extracellular (orange):", self.lbl_extra)
+        f_par.addRow("Total (amas+tripos):", self.lbl_par_tot)
+        f_par.addRow("Uncertain (dashed white):", self.lbl_uncertain)
+        stats_lay.addWidget(grp_par)
+
+        grp_cel = QGroupBox("Cells (Ana Template)")
+        f_cel = QFormLayout(grp_cel)
+        self.lbl_uninf = QLabel("0")
+        self.lbl_1ama = QLabel("0")
+        self.lbl_2ama = QLabel("0")
+        self.lbl_cel_tot = QLabel("0")
+        self.lbl_pct = QLabel("0.0%")
+        self.lbl_pct.setStyleSheet("font-size: 15px; font-weight: bold; color: #ff7b72;")
+        self.lbl_load = QLabel("0.00")
+        f_cel.addRow("Uninfected:", self.lbl_uninf)
+        f_cel.addRow("With 1 ama:", self.lbl_1ama)
+        f_cel.addRow("With 2 or more ama:", self.lbl_2ama)
+        f_cel.addRow("Total Cells:", self.lbl_cel_tot)
+        f_cel.addRow("% Infected:", self.lbl_pct)
+        f_cel.addRow("Amas / Inf. Cell:", self.lbl_load)
+        stats_lay.addWidget(grp_cel)
+
+        self.chk_reviewed = QCheckBox("Image Verified / Reviewed")
+        self.chk_reviewed.stateChanged.connect(self._on_toggle_reviewed)
+        stats_lay.addWidget(self.chk_reviewed)
+
+        btn_reassoc = QPushButton("Re-link Amastigotes to Nearest Cells")
+        btn_reassoc.clicked.connect(self._on_relink_current)
+        stats_lay.addWidget(btn_reassoc)
+
+        btn_redetect = QPushButton("Re-run Auto-Detect on Current Image")
+        btn_redetect.clicked.connect(self._on_redetect_current)
+        stats_lay.addWidget(btn_redetect)
+
+        legend = QLabel(
+            "<b>Quick Verification Guide:</b><br>"
+            "• <b>Red ring</b>: Cell with 1 amastigote<br>"
+            "• <b>Magenta ring</b>: Cell with 2+ amastigotes<br>"
+            "• <b>Blue ring</b>: Uninfected cell<br>"
+            "• <b>Red dot</b>: Amastigote (infected)<br>"
+            "• <b>Yellow X</b>: Trypomastigote (flagellated)<br>"
+            "• <b>Orange dot</b>: Extracellular / border cell<br>"
+            "• <b>Dashed white ring</b>: Borderline — check!<br><br>"
+            "In <b>Verify (V)</b> mode, click any parasite to cycle:<br>"
+            "<i>Amastigote → Trypomastigote → Extracellular</i>."
+        )
+        legend.setWordWrap(True)
+        legend.setStyleSheet("color: #9da7b3; font-size: 11px; padding: 6px;")
+        stats_lay.addWidget(legend)
+        stats_lay.addStretch()
+        right_tabs.addTab(stats_tab, "Counts")
+
+        # Tab 2: Tunable CV Parameters
+        param_scroll = QScrollArea()
+        param_scroll.setWidgetResizable(True)
+        param_w = QWidget()
+        param_lay = QVBoxLayout(param_w)
+
+        grp_nuc_p = QGroupBox("Nuclei (CH1)")
+        fn = QFormLayout(grp_nuc_p)
+        self.sp_nuc_snr = QDoubleSpinBox()
+        self.sp_nuc_snr.setRange(1.0, 15.0)
+        self.sp_nuc_snr.setSingleStep(0.2)
+        self.sp_nuc_min_area = QSpinBox()
+        self.sp_nuc_min_area.setRange(50, 5000)
+        self.sp_nuc_min_area.setSingleStep(50)
+        self.sp_nuc_split_dist = QSpinBox()
+        self.sp_nuc_split_dist.setRange(8, 60)
+        self.chk_border = QCheckBox("Exclude border-touching nuclei")
+        fn.addRow("SNR threshold:", self.sp_nuc_snr)
+        fn.addRow("Min area (px):", self.sp_nuc_min_area)
+        fn.addRow("Split min dist (px):", self.sp_nuc_split_dist)
+        fn.addRow(self.chk_border)
+        param_lay.addWidget(grp_nuc_p)
+
+        grp_par_p = QGroupBox("Parasites & Flagella (CH2)")
+        fp = QFormLayout(grp_par_p)
+        self.sp_par_core = QDoubleSpinBox()
+        self.sp_par_core.setRange(5.0, 120.0)
+        self.sp_par_peak = QDoubleSpinBox()
+        self.sp_par_peak.setRange(8.0, 180.0)
+        self.sp_par_split = QSpinBox()
+        self.sp_par_split.setRange(3, 25)
+        self.sp_flag_tail = QDoubleSpinBox()
+        self.sp_flag_tail.setRange(10.0, 60.0)
+        self.sp_flag_aspect = QDoubleSpinBox()
+        self.sp_flag_aspect.setRange(1.2, 6.0)
+        self.sp_flag_aspect.setSingleStep(0.1)
+        fp.addRow("Core min intensity:", self.sp_par_core)
+        fp.addRow("Min peak intensity:", self.sp_par_peak)
+        fp.addRow("Cluster split dist (px):", self.sp_par_split)
+        fp.addRow("Flagellum tail len (px):", self.sp_flag_tail)
+        fp.addRow("Flagellum aspect ratio:", self.sp_flag_aspect)
+        param_lay.addWidget(grp_par_p)
+
+        grp_assoc_p = QGroupBox("Cell-Parasite Association")
+        fa = QFormLayout(grp_assoc_p)
+        self.sp_cyto_dist = QDoubleSpinBox()
+        self.sp_cyto_dist.setRange(10.0, 300.0)
+        self.sp_cyto_dist.setSingleStep(5.0)
+        self.chk_near_nuc = QCheckBox("Require near nucleus")
+        fa.addRow("Max cytoplasm dist (px):", self.sp_cyto_dist)
+        fa.addRow(self.chk_near_nuc)
+        param_lay.addWidget(grp_assoc_p)
+
+        btn_apply_cur = QPushButton("Apply Parameters to Current Image")
+        btn_apply_cur.clicked.connect(self._on_redetect_current)
+        param_lay.addWidget(btn_apply_cur)
+
+        cfg_btns = QHBoxLayout()
+        btn_save_cfg = QPushButton("Save Config")
+        btn_save_cfg.clicked.connect(self._on_save_config)
+        btn_load_cfg = QPushButton("Load Config")
+        btn_load_cfg.clicked.connect(self._on_load_config)
+        cfg_btns.addWidget(btn_save_cfg)
+        cfg_btns.addWidget(btn_load_cfg)
+        param_lay.addLayout(cfg_btns)
+
+        param_lay.addStretch()
+        param_scroll.setWidget(param_w)
+        right_tabs.addTab(param_scroll, "Parameters")
+
+        splitter.addWidget(right_tabs)
+        splitter.setSizes([250, 900, 310])
+
+        self.status_bar = QStatusBar(self)
+        self.setStatusBar(self.status_bar)
+        self.status_bar.showMessage("Open a folder of CH1/CH2/CH4 TIFF images to begin.")
+
+    def _active_tool(self) -> str:
+        for mode_id, btn in self.tool_buttons.items():
+            if btn.isChecked():
+                return mode_id
+        return "verify"
+
+    def _sync_config_to_widgets(self) -> None:
+        c = self.config
+        self.sp_nuc_snr.setValue(c.nuclei_snr_threshold)
+        self.sp_nuc_min_area.setValue(c.nuclei_min_area)
+        self.sp_nuc_split_dist.setValue(c.nuclei_split_min_distance)
+        self.chk_border.setChecked(c.exclude_border_nuclei)
+        self.sp_par_core.setValue(c.parasite_core_min_intensity)
+        self.sp_par_peak.setValue(c.parasite_min_peak_intensity)
+        self.sp_par_split.setValue(c.parasite_split_min_distance)
+        self.sp_flag_tail.setValue(c.flagellum_max_tail_length)
+        self.sp_flag_aspect.setValue(c.flagellum_max_aspect_ratio)
+        self.sp_cyto_dist.setValue(c.max_cytoplasm_distance_px)
+        self.chk_near_nuc.setChecked(c.require_near_nucleus_for_infection)
+
+    def _read_config_from_widgets(self) -> DetectionConfig:
+        c = copy.deepcopy(self.config)
+        c.nuclei_snr_threshold = float(self.sp_nuc_snr.value())
+        c.nuclei_min_area = int(self.sp_nuc_min_area.value())
+        c.nuclei_split_min_distance = int(self.sp_nuc_split_dist.value())
+        c.exclude_border_nuclei = bool(self.chk_border.isChecked())
+        c.parasite_core_min_intensity = float(self.sp_par_core.value())
+        c.parasite_min_peak_intensity = float(self.sp_par_peak.value())
+        c.parasite_split_min_distance = int(self.sp_par_split.value())
+        c.flagellum_max_tail_length = float(self.sp_flag_tail.value())
+        c.flagellum_max_aspect_ratio = float(self.sp_flag_aspect.value())
+        c.max_cytoplasm_distance_px = float(self.sp_cyto_dist.value())
+        c.require_near_nucleus_for_infection = bool(self.chk_near_nuc.isChecked())
+        self.config = c
+        if self.session:
+            self.session.config = c
+        return c
+
+    def _current_result(self) -> Optional[ImageAnalysisResult]:
+        if not self.session or not (0 <= self.current_index < len(self.session.results)):
+            return None
+        return self.session.results[self.current_index]
+
+    def _on_open_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Select Microscopy Data Folder")
+        if folder:
+            self._start_batch_folder(Path(folder))
+
+    def _start_batch_folder(self, folder: Path) -> None:
+        cfg = self._read_config_from_widgets()
+        dlg = QProgressDialog("Discovering and auto-counting images...", "Cancel", 0, 100, self)
+        dlg.setWindowTitle("Batch Auto-Count")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.show()
+
+        worker = BatchWorker(folder, cfg)
+        self._worker = worker
+
+        def _on_prog(i: int, n: int, sid: str) -> None:
+            dlg.setMaximum(n)
+            dlg.setValue(i)
+            dlg.setLabelText(f"Analyzing [{i}/{n}]: {sid}")
+
+        def _on_done(session: SessionData) -> None:
+            dlg.close()
+            self._load_session_object(session)
+            self.status_bar.showMessage(
+                f"Auto-counted {len(session.results)} images from {folder}."
+            )
+
+        def _on_fail(msg: str) -> None:
+            dlg.close()
+            QMessageBox.critical(self, "Batch Error", msg)
+
+        dlg.canceled.connect(worker.cancel)
+        worker.progress.connect(_on_prog)
+        worker.finished_session.connect(_on_done)
+        worker.failed.connect(_on_fail)
+        worker.start()
+
+    def _load_session_object(self, session: SessionData) -> None:
+        self.session = session
+        self.config = session.config
+        self._sync_config_to_widgets()
+        self._populate_image_list()
+        if session.results:
+            self.list_images.setCurrentRow(0)
+
+    def _format_list_row(self, r: ImageAnalysisResult) -> str:
+        mark = "✓" if r.reviewed else "○"
+        return (
+            f"{mark} {r.condition} / {r.field_label}  "
+            f"[C:{r.stats.n_cells_total} A:{r.stats.n_amas} T:{r.stats.n_tripos} {r.stats.pct_infected:.0f}%]"
+        )
+
+    def _populate_image_list(self) -> None:
+        self.list_images.blockSignals(True)
+        self.list_images.clear()
+        if self.session:
+            for r in self.session.results:
+                self.list_images.addItem(QListWidgetItem(self._format_list_row(r)))
+        self.list_images.blockSignals(False)
+        self._update_queue_header()
+
+    def _update_queue_header(self) -> None:
+        if not self.session:
+            self.lbl_queue.setText("Images (0 / 0 reviewed)")
+            return
+        total = len(self.session.results)
+        done = sum(1 for r in self.session.results if r.reviewed)
+        self.lbl_queue.setText(f"Images ({done} / {total} reviewed)")
+
+    def _update_current_list_item(self) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        item = self.list_images.item(self.current_index)
+        if item is not None:
+            item.setText(self._format_list_row(res))
+        self._update_queue_header()
+
+    def _on_select_image(self, row: int) -> None:
+        if not self.session or not (0 <= row < len(self.session.results)):
+            return
+        self.current_index = row
+        self._undo_stack.clear()
+        res = self.session.results[row]
+        try:
+            self._ch1_cache = load_rgb_image(res.ch1_path)
+            self._ch2_cache = load_rgb_image(res.ch2_path)
+            self._ch4_cache = (
+                load_rgb_image(res.ch4_path)
+                if res.ch4_path and res.ch4_path.exists()
+                else make_merged_rgb(self._ch1_cache, self._ch2_cache)
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Image Load Error", str(exc))
+            return
+
+        self._refresh_display_image(fit=True)
+        self._refresh_overlays()
+        self._refresh_stats_panel()
+        self.status_bar.showMessage(f"Viewing: {res.sample_id} ({res.condition} / {res.field_label})")
+
+    def _refresh_display_image(self, fit: bool = False) -> None:
+        if self._ch1_cache is None or self._ch2_cache is None:
+            return
+        g1 = self.sld_ch1.value() / 100.0
+        g2 = self.sld_ch2.value() / 100.0
+        mode = self.cmb_channel.currentIndex()
+
+        if mode == 1:  # CH1
+            img = np.clip(self._ch1_cache.astype(np.float32) * g1, 0, 255).astype(np.uint8)
+        elif mode == 2:  # CH2
+            img = np.clip(self._ch2_cache.astype(np.float32) * g2, 0, 255).astype(np.uint8)
+        else:  # Merged
+            if abs(g1 - 1.0) < 0.01 and abs(g2 - 1.0) < 0.01 and self._ch4_cache is not None:
+                img = self._ch4_cache
+            else:
+                c1 = np.clip(self._ch1_cache.astype(np.float32) * g1, 0, 255)
+                c2 = np.clip(self._ch2_cache.astype(np.float32) * g2, 0, 255)
+                img = np.maximum(c1, c2).astype(np.uint8)
+
+        self.canvas.set_base_image(img, fit=bool(fit))
+
+    def _refresh_overlays(self) -> None:
+        res = self._current_result()
+        if res is None:
+            self.canvas.clear_overlays()
+            return
+        self.canvas.draw_detections(
+            res,
+            show_overlays=self.chk_overlay.isChecked(),
+            show_links=self.chk_links.isChecked(),
+            show_numbers=self.chk_numbers.isChecked(),
+        )
+
+    def _refresh_stats_panel(self) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        s = res.stats
+        self.lbl_amas.setText(str(s.n_amas))
+        self.lbl_tripos.setText(str(s.n_tripos))
+        self.lbl_extra.setText(str(s.n_extracellular))
+        self.lbl_par_tot.setText(str(s.n_total_parasites))
+        n_unc = sum(1 for p in res.parasites if p.uncertain and not p.manual)
+        self.lbl_uncertain.setText(str(n_unc))
+
+        self.lbl_uninf.setText(str(s.n_cells_uninfected))
+        self.lbl_1ama.setText(str(s.n_cells_1_ama))
+        self.lbl_2ama.setText(str(s.n_cells_2plus_ama))
+        self.lbl_cel_tot.setText(str(s.n_cells_total))
+        self.lbl_pct.setText(f"{s.pct_infected:.1f}%")
+        self.lbl_load.setText(f"{s.amas_per_infected_cell:.2f}")
+
+        self.chk_reviewed.blockSignals(True)
+        self.chk_reviewed.setChecked(res.reviewed)
+        self.chk_reviewed.blockSignals(False)
+        self._update_current_list_item()
+
+    def _push_undo(self) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        self._undo_stack.append((copy.deepcopy(res.nuclei), copy.deepcopy(res.parasites)))
+        if len(self._undo_stack) > 40:
+            self._undo_stack.pop(0)
+
+    def _on_undo(self) -> None:
+        res = self._current_result()
+        if res is None or not self._undo_stack:
+            return
+        res.nuclei, res.parasites = self._undo_stack.pop()
+        res.recompute_stats_only()
+        self._refresh_overlays()
+        self._refresh_stats_panel()
+
+    def _find_nearest_parasite(
+        self, res: ImageAnalysisResult, x: float, y: float, max_dist: float = 20.0
+    ) -> Optional[ParasiteDetection]:
+        best = None
+        best_d = max_dist
+        for p in res.parasites:
+            d = float(np.hypot(p.x - x, p.y - y))
+            if d < best_d:
+                best_d = d
+                best = p
+        return best
+
+    def _find_nearest_nucleus(
+        self, res: ImageAnalysisResult, x: float, y: float, max_dist: float = 32.0
+    ) -> Optional[NucleusDetection]:
+        best = None
+        best_d = max_dist
+        for n in res.nuclei:
+            d = float(np.hypot(n.x - x, n.y - y))
+            limit = max(max_dist, n.equiv_radius * 0.9)
+            if d < limit and d < best_d:
+                best_d = d
+                best = n
+        return best
+
+    def _on_canvas_left_click(self, x: float, y: float) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        mode = self._active_tool()
+        cfg = self._read_config_from_widgets()
+
+        if mode == "verify":
+            p = self._find_nearest_parasite(res, x, y, max_dist=22.0)
+            if p is None:
+                return
+            self._push_undo()
+            cycle = {"amastigote": "trypomastigote", "trypomastigote": "extracellular", "extracellular": "amastigote"}
+            p.kind = cycle[p.kind]
+            p.manual = True
+            p.uncertain = False
+            if p.kind == "amastigote":
+                # Auto-link to nearest nucleus
+                p.assigned_cell_id = None
+                res.recompute_association(cfg)
+            else:
+                p.assigned_cell_id = None
+                res.recompute_stats_only()
+
+        elif mode == "add_ama":
+            self._push_undo()
+            new_id = max((p.id for p in res.parasites), default=0) + 1
+            res.parasites.append(
+                ParasiteDetection(
+                    id=new_id,
+                    x=x,
+                    y=y,
+                    kind="amastigote",
+                    core_area=40,
+                    peak_intensity=100.0,
+                    tail_length=8.0,
+                    aspect_ratio=1.1,
+                    solidity=0.95,
+                    manual=True,
+                )
+            )
+            res.recompute_association(cfg)
+
+        elif mode == "add_tripo":
+            self._push_undo()
+            new_id = max((p.id for p in res.parasites), default=0) + 1
+            res.parasites.append(
+                ParasiteDetection(
+                    id=new_id,
+                    x=x,
+                    y=y,
+                    kind="trypomastigote",
+                    core_area=40,
+                    peak_intensity=100.0,
+                    tail_length=35.0,
+                    aspect_ratio=3.5,
+                    solidity=0.70,
+                    manual=True,
+                )
+            )
+            res.recompute_stats_only()
+
+        elif mode == "add_nuc":
+            self._push_undo()
+            new_id = max((n.id for n in res.nuclei), default=0) + 1
+            res.nuclei.append(
+                NucleusDetection(
+                    id=new_id,
+                    x=x,
+                    y=y,
+                    area=1600,
+                    equiv_radius=23.0,
+                    solidity=0.95,
+                    mean_intensity=60.0,
+                    manual=True,
+                )
+            )
+            res.recompute_association(cfg)
+
+        elif mode == "delete":
+            self._delete_nearest(res, x, y, cfg)
+            return
+
+        self._refresh_overlays()
+        self._refresh_stats_panel()
+
+    def _on_canvas_right_click(self, x: float, y: float) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        self._delete_nearest(res, x, y, self._read_config_from_widgets())
+
+    def _delete_nearest(
+        self, res: ImageAnalysisResult, x: float, y: float, cfg: DetectionConfig
+    ) -> None:
+        p = self._find_nearest_parasite(res, x, y, max_dist=18.0)
+        if p is not None:
+            self._push_undo()
+            res.parasites = [item for item in res.parasites if item.id != p.id]
+            res.recompute_stats_only()
+            self._refresh_overlays()
+            self._refresh_stats_panel()
+            return
+
+        n = self._find_nearest_nucleus(res, x, y, max_dist=32.0)
+        if n is not None:
+            self._push_undo()
+            res.nuclei = [item for item in res.nuclei if item.id != n.id]
+            for item in res.parasites:
+                if item.assigned_cell_id == n.id:
+                    item.assigned_cell_id = None
+            res.recompute_association(cfg)
+            self._refresh_overlays()
+            self._refresh_stats_panel()
+
+    def _on_cursor_moved(self, x: float, y: float) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        self.status_bar.showMessage(
+            f"{res.sample_id}  |  x={x:.0f}, y={y:.0f}  |  "
+            f"Cells={res.stats.n_cells_total}, Inf={res.stats.n_cells_infected} ({res.stats.pct_infected:.1f}%), "
+            f"Amas={res.stats.n_amas}, Tripos={res.stats.n_tripos}"
+        )
+
+    def _on_toggle_reviewed(self) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        res.reviewed = self.chk_reviewed.isChecked()
+        self._update_current_list_item()
+
+    def _on_mark_reviewed_and_next(self) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        res.reviewed = True
+        self._refresh_stats_panel()
+        self._step_image(1)
+
+    def _step_image(self, delta: int) -> None:
+        if not self.session or not self.session.results:
+            return
+        nxt = max(0, min(len(self.session.results) - 1, self.current_index + delta))
+        if nxt != self.current_index:
+            self.list_images.setCurrentRow(nxt)
+
+    def _on_relink_current(self) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        self._push_undo()
+        cfg = self._read_config_from_widgets()
+        for p in res.parasites:
+            if p.kind == "amastigote":
+                p.assigned_cell_id = None
+        res.recompute_association(cfg)
+        self._refresh_overlays()
+        self._refresh_stats_panel()
+
+    def _on_redetect_current(self) -> None:
+        res = self._current_result()
+        if res is None:
+            return
+        self._push_undo()
+        cfg = self._read_config_from_widgets()
+        from .io_utils import ImageSet
+
+        img_set = ImageSet(
+            sample_id=res.sample_id,
+            condition=res.condition,
+            field_label=res.field_label,
+            field_number=res.field_number,
+            timepoint=res.timepoint,
+            ch1_path=res.ch1_path,
+            ch2_path=res.ch2_path,
+            ch4_path=res.ch4_path,
+        )
+        fresh = analyze_image_set(img_set, cfg)
+        res.nuclei = fresh.nuclei
+        res.parasites = fresh.parasites
+        res.stats = fresh.stats
+        self._refresh_overlays()
+        self._refresh_stats_panel()
+        self.status_bar.showMessage(f"Re-detected {res.sample_id} with updated parameters.")
+
+    def _on_save_session(self) -> None:
+        if not self.session:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Verification Session", "cruzi_session.json", "JSON Files (*.json)"
+        )
+        if path:
+            self.session.config = self._read_config_from_widgets()
+            self.session.save(path)
+            self.status_bar.showMessage(f"Saved session to {path}")
+
+    def _on_load_session(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load Verification Session", "", "JSON Files (*.json)"
+        )
+        if path:
+            try:
+                sess = SessionData.load(path)
+                self._load_session_object(sess)
+                self.status_bar.showMessage(f"Loaded session ({len(sess.results)} images) from {path}")
+            except Exception as exc:
+                QMessageBox.critical(self, "Load Session Error", str(exc))
+
+    def _on_save_config(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save Detection Config", "cruzi_config.json", "JSON Files (*.json)"
+        )
+        if path:
+            self._read_config_from_widgets().save(path)
+            self.status_bar.showMessage(f"Saved config to {path}")
+
+    def _on_load_config(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load Detection Config", "", "JSON Files (*.json)"
+        )
+        if path:
+            try:
+                self.config = DetectionConfig.load(path)
+                self._sync_config_to_widgets()
+                self.status_bar.showMessage(f"Loaded config from {path}")
+            except Exception as exc:
+                QMessageBox.critical(self, "Load Config Error", str(exc))
+
+    def _on_export_excel(self) -> None:
+        if not self.session or not self.session.results:
+            QMessageBox.information(self, "Export Excel", "Load or analyze a folder first.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export Results to Excel", "cruzi_results.xlsx", "Excel Files (*.xlsx)"
+        )
+        if not path:
+            return
+        ans = QMessageBox.question(
+            self,
+            "Embed Images?",
+            "Embed side-by-side Original + Annotated images inside the Excel sheets\n"
+            "(matching ejemplo_contar_ana.xlsx)?\n\n"
+            "Click Yes for full visual report, or No for fast lightweight tables only.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        embed = ans == QMessageBox.Yes
+
+        dlg = QProgressDialog("Generating Excel workbook...", None, 0, 0, self)
+        dlg.setWindowTitle("Exporting Excel")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.show()
+
+        worker = ExcelExportWorker(self.session.results, Path(path), embed_images=embed)
+        self._worker = worker
+
+        def _done(out_path: str) -> None:
+            dlg.close()
+            QMessageBox.information(self, "Export Complete", f"Saved Excel workbook to:\n{out_path}")
+
+        def _fail(msg: str) -> None:
+            dlg.close()
+            QMessageBox.critical(self, "Export Error", msg)
+
+        worker.finished_export.connect(_done)
+        worker.failed.connect(_fail)
+        worker.start()
+
+
+def main() -> None:
+    app = QApplication(sys.argv)
+    initial_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    win = CruziMainWindow(initial_dir=initial_dir)
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,52 @@
+name: Build Windows Executable
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -v
+
+      - name: Build Windows .exe with PyInstaller
+        run: |
+          pyinstaller --noconfirm --clean --windowed --onedir `
+            --name CruziCounter `
+            --paths src `
+            --collect-submodules skimage `
+            --collect-submodules scipy `
+            --exclude-module PySide6.QtWebEngineCore `
+            --exclude-module PySide6.QtWebEngineWidgets `
+            --exclude-module PySide6.QtPdf `
+            --exclude-module PySide6.Qt3DCore `
+            launcher.py
+
+      - name: Zip executable bundle
+        shell: pwsh
+        run: Compress-Archive -Path dist\CruziCounter -DestinationPath CruziCounter-Windows.zip
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CruziCounter-Windows
+          path: CruziCounter-Windows.zip

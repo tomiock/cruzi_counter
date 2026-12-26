@@ -1,0 +1,87 @@
+"""Configuration dataclasses for Trypanosoma cruzi detection and association."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import json
+from pathlib import Path
+
+
+@dataclass
+class DetectionConfig:
+    """Tunable parameters for traditional-CV nuclei/parasite detection & association."""
+
+    # --- Phase 1a: CH1 Nuclei segmentation ---
+    # Downsampled morphological opening radius (in full-res pixels) to estimate smooth background
+    nuclei_bg_radius: int = 85
+    # Illumination (vignetting) normalization floor (fraction of median background)
+    nuclei_illum_floor: float = 0.22
+    # Gaussian smoothing sigma before thresholding
+    nuclei_smooth_sigma: float = 1.8
+    # Multiplier on MAD-based noise estimate for foreground threshold (higher = stricter)
+    nuclei_snr_threshold: float = 3.8
+    # Absolute minimum corrected intensity (0-255 scale) to count as nucleus foreground
+    nuclei_min_intensity: float = 6.0
+    # Minimum / maximum nuclear area in pixels (60x oil 1360x1024)
+    nuclei_min_area: int = 420
+    nuclei_max_area: int = 28000
+    # Minimum solidity to reject irregular debris / extreme mitotic fragments
+    nuclei_min_solidity: float = 0.68
+    # Distance transform smoothing sigma & peak min distance for splitting touching nuclei
+    nuclei_split_smooth_sigma: float = 2.6
+    nuclei_split_min_distance: int = 17
+    # Exclude nuclei touching within this many pixels of the image border
+    nuclei_border_margin: int = 2
+    exclude_border_nuclei: bool = True
+
+    # --- Phase 1b: CH2 Parasite detection & flagellum classification ---
+    # Background subtraction Gaussian sigma for CH2
+    parasite_bg_sigma: float = 25.0
+    # High threshold (body core) = max(parasite_core_min_intensity, median + core_snr * MAD)
+    parasite_core_snr: float = 7.5
+    parasite_core_min_intensity: float = 22.0
+    # Low threshold (tail/flagellum hysteresis mask)
+    parasite_tail_snr: float = 2.6
+    parasite_tail_min_intensity: float = 6.0
+    # Minimum peak intensity (bg-subtracted) to accept a parasite detection
+    parasite_min_peak_intensity: float = 28.0
+    # Minimum / maximum area for a single parasite body core (pixels)
+    parasite_min_area: int = 10
+    parasite_max_single_area: int = 900
+    # Minimum distance between local maxima when splitting dense amastigote clusters (24hpi)
+    parasite_split_min_distance: int = 7
+    parasite_split_smooth_sigma: float = 1.2
+
+    # --- Flagellum (Trypomastigote vs Amastigote) conservative thresholds ---
+    # True flagella have BOTH significant reach AND non-circularity (low enclosing_fill / high aspect / low solidity).
+    # Round bright amastigotes with optical halos have high solidity (~0.95) & high enclosing_fill (~0.70+).
+    flagellum_max_tail_length: float = 24.0  # max Euclidean reach from bright core centroid (px)
+    flagellum_max_aspect_ratio: float = 2.35  # major_axis / minor_axis of full hysteresis component
+    flagellum_min_solidity: float = 0.78  # solidity below this + tail reach -> flagellum (handles curved tails!)
+    flagellum_max_enclosing_fill: float = 0.42  # tail_area / (pi * tail_len^2): circles ~0.75, tails ~0.08-0.30
+    flagellum_max_major_axis: float = 36.0  # major axis length of full hysteresis component (px)
+    flagellum_tail_area_ratio: float = 3.5
+
+    # --- Phase 2: Cell-Parasite association ---
+    # Maximum distance (in pixels) from a parasite centroid to the *boundary* of its nearest nucleus
+    # to consider the parasite intracellular (inside the cell's unstained cytoplasm).
+    max_cytoplasm_distance_px: float = 95.0
+    # Parasites farther than this from every valid (non-border) nucleus are marked extracellular/uninfected
+    # unless manually overridden by the human reviewer.
+    require_near_nucleus_for_infection: bool = True
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "DetectionConfig":
+        valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
+        filtered = {k: v for k, v in data.items() if k in valid_keys}
+        return cls(**filtered)
+
+    def save(self, path: str | Path) -> None:
+        Path(path).write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "DetectionConfig":
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))

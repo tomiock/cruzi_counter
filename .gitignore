@@ -1,0 +1,23 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Build & packaging artifacts
+build/
+dist/
+*.spec
+
+# Lab microscopy data, generated outputs & working notes (never commit raw images)
+data/
+visualizations/
+*.tif
+*.tiff
+*.xlsx
+~$*
+questions.md
+*.session.json
+cruzi_session.json
+results/
