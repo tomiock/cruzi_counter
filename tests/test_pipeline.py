@@ -136,14 +136,35 @@ def test_gui_offscreen_smoke(tmp_path: Path):
     assert win.list_images.count() == 1
     assert int(win.lbl_cel_tot.text()) == res.stats.n_cells_total
 
-    # Simulate clicking first parasite to cycle kind, then undo
+    # Simulate quick click on first parasite to cycle kind, then undo
     if res.parasites:
         p0 = res.parasites[0]
         old_kind = p0.kind
-        win._on_canvas_left_click(p0.x, p0.y)
+        win._on_canvas_left_press(p0.x, p0.y)
+        win._on_canvas_left_release(p0.x, p0.y)
         assert p0.kind != old_kind
         win._on_undo()
         assert win._current_result().parasites[0].kind == old_kind
+
+        # Simulate left-click drag to move a parasite, then undo
+        p0 = win._current_result().parasites[0]
+        ox, oy = p0.x, p0.y
+        win._on_canvas_left_press(ox, oy)
+        win._on_canvas_left_drag(ox + 20.0, oy + 15.0)
+        win._on_canvas_left_release(ox + 20.0, oy + 15.0)
+        assert abs(p0.x - (ox + 20.0)) < 0.1 and abs(p0.y - (oy + 15.0)) < 0.1
+        win._on_undo()
+        assert abs(win._current_result().parasites[0].x - ox) < 0.1
+
+    # Simulate left-click drag to move a nucleus, then undo
+    n0 = win._current_result().nuclei[0]
+    nx, ny = n0.x, n0.y
+    win._on_canvas_left_press(nx, ny)
+    win._on_canvas_left_drag(nx + 25.0, ny - 10.0)
+    win._on_canvas_left_release(nx + 25.0, ny - 10.0)
+    assert abs(n0.x - (nx + 25.0)) < 0.1 and abs(n0.y - (ny - 10.0)) < 0.1
+    win._on_undo()
+    assert abs(win._current_result().nuclei[0].x - nx) < 0.1
 
     # Test resizing a nucleus via Ctrl+Scroll and undoing
     cur = win._current_result()

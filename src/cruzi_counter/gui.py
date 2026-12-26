@@ -384,6 +384,8 @@ class CruziMainWindow(QMainWindow):
         self._relink_parasite_id: Optional[int] = None
         self._relink_drag_active: bool = False
         self._add_nuc_origin: Optional[tuple[float, float]] = None
+        self._move_target: Optional[tuple[str, int, float, float]] = None  # (kind: "parasite"|"nucleus", id, orig_x, orig_y)
+        self._move_dragged: bool = False
         self._last_cursor: Optional[tuple[float, float]] = None
 
         self._build_ui()
@@ -506,7 +508,7 @@ class CruziMainWindow(QMainWindow):
         self.tool_group = QButtonGroup(self)
         self.tool_group.setExclusive(True)
         tools = [
-            ("verify", "Verify / Flip (V)", "V"),
+            ("verify", "Verify / Move (V)", "V"),
             ("relink", "Re-link (L)", "L"),
             ("add_ama", "+ Ama (A)", "A"),
             ("add_tripo", "+ Tripo (T)", "T"),
@@ -642,7 +644,7 @@ class CruziMainWindow(QMainWindow):
             "• <b>Yellow X</b>: Trypomastigote (flagellated)<br>"
             "• <b>Orange dot</b>: Extracellular / border cell<br>"
             "• <b>Dashed white ring</b>: Borderline — check!<br><br>"
-            "• <b>Verify (V)</b>: Click parasite to cycle <i>Ama → Tripo → Extra</i>.<br>"
+            "• <b>Verify / Move (V)</b>: Click parasite to cycle <i>Ama → Tripo → Extra</i>; <b>drag</b> any parasite or nucleus to move it.<br>"
             "• <b>Re-link (L)</b>: Click-drag (or click then click) parasite → target nucleus.<br>"
             "• <b>Resize Nucleus</b>: Hover + <i>Ctrl+Scroll</i> or <i>[</i> / <i>]</i>; or drag in <b>+ Nucleus (N)</b>."
         )
@@ -966,6 +968,8 @@ class CruziMainWindow(QMainWindow):
         self._relink_parasite_id = None
         self._relink_drag_active = False
         self._add_nuc_origin = None
+        self._move_target = None
+        self._move_dragged = False
         self.canvas.clear_preview()
         self._refresh_overlays()
 
@@ -1044,11 +1048,88 @@ class CruziMainWindow(QMainWindow):
         if nuc is not None:
             self.resize_nucleus(nuc.id, delta)
 
+    def move_item(self, item_kind: str, item_id: int, new_x: float, new_y: float) -> bool:
+        """Move a parasite or nucleus to new image coordinates."""
+        res = self._current_result()
+        if res is None:
+            return False
+        cfg = self._read_config_from_widgets()
+
+        if item_kind == "parasite":
+            par = next((p for p in res.parasites if p.id == item_id), None)
+            if par is None:
+                return False
+            self._push_undo()
+            par.x = round(float(new_x), 2)
+            par.y = round(float(new_y), 2)
+            if par.kind == "amastigote" and par.manual and par.assigned_cell_id is not None:
+                nuc = next((n for n in res.nuclei if n.id == par.assigned_cell_id), None)
+                if nuc is not None:
+                    par.distance_to_nucleus = max(
+                        0.0, float(np.hypot(par.x - nuc.x, par.y - nuc.y)) - nuc.equiv_radius
+                    )
+                res.recompute_stats_only()
+            else:
+                res.recompute_association(cfg)
+            self._refresh_overlays()
+            self._refresh_stats_panel()
+            self.status_bar.showMessage(f"Moved parasite #{par.id} to ({par.x:.0f}, {par.y:.0f})")
+            return True
+
+        if item_kind == "nucleus":
+            nuc = next((n for n in res.nuclei if n.id == item_id), None)
+            if nuc is None:
+                return False
+            self._push_undo()
+            nuc.x = round(float(new_x), 2)
+            nuc.y = round(float(new_y), 2)
+            nuc.manual = True
+            res.recompute_association(cfg)
+            self._refresh_overlays()
+            self._refresh_stats_panel()
+            self.status_bar.showMessage(f"Moved nucleus #{nuc.id} to ({nuc.x:.0f}, {nuc.y:.0f})")
+            return True
+
+        return False
+
+    def _cycle_parasite_kind(self, res: ImageAnalysisResult, p: ParasiteDetection, cfg: DetectionConfig) -> None:
+        self._push_undo()
+        cycle = {
+            "amastigote": "trypomastigote",
+            "trypomastigote": "extracellular",
+            "extracellular": "amastigote",
+        }
+        p.kind = cycle[p.kind]
+        p.manual = True
+        p.uncertain = False
+        if p.kind == "amastigote":
+            p.assigned_cell_id = None
+            res.recompute_association(cfg)
+        else:
+            p.assigned_cell_id = None
+            res.recompute_stats_only()
+        self._refresh_overlays()
+        self._refresh_stats_panel()
+
     def _on_canvas_left_press(self, x: float, y: float) -> None:
         res = self._current_result()
         if res is None:
             return
         mode = self._active_tool()
+
+        if mode == "verify":
+            # Grab nearest parasite first (within 20px), else nearest nucleus for left-click drag-to-move
+            self._move_dragged = False
+            p = self._find_nearest_parasite(res, x, y, max_dist=22.0)
+            if p is not None:
+                self._move_target = ("parasite", p.id, p.x, p.y)
+                return
+            n = self._find_nearest_nucleus(res, x, y, max_dist=32.0)
+            if n is not None:
+                self._move_target = ("nucleus", n.id, n.x, n.y)
+                return
+            self._move_target = None
+            return
 
         if mode == "add_nuc":
             self._add_nuc_origin = (x, y)
@@ -1091,7 +1172,19 @@ class CruziMainWindow(QMainWindow):
             return
         mode = self._active_tool()
 
-        if mode == "add_nuc" and self._add_nuc_origin is not None:
+        if mode == "verify" and self._move_target is not None:
+            kind, item_id, ox, oy = self._move_target
+            if float(np.hypot(x - ox, y - oy)) >= 5.0:
+                self._move_dragged = True
+            if self._move_dragged:
+                if kind == "nucleus":
+                    nuc = next((n for n in res.nuclei if n.id == item_id), None)
+                    r = nuc.equiv_radius if nuc is not None else 23.0
+                    self.canvas.set_preview_circle(x, y, max(12.0, r))
+                else:
+                    self.canvas.set_preview_circle(x, y, 8.0)
+                self.status_bar.showMessage(f"Moving {kind} #{item_id} → ({x:.0f}, {y:.0f})")
+        elif mode == "add_nuc" and self._add_nuc_origin is not None:
             ox, oy = self._add_nuc_origin
             r = float(np.clip(np.hypot(x - ox, y - oy), 8.0, 140.0))
             self.canvas.set_preview_circle(ox, oy, r)
@@ -1108,6 +1201,20 @@ class CruziMainWindow(QMainWindow):
             return
         mode = self._active_tool()
         cfg = self._read_config_from_widgets()
+
+        if mode == "verify" and self._move_target is not None:
+            kind, item_id, _, _ = self._move_target
+            dragged = self._move_dragged
+            self._move_target = None
+            self._move_dragged = False
+            self.canvas.clear_preview()
+            if dragged:
+                self.move_item(kind, item_id, x, y)
+            elif kind == "parasite":
+                par = next((p for p in res.parasites if p.id == item_id), None)
+                if par is not None:
+                    self._cycle_parasite_kind(res, par, cfg)
+            return
 
         if mode == "add_nuc" and self._add_nuc_origin is not None:
             ox, oy = self._add_nuc_origin
@@ -1150,29 +1257,12 @@ class CruziMainWindow(QMainWindow):
         if res is None:
             return
         mode = self._active_tool()
-        if mode in ("add_nuc", "relink"):
-            # Handled via press/drag/release for smooth interactive radius & link drawing
+        if mode in ("verify", "add_nuc", "relink"):
+            # Handled via press/drag/release for smooth click-to-flip, drag-to-move, radius & link drawing
             return
         cfg = self._read_config_from_widgets()
 
-        if mode == "verify":
-            p = self._find_nearest_parasite(res, x, y, max_dist=22.0)
-            if p is None:
-                return
-            self._push_undo()
-            cycle = {"amastigote": "trypomastigote", "trypomastigote": "extracellular", "extracellular": "amastigote"}
-            p.kind = cycle[p.kind]
-            p.manual = True
-            p.uncertain = False
-            if p.kind == "amastigote":
-                # Auto-link to nearest nucleus
-                p.assigned_cell_id = None
-                res.recompute_association(cfg)
-            else:
-                p.assigned_cell_id = None
-                res.recompute_stats_only()
-
-        elif mode == "add_ama":
+        if mode == "add_ama":
             self._push_undo()
             new_id = max((p.id for p in res.parasites), default=0) + 1
             res.parasites.append(
