@@ -273,6 +273,16 @@ def export_to_excel(
 
         # --- Embedded Original & Counted Images (Row 17+) ---
         if embed_images:
+            # Each image spans 4 columns (B..E and G..J) and must fit within image_width_px.
+            # Conservative 7px/char conversion; F is explicit gap column.
+            img_col_width = max(12.0, float(math.ceil((image_width_px / 4.0) / 7.0)))
+            for col_i in (2, 3, 4, 5, 7, 8, 9, 10):
+                letter = get_column_letter(col_i)
+                existing = ws.column_dimensions[letter].width or 0.0
+                ws.column_dimensions[letter].width = max(existing, img_col_width)
+            existing_gap = ws.column_dimensions["F"].width or 0.0
+            ws.column_dimensions["F"].width = max(existing_gap, 12.0)
+
             ws.merge_cells("B17:E17")
             h1 = ws.cell(row=17, column=2, value="Foto original")
             h1.font = _FONT_SECTION

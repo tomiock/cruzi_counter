@@ -9,7 +9,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import openpyxl
-from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
+from openpyxl.utils.cell import (
+    column_index_from_string,
+    coordinate_from_string,
+    get_column_letter,
+)
 from PIL import Image
 
 from cruzi_counter.associate import ImageStats
@@ -203,9 +207,29 @@ def _row_px(ws, row: int) -> float:
     return (height_pt if height_pt is not None else 15.0) * 96.0 / 72.0
 
 
+def _col_px(ws, col_idx: int) -> float:
+    """Conservative pixel width of a column (default Excel width 8.43 chars)."""
+    width = ws.column_dimensions[get_column_letter(col_idx)].width
+    if width is None:
+        width = 8.43
+    return float(width) * 7.0
+
+
 def _assert_image_blocks_non_overlapping(ws, image_width_px: int) -> None:
     images = ws._images
     assert len(images) > 0
+    # Horizontal: original image spans B..E (cols 2..5), gap is F (col 6),
+    # overlay image spans G..J (cols 7..10). Both image spans must cover the
+    # image width and the gap column must have positive width.
+    orig_span_px = sum(_col_px(ws, c) for c in range(2, 6))
+    assert orig_span_px >= image_width_px, (
+        f"original image columns B..E span {orig_span_px}px < image width {image_width_px}px"
+    )
+    assert _col_px(ws, 6) > 0, "gap column F has non-positive width"
+    overlay_span_px = sum(_col_px(ws, c) for c in range(7, 11))
+    assert overlay_span_px >= image_width_px, (
+        f"overlay image columns G..J span {overlay_span_px}px < image width {image_width_px}px"
+    )
     # Group images by anchor row; each block has exactly 2 images at cols B (2) and G (7).
     blocks: dict[int, list] = {}
     for img in images:
@@ -256,6 +280,14 @@ def test_export_image_blocks_do_not_overlap_across_aspect_ratios(tmp_path: Path)
     assert len(block_rows) == 4
     for row, expected_label in zip(block_rows, ["N1", "N2", "N3", "N4"], strict=True):
         assert ws.cell(row=row, column=1).value == expected_label
+
+
+def test_export_single_image_columns_cover_default_width(tmp_path: Path):
+    res = _result(tmp_path / "one", "Single-Test", "N1", 1, image_size=(400, 300))
+    out = export_to_excel([res], tmp_path / "single.xlsx", embed_images=True)
+    wb = openpyxl.load_workbook(out)
+    ws = wb["Single-Test"]
+    _assert_image_blocks_non_overlapping(ws, image_width_px=380)
 
 
 def test_export_image_blocks_respect_custom_image_width(tmp_path: Path):
