@@ -62,20 +62,42 @@ def _make_side_by_side(panels: list[tuple[str, np.ndarray]], max_panel_width: in
     return np.hstack(padded)
 
 
-def main() -> None:
+def _save_png(path: Path, rgb: np.ndarray) -> None:
+    """Create the destination directory only when an image is actually written."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(rgb).save(path)
+
+
+def _mae_pct(err: int, gt: int) -> str:
+    return "N/A" if gt == 0 else f"{100 * err / gt:.1f}%"
+
+
+def main(
+    data_dir: str | Path | None = None,
+    gt_path: str | Path | None = None,
+    vis_root: str | Path | None = None,
+) -> int:
     root = Path(__file__).resolve().parent.parent
-    gt_path = root / "tests" / "gt_counts.json"
+    data_dir = Path(data_dir) if data_dir is not None else root / "data"
+    gt_path = Path(gt_path) if gt_path is not None else root / "tests" / "gt_counts.json"
+    vis_root = Path(vis_root) if vis_root is not None else root / "visualizations"
+
     gt_map = json.loads(gt_path.read_text(encoding="utf-8"))
 
-    sets = discover_image_sets(root / "data")
-    print(f"Discovered {len(sets)} total image sets under data/")
+    sets = discover_image_sets(data_dir)
+    print(f"Discovered {len(sets)} total image sets under {data_dir}")
+
+    matched_sets = [s for s in sets if s.sample_id in gt_map]
+    if not matched_sets:
+        print(
+            f"No GT images matched under {data_dir}: discovered {len(sets)} image sets, "
+            f"GT keys in {gt_path}: {len(gt_map)}."
+        )
+        return 1
 
     cfg = DetectionConfig()
-    vis_root = root / "visualizations"
     overlays_dir = vis_root / "overlays"
     comp_dir = vis_root / "comparisons"
-    overlays_dir.mkdir(parents=True, exist_ok=True)
-    comp_dir.mkdir(parents=True, exist_ok=True)
 
     header = (
         f"{'Sample':<20} | {'Cells (P/GT)':<12} | {'Amas (P/GT)':<11} | "
@@ -89,9 +111,7 @@ def main() -> None:
     tot_tripo_err = tot_tripo_gt = 0
     tot_inf_err = tot_inf_gt = 0
 
-    for img_set in sets:
-        if img_set.sample_id not in gt_map:
-            continue
+    for img_set in matched_sets:
         gt = gt_map[img_set.sample_id]
 
         t0 = time.perf_counter()
@@ -124,7 +144,7 @@ def main() -> None:
 
         overlay = render_overlay(ch4, nuclei, parasites, stats)
         safe_name = img_set.sample_id.replace("/", "_") + ".png"
-        Image.fromarray(overlay).save(overlays_dir / safe_name)
+        _save_png(overlays_dir / safe_name, overlay)
 
         panels = []
         if img_set.contar_path and img_set.contar_path.exists():
@@ -146,14 +166,15 @@ def main() -> None:
             )
         )
         comp = _make_side_by_side(panels)
-        Image.fromarray(comp).save(comp_dir / safe_name)
+        _save_png(comp_dir / safe_name, comp)
 
     print("-" * len(header))
+    print(f"Evaluated {len(matched_sets)} matched GT samples")
     print(
-        f"MAE%: Cells={100*tot_cell_err/tot_cell_gt:.1f}% | "
-        f"Amas={100*tot_ama_err/tot_ama_gt:.1f}% | "
-        f"Tripos={100*tot_tripo_err/tot_tripo_gt:.1f}% | "
-        f"InfCells={100*tot_inf_err/tot_inf_gt:.1f}%"
+        f"MAE%: Cells={_mae_pct(tot_cell_err, tot_cell_gt)} | "
+        f"Amas={_mae_pct(tot_ama_err, tot_ama_gt)} | "
+        f"Tripos={_mae_pct(tot_tripo_err, tot_tripo_gt)} | "
+        f"InfCells={_mae_pct(tot_inf_err, tot_inf_gt)}"
     )
 
     # Also visualize representative 4hpi/24hpi samples across MOI10/MOI20 and New/Old
@@ -184,7 +205,7 @@ def main() -> None:
         )
         overlay = render_overlay(ch4, nuclei, parasites, stats)
         safe_name = target.replace("/", "_") + ".png"
-        Image.fromarray(overlay).save(overlays_dir / safe_name)
+        _save_png(overlays_dir / safe_name, overlay)
         comp = _make_side_by_side(
             [
                 (f"Original CH4 ({target})", ch4),
@@ -195,11 +216,12 @@ def main() -> None:
                 ),
             ]
         )
-        Image.fromarray(comp).save(comp_dir / safe_name)
+        _save_png(comp_dir / safe_name, comp)
 
     print(f"\nSaved full overlays to:      {overlays_dir}")
     print(f"Saved side-by-side PNGs to:  {comp_dir}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

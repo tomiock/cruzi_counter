@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from io import BytesIO
+import math
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable
 
 import openpyxl
 from openpyxl.drawing.image import Image as XLImage
@@ -13,11 +14,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image
 
-from .associate import ImageStats
 from .io_utils import load_rgb_image, make_merged_rgb
-from .nuclei import NucleusDetection
 from .overlay import render_overlay
-from .parasites import ParasiteDetection
 
 
 # Colors matched to ejemplo_contar_ana.xlsx
@@ -56,13 +54,35 @@ def _rgb_to_xl_image(rgb, width: int = 380) -> XLImage:
     return xl_img
 
 
+_INVALID_SHEET_CHARS = set(r"\/*?:[]")
+_MAX_SHEET_NAME_LEN = 31
+
+# Fixed 15pt row height (= 20px at 96 DPI) for the embedded-image section so
+# row spans can be derived precisely from each scaled image height.
+_IMAGE_ROW_HEIGHT_PT = 15.0
+_IMAGE_ROW_PX = _IMAGE_ROW_HEIGHT_PT * 96.0 / 72.0
+_IMAGE_GAP_ROWS = 2
+
+
+def _write_text_cell(cell, value: str) -> None:
+    """Store user-provided text literally, even when it starts with '='."""
+    cell.value = value
+    if isinstance(value, str) and value.startswith("="):
+        cell.data_type = "s"
+        cell.quotePrefix = True
+
+
 def _safe_sheet_name(name: str, existing: set[str]) -> str:
-    cleaned = "".join(c for c in name if c not in r"\/*?:[]")[:31] or "Sheet"
+    cleaned = "".join(
+        c for c in name if c not in _INVALID_SHEET_CHARS and ord(c) >= 32
+    )
+    cleaned = cleaned.strip("'")[:_MAX_SHEET_NAME_LEN].strip("'") or "Sheet"
     base = cleaned
+    existing_lower = {n.casefold() for n in existing}
     idx = 2
-    while cleaned in existing:
+    while cleaned.casefold() in existing_lower:
         suffix = f"_{idx}"
-        cleaned = base[: 31 - len(suffix)] + suffix
+        cleaned = base[: _MAX_SHEET_NAME_LEN - len(suffix)] + suffix
         idx += 1
     existing.add(cleaned)
     return cleaned
@@ -130,7 +150,8 @@ def export_to_excel(
         # --- Parasite table (Rows 1..4) ---
         ws.cell(row=1, column=1, value="")
         for idx, item in enumerate(cond_items, start=2):
-            c = ws.cell(row=1, column=idx, value=item.field_label)
+            c = ws.cell(row=1, column=idx)
+            _write_text_cell(c, item.field_label)
             c.fill = _FILL_BLUE_HDR
             c.font = _FONT_WHITE_BOLD
             c.alignment = _CENTER
@@ -181,7 +202,8 @@ def export_to_excel(
         c_hdr.border = _BORDER
 
         for idx, item in enumerate(cond_items, start=2):
-            c = ws.cell(row=9, column=idx, value=item.field_label)
+            c = ws.cell(row=9, column=idx)
+            _write_text_cell(c, item.field_label)
             c.fill = _FILL_ORANGE_HDR
             c.font = _FONT_WHITE_BOLD
             c.alignment = _CENTER
@@ -262,23 +284,32 @@ def export_to_excel(
             h2.alignment = _CENTER
 
             cur_row = 19
-            rows_per_img = 16
             for item in cond_items:
-                lbl_cell = ws.cell(row=cur_row + 6, column=1, value=item.field_label)
-                lbl_cell.font = _FONT_BOLD
-                lbl_cell.alignment = _CENTER
-
                 ch1 = load_rgb_image(item.ch1_path)
                 ch2 = load_rgb_image(item.ch2_path)
                 ch4 = load_rgb_image(item.ch4_path) if item.ch4_path else make_merged_rgb(ch1, ch2)
                 overlay = render_overlay(ch4, item.nuclei, item.parasites, item.stats)
 
-                ws.add_image(_rgb_to_xl_image(ch4, width=image_width_px), f"B{cur_row}")
-                ws.add_image(_rgb_to_xl_image(overlay, width=image_width_px), f"G{cur_row}")
-                cur_row += rows_per_img
+                xl_orig = _rgb_to_xl_image(ch4, width=image_width_px)
+                xl_overlay = _rgb_to_xl_image(overlay, width=image_width_px)
+
+                lbl_cell = ws.cell(row=cur_row, column=1)
+                _write_text_cell(lbl_cell, item.field_label)
+                lbl_cell.font = _FONT_BOLD
+                lbl_cell.alignment = _CENTER
+
+                ws.add_image(xl_orig, f"B{cur_row}")
+                ws.add_image(xl_overlay, f"G{cur_row}")
+
+                max_img_px = max(xl_orig.height, xl_overlay.height)
+                row_span = max(1, math.ceil(max_img_px / _IMAGE_ROW_PX))
+                for r in range(cur_row, cur_row + row_span + _IMAGE_GAP_ROWS):
+                    ws.row_dimensions[r].height = _IMAGE_ROW_HEIGHT_PT
+                cur_row += row_span + _IMAGE_GAP_ROWS
 
         # --- Link condition totals into Summary sheet ---
-        sref = f"'{sheet_name}'"
+        escaped_sheet_name = sheet_name.replace("'", "''")
+        sref = f"'{escaped_sheet_name}'"
         sum_vals = [
             cond,
             n_imgs,
@@ -295,8 +326,12 @@ def export_to_excel(
         ]
         sum_fmts = [None, "0", "0", "0", "0", "0", "0", "0.0%", "0", "0", "0", "0.00"]
         row_fill = _FILL_SUMMARY_ALT if row_idx % 2 == 1 else PatternFill(fill_type=None)
-        for col_i, (val, fmt) in enumerate(zip(sum_vals, sum_fmts), start=1):
-            cell = ws_sum.cell(row=row_idx, column=col_i, value=val)
+        for col_i, (val, fmt) in enumerate(zip(sum_vals, sum_fmts, strict=True), start=1):
+            cell = ws_sum.cell(row=row_idx, column=col_i)
+            if col_i == 1:
+                _write_text_cell(cell, val)
+            else:
+                cell.value = val
             cell.font = _FONT_BOLD if col_i in (1, 8) else _FONT_NORMAL
             cell.alignment = _LEFT if col_i == 1 else _CENTER
             cell.border = _BORDER
