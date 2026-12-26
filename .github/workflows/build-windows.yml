@@ -41,12 +41,8 @@ jobs:
             --exclude-module PySide6.Qt3DCore `
             launcher.py
 
-      - name: Zip executable bundle
-        shell: pwsh
-        run: Compress-Archive -Path dist\CruziCounter -DestinationPath CruziCounter-Windows.zip
-
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: CruziCounter-Windows
-          path: CruziCounter-Windows.zip
+          path: dist/CruziCounter
