@@ -216,8 +216,8 @@ class ImageAnalysisResult:
         """Return geometry-conforming labels, re-rasterizing a stale/missing cache."""
         if self.nuclei_labels is not None and self.labels_conform_to_geometry():
             return self.nuclei_labels
-        self.invalidate_nuclei_labels()
         shape = self._image_shape()
+        self.invalidate_nuclei_labels()
         if shape is None:
             return None
         labels = rasterize_nuclei_labels(

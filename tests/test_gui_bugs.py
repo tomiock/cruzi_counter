@@ -1122,10 +1122,13 @@ def _assert_labels_match_geometry(
 ) -> None:
     assert res.labels_conform_to_geometry()
     assert res.nuclei_labels is not None
+    shape = (res.image_height, res.image_width)
+    if shape[0] <= 0 or shape[1] <= 0:
+        shape = (int(res.nuclei_labels.shape[0]), int(res.nuclei_labels.shape[1]))
     expected = rasterize_nuclei_labels(
         res.nuclei,
         res.border_nuclei,
-        (res.image_height, res.image_width),
+        shape,
         cfg,
     )
     assert expected is not None
@@ -1340,4 +1343,36 @@ def test_direct_geometry_mutation_is_detected_and_repairs_labels(
     _assert_labels_match_geometry(res, cfg)
     assert res.nuclei_labels[100, 180] == 1
     assert res.nuclei_labels[100, 100] == 0
+
+
+def test_ensure_labels_reuses_cached_shape_when_image_dims_missing(tmp_path: Path):
+    cfg = DetectionConfig()
+    shape = (260, 320)
+    nucleus = _nuc(1, 100, 100, radius=20.0)
+    res = _make_result(tmp_path, nuclei=[nucleus])
+    assert res.image_height == 0 and res.image_width == 0
+    res.nuclei_labels = rasterize_nuclei_labels([nucleus], [], shape, cfg)
+    assert res.nuclei_labels is not None
+    assert res.nuclei_labels.shape == shape
+
+    nucleus.x = 180.0
+    assert res.labels_conform_to_geometry() is False
+    repaired = res.ensure_nuclei_labels(cfg)
+    assert repaired is not None
+    assert repaired.shape == shape
+    assert repaired[100, 180] == 1
+    assert repaired[100, 100] == 0
+    _assert_labels_match_geometry(res, cfg)
+
+    payload = res.to_dict(cfg)
+    assert payload["label_map"]["shape"] == list(shape)
+    session_path = tmp_path / "zero_dims_roundtrip.json"
+    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
+    loaded = SessionData.load(session_path).results[0]
+    assert loaded.image_height == shape[0]
+    assert loaded.image_width == shape[1]
+    assert loaded.nuclei_labels is not None
+    assert loaded.nuclei_labels.shape == shape
+    _assert_labels_match_geometry(loaded, cfg)
+    assert loaded.nuclei_labels[100, 180] == 1
 
