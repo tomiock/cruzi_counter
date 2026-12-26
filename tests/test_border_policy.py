@@ -234,6 +234,76 @@ def test_geometric_2px_fallback_marks_uncertain_and_excludes_sliver():
     assert sum(stats.per_cell_ama_counts.values()) == stats.n_amas
 
 
+def test_geometric_2px_fallback_revives_qualifying_border_blocker():
+    cfg = DetectionConfig()
+    labels = np.zeros((400, 400), dtype=np.int32)
+    labels[0:60, 0:30] = -1  # 30x60 solid corner component: area 1800, edge 14.5
+    blockers, assoc_labels = extract_border_nuclei(
+        labels, cfg, return_label_map=True
+    )
+    assert len(blockers) == 1
+    blocker = blockers[0]
+    assert blocker.area >= cfg.border_blocker_min_area
+    assert blocker.solidity >= cfg.nuclei_min_solidity
+    assert min(blocker.x, blocker.y) >= cfg.border_geometric_fallback_px
+
+    p = _parasite(1, 20.0, 30.0)  # inside the blocker label region, no interior cells
+    stats, diag = associate_parasites_to_cells(
+        [],
+        [p],
+        cfg,
+        nuclei_labels=assoc_labels,
+        border_nuclei=[blocker],
+        image_shape=(400, 400),
+        return_diagnostics=True,
+    )
+    assert diag.reference_info["mode"] == "geometric_2px_no_reference"
+    assert diag.reference_info["n_cells"] == 0
+    assert diag.r_mem_px == pytest.approx(2.0)
+    assert diag.border_eval_state == "fallback_geometric_2px_unknown"
+    assert diag.membrane_unknown is True
+    assert diag.border_warning == BORDER_FALLBACK_WARNING
+
+    assert blocker.border_state == "in"
+    assert blocker.membrane_unknown is True
+    assert blocker.border_uncertain_reason is None
+    assert p.kind == "amastigote"
+    assert p.assigned_cell_id == -1
+    assert p.count_state is None
+    assert p.border_uncertain_reason is None
+    assert p.membrane_unknown is False
+
+    assert stats.n_amas == 1
+    assert stats.n_extracellular == 0
+    assert stats.n_cells_total == 1
+    assert stats.n_cells_infected == 1
+    assert stats.n_cells_1_ama == 1
+    assert stats.per_cell_ama_counts == {-1: 1}
+    assert sum(stats.per_cell_ama_counts.values()) == stats.n_amas
+
+    result = ImageAnalysisResult(
+        sample_id="synthetic/geometric-revived",
+        condition="synthetic",
+        field_label="N1",
+        field_number=1,
+        timepoint="4hpi",
+        ch1_path=Path("ch1.tif"),
+        ch2_path=Path("ch2.tif"),
+        ch4_path=None,
+        nuclei=[],
+        border_nuclei=[blocker],
+        parasites=[p],
+        nuclei_labels=assoc_labels,
+        image_width=400,
+        image_height=400,
+        stats=stats,
+    )
+    result._apply_association_diagnostics(diag)
+    before = _snapshot(result)
+    result.recompute_association(cfg)
+    assert _snapshot(result) == before
+
+
 def test_scale_aware_cytoplasm_radius_small_and_large_cells():
     cfg = DetectionConfig()
     small = NucleusDetection(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
