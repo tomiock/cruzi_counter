@@ -83,7 +83,10 @@ def main(
     vis_root: str | Path | None = None,
 ) -> int:
     root = Path(__file__).resolve().parent.parent
-    data_dir = Path(data_dir) if data_dir is not None else root / "data"
+    default_data_dir = root / "data" / "processed"
+    if not default_data_dir.exists():
+        default_data_dir = root / "data"
+    data_dir = Path(data_dir) if data_dir is not None else default_data_dir
     gt_path = Path(gt_path) if gt_path is not None else root / "tests" / "gt_counts.json"
     vis_root = Path(vis_root) if vis_root is not None else root / "visualizations"
 

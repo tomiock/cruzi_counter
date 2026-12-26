@@ -24,8 +24,15 @@ from cruzi_counter.parasites import detect_parasites
 from cruzi_counter.pipeline import SessionData, analyze_image_set
 
 
+def _lab_data_dir() -> Path:
+    """Return data/processed when available, otherwise the legacy data directory."""
+    root = Path(__file__).resolve().parent.parent
+    processed = root / "data" / "processed"
+    return processed if processed.exists() else root / "data"
+
+
 def test_discover_image_sets_handles_messy_names():
-    data_dir = Path(__file__).resolve().parent.parent / "data"
+    data_dir = _lab_data_dir()
     if not data_dir.exists():
         pytest.skip("requires real lab data/ folder")
     sets = discover_image_sets(data_dir)
@@ -123,7 +130,7 @@ def _make_synthetic_image_set(tmp_path: Path):
 
 
 def test_session_roundtrip_and_excel_export(tmp_path: Path):
-    data_dir = Path(__file__).resolve().parent.parent / "data"
+    data_dir = _lab_data_dir()
     if data_dir.exists():
         sets = discover_image_sets(data_dir)
         sample = next(s for s in sets if s.sample_id == "MOI10/New/4hpi_2")
@@ -152,7 +159,7 @@ def test_gui_offscreen_smoke(tmp_path: Path):
     real_settings = QSettings("CruziCounter", "CruziCounter")
     real_theme_before = real_settings.value("theme")
     app = QApplication.instance() or QApplication([])
-    data_dir = Path(__file__).resolve().parent.parent / "data"
+    data_dir = _lab_data_dir()
     if data_dir.exists():
         sets = discover_image_sets(data_dir)
         sample = next(s for s in sets if s.sample_id == "MOI10/New/4hpi_2")
