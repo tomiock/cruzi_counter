@@ -9,7 +9,15 @@ import sys
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QPointF, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QPointF,
+    QSettings,
+    QStandardPaths,
+    Qt,
+    QThread,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -30,13 +38,9 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QFrame,
-    QGraphicsEllipseItem,
     QGraphicsItem,
-    QGraphicsLineItem,
     QGraphicsPixmapItem,
     QGraphicsScene,
-    QGraphicsSimpleTextItem,
     QGraphicsView,
     QGroupBox,
     QHBoxLayout,
@@ -47,7 +51,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressDialog,
     QPushButton,
-    QRadioButton,
     QScrollArea,
     QSlider,
     QSpinBox,
@@ -59,12 +62,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import palette
+from .associate import distance_to_nucleus_border
 from .config import DetectionConfig
 from .export_excel import export_to_excel
-from .io_utils import discover_image_sets, load_rgb_image, make_merged_rgb
+from .io_utils import ImageSet, load_rgb_image, make_merged_rgb
 from .nuclei import NucleusDetection
 from .parasites import ParasiteDetection
-from .pipeline import ImageAnalysisResult, SessionData, analyze_image_set
+from .pipeline import ImageAnalysisResult, SessionData, analyze_image_set, run_batch
 
 
 class BatchWorker(QThread):
@@ -85,24 +90,20 @@ class BatchWorker(QThread):
 
     def run(self) -> None:
         try:
-            sets = discover_image_sets(self.root_dir)
-            if not sets:
+            def _progress(i: int, n: int, sid: str) -> None:
+                self.progress.emit(i, n, sid)
+
+            session = run_batch(
+                self.root_dir,
+                self.config,
+                progress_cb=_progress,
+                cancel_check=lambda: self._cancelled,
+            )
+            if not session.results and not session.errors and not session.cancelled:
                 self.failed.emit(
                     f"No matched CH1/CH2 TIFF pairs found under:\n{self.root_dir}"
                 )
                 return
-            results: list[ImageAnalysisResult] = []
-            total = len(sets)
-            for idx, img_set in enumerate(sets, start=1):
-                if self._cancelled:
-                    break
-                self.progress.emit(idx, total, img_set.sample_id)
-                results.append(analyze_image_set(img_set, self.config))
-            session = SessionData(
-                root_dir=str(self.root_dir),
-                config=self.config,
-                results=results,
-            )
             self.finished_session.emit(session)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -177,6 +178,15 @@ class ImageCanvasView(QGraphicsView):
         if self._pixmap_item is not None:
             self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
 
+    def clear_image(self) -> None:
+        self.clear_overlays()
+        self.clear_preview()
+        if self._pixmap_item is not None:
+            self.scene().removeItem(self._pixmap_item)
+            self._pixmap_item = None
+        self._img_w = 0
+        self._img_h = 0
+
     def clear_overlays(self) -> None:
         for item in self._overlay_items:
             self.scene().removeItem(item)
@@ -218,7 +228,9 @@ class ImageCanvasView(QGraphicsView):
 
         # 1. Links from amastigotes to host nuclei
         if show_links:
-            pen_link = QPen(QColor(235, 70, 70, 190), 1.3)
+            pen_link = QPen(
+                QColor(*palette.LINK_COLOR, palette.LINK_ALPHA), palette.LINK_WIDTH
+            )
             for p in result.parasites:
                 if p.kind == "amastigote" and p.assigned_cell_id in nuc_map:
                     n = nuc_map[p.assigned_cell_id]
@@ -230,24 +242,38 @@ class ImageCanvasView(QGraphicsView):
         font_num = QFont("Sans", 9, QFont.Bold)
         for n in result.nuclei:
             ama_cnt = result.stats.per_cell_ama_counts.get(n.id, 0)
-            r = max(12.0, n.equiv_radius)
+            r = max(palette.NUCLEUS_MIN_RADIUS, n.equiv_radius)
             if ama_cnt == 0:
-                pen = QPen(QColor(90, 175, 255, 200), 1.4)
+                pen = QPen(
+                    QColor(*palette.NUCLEUS_UNINFECTED_COLOR, palette.NUCLEUS_UNINFECTED_ALPHA),
+                    palette.NUCLEUS_UNINFECTED_WIDTH,
+                )
             elif ama_cnt == 1:
-                pen = QPen(QColor(255, 65, 65, 240), 2.4)
-                r += 4.0
+                pen = QPen(
+                    QColor(*palette.NUCLEUS_INFECTED_1_COLOR, palette.NUCLEUS_INFECTED_1_ALPHA),
+                    palette.NUCLEUS_INFECTED_1_WIDTH,
+                )
+                r += palette.NUCLEUS_RING_GAP
             else:
-                pen = QPen(QColor(255, 45, 165, 245), 2.8)
-                r += 4.0
+                pen = QPen(
+                    QColor(*palette.NUCLEUS_INFECTED_2PLUS_COLOR, palette.NUCLEUS_INFECTED_2PLUS_ALPHA),
+                    palette.NUCLEUS_INFECTED_2PLUS_WIDTH,
+                )
+                r += palette.NUCLEUS_RING_GAP
 
             ell = scene.addEllipse(n.x - r, n.y - r, 2 * r, 2 * r, pen)
             ell.setZValue(10)
             self._overlay_items.append(ell)
 
             if show_numbers:
-                label = f"{n.id}" if ama_cnt == 0 else f"{n.id} ({ama_cnt})"
+                label = palette.format_nucleus_label(n.id, ama_cnt)
                 txt = scene.addSimpleText(label, font_num)
-                txt.setBrush(QBrush(QColor(255, 110, 110) if ama_cnt > 0 else QColor(180, 220, 255)))
+                label_color = (
+                    palette.LABEL_INFECTED_COLOR
+                    if ama_cnt > 0
+                    else palette.LABEL_UNINFECTED_COLOR
+                )
+                txt.setBrush(QBrush(QColor(*label_color)))
                 br = txt.boundingRect()
                 txt.setPos(n.x - br.width() / 2.0, n.y - br.height() / 2.0)
                 txt.setZValue(15)
@@ -257,19 +283,31 @@ class ImageCanvasView(QGraphicsView):
         tripo_idx = 0
         for p in result.parasites:
             if p.kind == "amastigote":
-                pen = QPen(QColor(255, 55, 55), 2.0)
-                dot = scene.addEllipse(p.x - 5.5, p.y - 5.5, 11, 11, pen)
+                pen = QPen(
+                    QColor(*palette.AMASTIGOTE_COLOR), palette.AMASTIGOTE_WIDTH
+                )
+                rad = palette.AMASTIGOTE_RADIUS
+                dot = scene.addEllipse(p.x - rad, p.y - rad, 2 * rad, 2 * rad, pen)
                 dot.setZValue(20)
                 self._overlay_items.append(dot)
+                cr = palette.AMASTIGOTE_CENTER_RADIUS
                 center = scene.addEllipse(
-                    p.x - 1.5, p.y - 1.5, 3, 3, QPen(Qt.NoPen), QBrush(QColor(255, 255, 255))
+                    p.x - cr,
+                    p.y - cr,
+                    2 * cr,
+                    2 * cr,
+                    QPen(Qt.NoPen),
+                    QBrush(QColor(*palette.AMASTIGOTE_CENTER_COLOR)),
                 )
                 center.setZValue(21)
                 self._overlay_items.append(center)
             elif p.kind == "trypomastigote":
                 tripo_idx += 1
-                pen = QPen(QColor(255, 230, 0), 2.2)
-                s = 6.5
+                pen = QPen(
+                    QColor(*palette.TRYPOMASTIGOTE_COLOR),
+                    palette.TRYPOMASTIGOTE_WIDTH,
+                )
+                s = palette.TRYPOMASTIGOTE_ARM
                 l1 = scene.addLine(p.x - s, p.y - s, p.x + s, p.y + s, pen)
                 l2 = scene.addLine(p.x - s, p.y + s, p.x + s, p.y - s, pen)
                 l1.setZValue(20)
@@ -277,19 +315,29 @@ class ImageCanvasView(QGraphicsView):
                 self._overlay_items.extend([l1, l2])
                 if show_numbers:
                     t = scene.addSimpleText(f"T{tripo_idx}", font_num)
-                    t.setBrush(QBrush(QColor(255, 230, 0)))
-                    t.setPos(p.x + 8, p.y - 12)
+                    t.setBrush(QBrush(QColor(*palette.TRYPOMASTIGOTE_COLOR)))
+                    off_x, off_y = palette.TRYPOMASTIGOTE_LABEL_OFFSET
+                    t.setPos(p.x + off_x, p.y + off_y)
                     t.setZValue(22)
                     self._overlay_items.append(t)
             else:  # extracellular
-                pen = QPen(QColor(255, 165, 45), 2.0)
-                dot = scene.addEllipse(p.x - 5.5, p.y - 5.5, 11, 11, pen)
+                pen = QPen(
+                    QColor(*palette.EXTRACELLULAR_COLOR),
+                    palette.EXTRACELLULAR_WIDTH,
+                )
+                rad = palette.EXTRACELLULAR_RADIUS
+                dot = scene.addEllipse(p.x - rad, p.y - rad, 2 * rad, 2 * rad, pen)
                 dot.setZValue(20)
                 self._overlay_items.append(dot)
 
-            if p.uncertain and not p.manual:
-                pen_u = QPen(QColor(255, 255, 255, 210), 1.3, Qt.DashLine)
-                ring = scene.addEllipse(p.x - 11, p.y - 11, 22, 22, pen_u)
+            if palette.should_show_uncertain_ring(p):
+                pen_u = QPen(
+                    QColor(*palette.UNCERTAIN_RING_COLOR, palette.UNCERTAIN_RING_ALPHA),
+                    palette.UNCERTAIN_RING_WIDTH,
+                    Qt.DashLine,
+                )
+                ur = palette.UNCERTAIN_RING_RADIUS
+                ring = scene.addEllipse(p.x - ur, p.y - ur, 2 * ur, 2 * ur, pen_u)
                 ring.setZValue(19)
                 self._overlay_items.append(ring)
 
@@ -369,7 +417,12 @@ class ImageCanvasView(QGraphicsView):
 class CruziMainWindow(QMainWindow):
     """Main desktop window for batch auto-counting & fast human infection verification."""
 
-    def __init__(self, initial_dir: Optional[Path] = None):
+    def __init__(
+        self,
+        initial_dir: Optional[Path] = None,
+        settings: Optional[QSettings] = None,
+        autosave_dir: Optional[Path] = None,
+    ):
         super().__init__()
         self.setWindowTitle("Cruzi Counter — T. cruzi Infection Analyzer")
         self.resize(1460, 900)
@@ -382,6 +435,7 @@ class CruziMainWindow(QMainWindow):
         self._ch4_cache: Optional[np.ndarray] = None
         self._undo_stack: list[tuple[list[NucleusDetection], list[ParasiteDetection]]] = []
         self._worker: Optional[QThread] = None
+        self._progress_dialog: Optional[QProgressDialog] = None
         self._relink_parasite_id: Optional[int] = None
         self._relink_drag_active: bool = False
         self._add_nuc_origin: Optional[tuple[float, float]] = None
@@ -390,7 +444,9 @@ class CruziMainWindow(QMainWindow):
         self._last_cursor: Optional[tuple[float, float]] = None
         self._session_path: Optional[Path] = None
         self._dirty: bool = False
-        self._settings = QSettings("CruziCounter", "CruziCounter")
+        self._autosave_dir: Optional[Path] = Path(autosave_dir) if autosave_dir else None
+        self._last_undo_tag: Optional[tuple] = None
+        self._settings = settings if settings is not None else QSettings("CruziCounter", "CruziCounter")
         self._theme: str = str(self._settings.value("theme", "dark"))
         if self._theme not in ("dark", "light"):
             self._theme = "dark"
@@ -814,8 +870,8 @@ class CruziMainWindow(QMainWindow):
         self.sp_cyto_dist.setValue(c.max_cytoplasm_distance_px)
         self.chk_near_nuc.setChecked(c.require_near_nucleus_for_infection)
 
-    def _read_config_from_widgets(self) -> DetectionConfig:
-        c = copy.deepcopy(self.config)
+    def _widgets_to_config(self) -> DetectionConfig:
+        c = copy.deepcopy(self._active_config())
         c.nuclei_snr_threshold = float(self.sp_nuc_snr.value())
         c.nuclei_min_area = int(self.sp_nuc_min_area.value())
         c.nuclei_split_min_distance = int(self.sp_nuc_split_dist.value())
@@ -827,6 +883,10 @@ class CruziMainWindow(QMainWindow):
         c.flagellum_max_aspect_ratio = float(self.sp_flag_aspect.value())
         c.max_cytoplasm_distance_px = float(self.sp_cyto_dist.value())
         c.require_near_nucleus_for_infection = bool(self.chk_near_nuc.isChecked())
+        return c
+
+    def _apply_widget_config(self) -> DetectionConfig:
+        c = self._widgets_to_config()
         self.config = c
         if self.session:
             self.session.config = c
@@ -838,41 +898,100 @@ class CruziMainWindow(QMainWindow):
         return self.session.results[self.current_index]
 
     def _on_open_folder(self) -> None:
+        if not self._confirm_discard_or_save_dirty():
+            return
         folder = QFileDialog.getExistingDirectory(self, "Select Microscopy Data Folder")
         if folder:
             self._start_batch_folder(Path(folder))
 
+    def _worker_is_active(self) -> bool:
+        return self._worker is not None and not self._worker.isFinished()
+
+    def _on_worker_finished(self) -> None:
+        worker = self.sender()
+        if worker is self._worker:
+            self._worker = None
+        if isinstance(worker, QThread):
+            worker.deleteLater()
+
+    def _close_progress_dialog(self) -> None:
+        dlg = self._progress_dialog
+        self._progress_dialog = None
+        if dlg is not None:
+            try:
+                dlg.close()
+            except RuntimeError:
+                pass
+
+    def _handle_batch_finished(self, session: SessionData, folder: Path) -> None:
+        self._load_session_object(session)
+        if session.cancelled:
+            msg = (
+                f"Batch cancelled — partial session: analyzed "
+                f"{len(session.results)} images"
+            )
+            if session.errors:
+                msg += f", {len(session.errors)} failed"
+            msg += ". Results marked partial."
+        elif session.errors:
+            msg = (
+                f"Batch finished with errors: analyzed {len(session.results)} images, "
+                f"{len(session.errors)} failed. Results are partial."
+            )
+        else:
+            msg = f"Auto-counted {len(session.results)} images from {folder}."
+        self.status_bar.showMessage(msg)
+
     def _start_batch_folder(self, folder: Path) -> None:
-        cfg = self._read_config_from_widgets()
+        if self._worker_is_active():
+            QMessageBox.information(
+                self,
+                "Task in Progress",
+                "A batch or export is already running. Wait for it to finish before starting another.",
+            )
+            self.status_bar.showMessage("A background task is already running.")
+            return
+        cfg = self._apply_widget_config()
         dlg = QProgressDialog("Discovering and auto-counting images...", "Cancel", 0, 100, self)
         dlg.setWindowTitle("Batch Auto-Count")
         dlg.setWindowModality(Qt.WindowModal)
         dlg.setMinimumDuration(0)
         dlg.show()
+        self._progress_dialog = dlg
 
         worker = BatchWorker(folder, cfg)
         self._worker = worker
 
         def _on_prog(i: int, n: int, sid: str) -> None:
-            dlg.setMaximum(n)
-            dlg.setValue(i)
-            dlg.setLabelText(f"Analyzing [{i}/{n}]: {sid}")
+            if worker is not self._worker:
+                return
+            active_dlg = self._progress_dialog
+            if active_dlg is None:
+                return
+            try:
+                active_dlg.setMaximum(n)
+                active_dlg.setValue(i)
+                active_dlg.setLabelText(f"Analyzing [{i}/{n}]: {sid}")
+            except RuntimeError:
+                pass
 
         def _on_done(session: SessionData) -> None:
-            dlg.close()
-            self._load_session_object(session)
-            self.status_bar.showMessage(
-                f"Auto-counted {len(session.results)} images from {folder}."
-            )
+            if worker is not self._worker:
+                return
+            self._close_progress_dialog()
+            self._handle_batch_finished(session, folder)
 
         def _on_fail(msg: str) -> None:
-            dlg.close()
+            if worker is not self._worker:
+                return
+            self._close_progress_dialog()
             QMessageBox.critical(self, "Batch Error", msg)
 
         dlg.canceled.connect(worker.cancel)
         worker.progress.connect(_on_prog)
         worker.finished_session.connect(_on_done)
         worker.failed.connect(_on_fail)
+        worker.finished.connect(self._on_worker_finished)
         worker.start()
 
     def _load_session_object(
@@ -882,8 +1001,17 @@ class CruziMainWindow(QMainWindow):
         self._session_path = session_path
         self._dirty = dirty
         self.config = session.config
+        self.current_index = -1
+        self._undo_stack.clear()
+        self._last_undo_tag = None
+        self._ch1_cache = None
+        self._ch2_cache = None
+        self._ch4_cache = None
+        self._cancel_interactive_state()
+        self.canvas.clear_image()
         self._sync_config_to_widgets()
         self._populate_image_list()
+        self._refresh_stats_panel()
         if session.results:
             self.list_images.setCurrentRow(0)
 
@@ -920,25 +1048,34 @@ class CruziMainWindow(QMainWindow):
             item.setText(self._format_list_row(res))
         self._update_queue_header()
 
+    def _restore_image_list_row(self, row: int) -> None:
+        self.list_images.blockSignals(True)
+        self.list_images.setCurrentRow(row if row >= 0 else -1)
+        self.list_images.blockSignals(False)
+
     def _on_select_image(self, row: int) -> None:
         if not self.session or not (0 <= row < len(self.session.results)):
             return
-        self.current_index = row
-        self._undo_stack.clear()
-        self._cancel_interactive_state()
         res = self.session.results[row]
         try:
-            self._ch1_cache = load_rgb_image(res.ch1_path)
-            self._ch2_cache = load_rgb_image(res.ch2_path)
-            self._ch4_cache = (
-                load_rgb_image(res.ch4_path)
-                if res.ch4_path and res.ch4_path.exists()
-                else make_merged_rgb(self._ch1_cache, self._ch2_cache)
-            )
+            ch1 = load_rgb_image(res.ch1_path)
+            ch2 = load_rgb_image(res.ch2_path)
+            if res.ch4_path and res.ch4_path.exists():
+                ch4 = load_rgb_image(res.ch4_path)
+            else:
+                ch4 = make_merged_rgb(ch1, ch2)
         except Exception as exc:
+            self._restore_image_list_row(self.current_index)
             QMessageBox.warning(self, "Image Load Error", str(exc))
             return
 
+        self.current_index = row
+        self._undo_stack.clear()
+        self._last_undo_tag = None
+        self._cancel_interactive_state()
+        self._ch1_cache = ch1
+        self._ch2_cache = ch2
+        self._ch4_cache = ch4
         self._refresh_display_image(fit=True)
         self._refresh_overlays()
         self._refresh_stats_panel()
@@ -981,6 +1118,20 @@ class CruziMainWindow(QMainWindow):
     def _refresh_stats_panel(self) -> None:
         res = self._current_result()
         if res is None:
+            self.lbl_amas.setText("0")
+            self.lbl_tripos.setText("0")
+            self.lbl_extra.setText("0")
+            self.lbl_par_tot.setText("0")
+            self.lbl_uncertain.setText("0")
+            self.lbl_uninf.setText("0")
+            self.lbl_1ama.setText("0")
+            self.lbl_2ama.setText("0")
+            self.lbl_cel_tot.setText("0")
+            self.lbl_pct.setText("0.0%")
+            self.lbl_load.setText("0.00")
+            self.chk_reviewed.blockSignals(True)
+            self.chk_reviewed.setChecked(False)
+            self.chk_reviewed.blockSignals(False)
             return
         s = res.stats
         self.lbl_amas.setText(str(s.n_amas))
@@ -1002,12 +1153,23 @@ class CruziMainWindow(QMainWindow):
         self.chk_reviewed.blockSignals(False)
         self._update_current_list_item()
 
-    def _push_undo(self) -> None:
+    def _push_undo(self, tag: Optional[tuple] = None) -> None:
         res = self._current_result()
         if res is None:
             return
+        if tag is not None and tag == self._last_undo_tag:
+            self._dirty = True
+            return
+        self._last_undo_tag = tag
         self._dirty = True
-        self._undo_stack.append((copy.deepcopy(res.nuclei), copy.deepcopy(res.parasites)))
+        self._undo_stack.append(
+            (
+                copy.deepcopy(res.nuclei),
+                copy.deepcopy(res.parasites),
+                copy.deepcopy(res.border_nuclei),
+                res.reviewed,
+            )
+        )
         if len(self._undo_stack) > 40:
             self._undo_stack.pop(0)
 
@@ -1015,8 +1177,10 @@ class CruziMainWindow(QMainWindow):
         res = self._current_result()
         if res is None or not self._undo_stack:
             return
-        res.nuclei, res.parasites = self._undo_stack.pop()
+        res.nuclei, res.parasites, res.border_nuclei, res.reviewed = self._undo_stack.pop()
+        self._last_undo_tag = None
         res.recompute_stats_only()
+        self._dirty = True
         self._refresh_overlays()
         self._refresh_stats_panel()
 
@@ -1065,11 +1229,13 @@ class CruziMainWindow(QMainWindow):
         new_r = float(np.clip(nuc.equiv_radius + delta_radius, 8.0, 140.0))
         if abs(new_r - nuc.equiv_radius) < 1e-3:
             return False
-        self._push_undo()
+        self._push_undo(tag=("resize", nucleus_id))
         nuc.equiv_radius = round(new_r, 2)
         nuc.area = int(round(np.pi * new_r * new_r))
         nuc.manual = True
+        res.recompute_association(self._active_config())
         self._refresh_overlays()
+        self._refresh_stats_panel()
         self.status_bar.showMessage(
             f"Nucleus #{nuc.id} radius set to {nuc.equiv_radius:.1f} px"
         )
@@ -1087,9 +1253,7 @@ class CruziMainWindow(QMainWindow):
         self._push_undo()
         par.kind = "amastigote"
         par.assigned_cell_id = nuc.id
-        par.distance_to_nucleus = max(
-            0.0, float(np.hypot(par.x - nuc.x, par.y - nuc.y)) - nuc.equiv_radius
-        )
+        par.distance_to_nucleus = distance_to_nucleus_border(par.x, par.y, nuc)
         par.manual = True
         par.uncertain = False
         res.recompute_stats_only()
@@ -1121,7 +1285,7 @@ class CruziMainWindow(QMainWindow):
         res = self._current_result()
         if res is None:
             return False
-        cfg = self._read_config_from_widgets()
+        cfg = self._active_config()
 
         if item_kind == "parasite":
             par = next((p for p in res.parasites if p.id == item_id), None)
@@ -1268,7 +1432,7 @@ class CruziMainWindow(QMainWindow):
             self._cancel_interactive_state()
             return
         mode = self._active_tool()
-        cfg = self._read_config_from_widgets()
+        cfg = self._active_config()
 
         if mode == "verify" and self._move_target is not None:
             kind, item_id, _, _ = self._move_target
@@ -1328,7 +1492,7 @@ class CruziMainWindow(QMainWindow):
         if mode in ("verify", "add_nuc", "relink"):
             # Handled via press/drag/release for smooth click-to-flip, drag-to-move, radius & link drawing
             return
-        cfg = self._read_config_from_widgets()
+        cfg = self._active_config()
 
         if mode == "add_ama":
             self._push_undo()
@@ -1379,7 +1543,7 @@ class CruziMainWindow(QMainWindow):
         res = self._current_result()
         if res is None:
             return
-        self._delete_nearest(res, x, y, self._read_config_from_widgets())
+        self._delete_nearest(res, x, y, self._active_config())
 
     def _delete_nearest(
         self, res: ImageAnalysisResult, x: float, y: float, cfg: DetectionConfig
@@ -1447,12 +1611,32 @@ class CruziMainWindow(QMainWindow):
         res = self._current_result()
         if res is None:
             return
-        self._push_undo()
-        cfg = self._read_config_from_widgets()
+        cfg = self._active_config()
+        prior = (
+            copy.deepcopy(res.nuclei),
+            copy.deepcopy(res.parasites),
+            copy.deepcopy(res.border_nuclei),
+            res.reviewed,
+        )
+        before = [
+            (p.id, p.kind, p.assigned_cell_id, p.distance_to_nucleus, p.manual)
+            for p in res.parasites
+        ]
         for p in res.parasites:
-            if p.kind == "amastigote":
+            if p.kind == "amastigote" and not p.manual:
                 p.assigned_cell_id = None
         res.recompute_association(cfg)
+        after = [
+            (p.id, p.kind, p.assigned_cell_id, p.distance_to_nucleus, p.manual)
+            for p in res.parasites
+        ]
+        if after == before:
+            return
+        self._undo_stack.append(prior)
+        if len(self._undo_stack) > 40:
+            self._undo_stack.pop(0)
+        self._last_undo_tag = None
+        self._dirty = True
         self._refresh_overlays()
         self._refresh_stats_panel()
 
@@ -1460,10 +1644,7 @@ class CruziMainWindow(QMainWindow):
         res = self._current_result()
         if res is None:
             return
-        self._push_undo()
-        cfg = self._read_config_from_widgets()
-        from .io_utils import ImageSet
-
+        cfg = self._widgets_to_config()
         img_set = ImageSet(
             sample_id=res.sample_id,
             condition=res.condition,
@@ -1474,29 +1655,43 @@ class CruziMainWindow(QMainWindow):
             ch2_path=res.ch2_path,
             ch4_path=res.ch4_path,
         )
-        fresh = analyze_image_set(img_set, cfg)
+        try:
+            fresh = analyze_image_set(img_set, cfg)
+        except Exception as exc:
+            QMessageBox.critical(self, "Re-detect Error", str(exc))
+            return
+        self._apply_widget_config()
+        self._push_undo()
         res.nuclei = fresh.nuclei
         res.parasites = fresh.parasites
         res.stats = fresh.stats
+        res.border_nuclei = fresh.border_nuclei
+        res.reviewed = False
         self._refresh_overlays()
         self._refresh_stats_panel()
         self.status_bar.showMessage(f"Re-detected {res.sample_id} with updated parameters.")
 
+    def _active_config(self) -> DetectionConfig:
+        return self.session.config if self.session else self.config
+
     def _get_autosave_path(self) -> Path:
         if self._session_path is not None:
-            return self._session_path
-        if self.session and self.session.root_dir:
-            root = Path(self.session.root_dir)
-            if root.exists() and root.is_dir():
-                return root / "cruzi_autosave.json"
-        return Path.cwd() / "cruzi_autosave.json"
+            return self._session_path.with_name(
+                f"{self._session_path.stem}.autosave.json"
+            )
+        if self._autosave_dir is not None:
+            return self._autosave_dir / "cruzi_autosave.json"
+        app_data = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
+        base = Path(app_data) if app_data else Path.home() / ".cruzi_counter"
+        return base / "cruzi_autosave.json"
 
     def _on_autosave(self) -> Optional[Path]:
         if not self.session or not self.session.results or not self._dirty:
             return None
         target = self._get_autosave_path()
         try:
-            self.session.config = self._read_config_from_widgets()
+            self.session.config = self._active_config()
+            target.parent.mkdir(parents=True, exist_ok=True)
             self.session.save(target)
             self._dirty = False
             ts = datetime.now().strftime("%H:%M")
@@ -1506,21 +1701,49 @@ class CruziMainWindow(QMainWindow):
             self.status_bar.showMessage(f"Auto-save failed: {exc}")
             return None
 
-    def _on_save_session(self) -> None:
+    def _save_session_dialog(self) -> bool:
         if not self.session:
-            return
+            return True
         default_name = str(self._session_path) if self._session_path else "cruzi_session.json"
         path, _ = QFileDialog.getSaveFileName(
             self, "Save Verification Session", default_name, "JSON Files (*.json)"
         )
-        if path:
-            self._session_path = Path(path)
-            self.session.config = self._read_config_from_widgets()
-            self.session.save(self._session_path)
-            self._dirty = False
-            self.status_bar.showMessage(f"Saved session to {self._session_path}")
+        if not path:
+            return False
+        candidate = Path(path)
+        try:
+            self.session.config = self._active_config()
+            self.session.save(candidate)
+        except Exception as exc:
+            QMessageBox.critical(self, "Save Session Error", str(exc))
+            return False
+        self._session_path = candidate
+        self._dirty = False
+        self.status_bar.showMessage(f"Saved session to {self._session_path}")
+        return True
+
+    def _confirm_discard_or_save_dirty(self) -> bool:
+        if not self._dirty:
+            return True
+        answer = QMessageBox.warning(
+            self,
+            "Unsaved Changes",
+            "The current session has unsaved changes. Save before continuing?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+            QMessageBox.Save,
+        )
+        if answer == QMessageBox.Cancel:
+            return False
+        if answer == QMessageBox.Save:
+            return self._save_session_dialog()
+        return True
+
+    def _on_save_session(self) -> None:
+        self._save_session_dialog()
 
     def _on_load_session(self) -> None:
+        if not self._confirm_discard_or_save_dirty():
+            return
         path, _ = QFileDialog.getOpenFileName(
             self, "Load Verification Session", "", "JSON Files (*.json)"
         )
@@ -1534,6 +1757,18 @@ class CruziMainWindow(QMainWindow):
                 QMessageBox.critical(self, "Load Session Error", str(exc))
 
     def closeEvent(self, event) -> None:
+        self._autosave_timer.stop()
+        worker = self._worker
+        if worker is not None and not worker.isFinished():
+            if isinstance(worker, BatchWorker):
+                worker.cancel()
+            if not worker.wait(5000):
+                event.ignore()
+                self.status_bar.showMessage(
+                    "Waiting for background task to finish before closing..."
+                )
+                return
+        self._close_progress_dialog()
         # Silently flush an auto-save if there are unsaved edits so progress is never lost on exit
         if self.session and self.session.results and self._dirty:
             self._on_autosave()
@@ -1543,9 +1778,14 @@ class CruziMainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(
             self, "Save Detection Config", "cruzi_config.json", "JSON Files (*.json)"
         )
-        if path:
-            self._read_config_from_widgets().save(path)
-            self.status_bar.showMessage(f"Saved config to {path}")
+        if not path:
+            return
+        try:
+            self._apply_widget_config().save(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Save Config Error", str(exc))
+            return
+        self.status_bar.showMessage(f"Saved config to {path}")
 
     def _on_load_config(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -1562,6 +1802,14 @@ class CruziMainWindow(QMainWindow):
     def _on_export_excel(self) -> None:
         if not self.session or not self.session.results:
             QMessageBox.information(self, "Export Excel", "Load or analyze a folder first.")
+            return
+        if self._worker_is_active():
+            QMessageBox.information(
+                self,
+                "Task in Progress",
+                "A batch or export is already running. Wait for it to finish before starting another.",
+            )
+            self.status_bar.showMessage("A background task is already running.")
             return
         path, _ = QFileDialog.getSaveFileName(
             self, "Export Results to Excel", "cruzi_results.xlsx", "Excel Files (*.xlsx)"
@@ -1583,20 +1831,27 @@ class CruziMainWindow(QMainWindow):
         dlg.setWindowTitle("Exporting Excel")
         dlg.setWindowModality(Qt.WindowModal)
         dlg.show()
+        self._progress_dialog = dlg
 
-        worker = ExcelExportWorker(self.session.results, Path(path), embed_images=embed)
+        snapshot = copy.deepcopy(self.session.results)
+        worker = ExcelExportWorker(snapshot, Path(path), embed_images=embed)
         self._worker = worker
 
         def _done(out_path: str) -> None:
-            dlg.close()
+            if worker is not self._worker:
+                return
+            self._close_progress_dialog()
             QMessageBox.information(self, "Export Complete", f"Saved Excel workbook to:\n{out_path}")
 
         def _fail(msg: str) -> None:
-            dlg.close()
+            if worker is not self._worker:
+                return
+            self._close_progress_dialog()
             QMessageBox.critical(self, "Export Error", msg)
 
         worker.finished_export.connect(_done)
         worker.failed.connect(_fail)
+        worker.finished.connect(self._on_worker_finished)
         worker.start()
 
 
