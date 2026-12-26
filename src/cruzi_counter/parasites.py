@@ -17,6 +17,11 @@ from .io_utils import extract_dominant_channel
 
 
 ParasiteKind = Literal["amastigote", "trypomastigote", "extracellular"]
+VALID_PARASITE_KINDS: tuple[ParasiteKind, ...] = (
+    "amastigote",
+    "trypomastigote",
+    "extracellular",
+)
 
 
 @dataclass
@@ -60,11 +65,17 @@ class ParasiteDetection:
 
     @classmethod
     def from_dict(cls, d: dict) -> "ParasiteDetection":
+        kind = d["kind"]
+        if kind not in VALID_PARASITE_KINDS:
+            raise ValueError(
+                f"Invalid parasite kind {kind!r}; expected one of "
+                f"{', '.join(VALID_PARASITE_KINDS)}"
+            )
         return cls(
             id=int(d["id"]),
             x=float(d["x"]),
             y=float(d["y"]),
-            kind=d["kind"],
+            kind=kind,
             core_area=int(d.get("core_area", 40)),
             peak_intensity=float(d.get("peak_intensity", 80.0)),
             tail_length=float(d.get("tail_length", 8.0)),

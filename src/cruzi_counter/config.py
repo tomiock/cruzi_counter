@@ -75,12 +75,22 @@ class DetectionConfig:
 
     @classmethod
     def from_dict(cls, data: dict) -> "DetectionConfig":
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"Config payload must be a JSON object, got {type(data).__name__}"
+            )
         valid_keys = {f.name for f in cls.__dataclass_fields__.values()}
-        filtered = {k: v for k, v in data.items() if k in valid_keys}
-        return cls(**filtered)
+        unknown = sorted(k for k in data if k not in valid_keys)
+        if unknown:
+            raise ValueError(f"Unknown config key(s): {', '.join(unknown)}")
+        return cls(**data)
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+        tmp.replace(target)
 
     @classmethod
     def load(cls, path: str | Path) -> "DetectionConfig":

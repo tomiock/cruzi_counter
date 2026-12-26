@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import re
 from typing import Optional
 
-import cv2
 import numpy as np
 from PIL import Image
 
@@ -20,6 +20,15 @@ _FIELD_RE = re.compile(
     r"^(?P<timepoint>\d+\s*h[pìi]*|\d+)[_\-\s]+(?P<field>\d+)$",
     re.IGNORECASE,
 )
+_UNSAFE_FILENAME_RE = re.compile(r'[\x00-\x1f<>:"/\\|?*]+')
+
+
+def safe_overlay_filename(sample_id: str) -> str:
+    """Return a filesystem-safe, collision-resistant PNG filename for a sample_id."""
+    stem = _UNSAFE_FILENAME_RE.sub("_", sample_id).strip(" .")
+    stem = stem[:120] or "sample"
+    digest = hashlib.sha1(sample_id.encode("utf-8")).hexdigest()[:8]
+    return f"{stem}_{digest}.png"
 
 
 @dataclass
@@ -93,6 +102,7 @@ def discover_image_sets(root_dir: str | Path) -> list[ImageSet]:
             entry[channel] = path
 
     image_sets: list[ImageSet] = []
+    used_sample_ids: set[str] = set()
     for (folder, prefix), files in grouped.items():
         if "CH1" not in files or "CH2" not in files:
             continue
@@ -105,9 +115,18 @@ def discover_image_sets(root_dir: str | Path) -> list[ImageSet]:
         else:
             condition = "-".join(cond_parts) if cond_parts else root.name
 
-        # Excel sheet names are max 31 chars
-        condition = condition[:31]
-        sample_rel = "/".join(cond_parts + [f"{timepoint}_{field_num}" if timepoint != "unknown" else prefix])
+        # Keep the full condition name; Excel sheet-name truncation happens only at export.
+        base_sample_rel = "/".join(
+            cond_parts + [f"{timepoint}_{field_num}" if timepoint != "unknown" else prefix]
+        )
+        # Duplicate Keyence timestamp subdirectories share the same clean path/prefix:
+        # keep the first sample_id unstamped and suffix later ones deterministically.
+        sample_rel = base_sample_rel
+        suffix = 2
+        while sample_rel in used_sample_ids:
+            sample_rel = f"{base_sample_rel}_{suffix}"
+            suffix += 1
+        used_sample_ids.add(sample_rel)
         field_label = f"N{field_num}" if field_num > 0 else prefix
 
         image_sets.append(
@@ -128,11 +147,59 @@ def discover_image_sets(root_dir: str | Path) -> list[ImageSet]:
     return image_sets
 
 
-def load_rgb_image(path: str | Path) -> np.ndarray:
-    """Load a TIFF/PNG/JPG image as uint8 RGB (H, W, 3)."""
+def _tiff_bits_per_sample(im: Image.Image) -> Optional[int]:
+    """Return the TIFF BitsPerSample tag value when available (e.g. 12 for 12-bit data)."""
+    tag_v2 = getattr(im, "tag_v2", None)
+    if tag_v2 is None:
+        return None
+    try:
+        bits = tag_v2.get(258)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return None
+    if isinstance(bits, (tuple, list)):
+        bits = bits[0] if bits else None
+    try:
+        return int(bits) if bits is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def load_rgb_image(path: str | Path, max_value: Optional[float] = None) -> np.ndarray:
+    """Load a microscopy image as uint8 RGB (H, W, 3).
+
+    8-bit images are converted exactly as before. 16-bit (`I;16*`, `I`) and float (`F`)
+    images are scaled deterministically into 0..255 instead of being clamped at 255:
+    an explicit `max_value` wins; otherwise 12-bit TIFFs (`BitsPerSample == 12`) divide
+    by 4095, float images are treated as [0, 1], and other high-bit images divide by 65535.
+    """
     with Image.open(path) as im:
-        rgb = im.convert("RGB")
-        return np.asarray(rgb, dtype=np.uint8)
+        mode = im.mode
+        if not (mode.startswith("I;16") or mode in ("I", "F")):
+            return np.asarray(im.convert("RGB"), dtype=np.uint8)
+
+        raw = np.asarray(im)
+        if max_value is not None:
+            scale = float(max_value)
+        elif mode == "F":
+            scale = 1.0
+        else:
+            bits = _tiff_bits_per_sample(im)
+            scale = 4095.0 if bits == 12 else 65535.0
+        if scale <= 0:
+            raise ValueError(f"Invalid image scale max_value: {scale}")
+
+        arr = raw.astype(np.float64)
+        if arr.ndim == 3:
+            if arr.shape[0] in (3, 4) and arr.shape[-1] not in (3, 4):
+                arr = np.moveaxis(arr, 0, -1)
+            if arr.shape[-1] == 1:
+                arr = arr[:, :, 0]
+            elif arr.shape[-1] > 3:
+                arr = arr[:, :, :3]
+        if arr.ndim == 2:
+            arr = np.repeat(arr[:, :, None], 3, axis=2)
+        scaled = np.clip(np.rint(arr * (255.0 / scale)), 0.0, 255.0).astype(np.uint8)
+        return scaled
 
 
 def extract_dominant_channel(rgb: np.ndarray) -> np.ndarray:
@@ -155,8 +222,21 @@ def extract_dominant_channel(rgb: np.ndarray) -> np.ndarray:
     return rgb[:, :, best_c].astype(np.float32)
 
 
+def validate_image_shapes(
+    ch1: np.ndarray, ch2: np.ndarray, ch4: Optional[np.ndarray] = None
+) -> None:
+    """Validate that CH1/CH2 share the same image shape and CH4 matches them."""
+    if ch1.ndim < 2 or ch2.ndim < 2:
+        raise ValueError(f"Image shape mismatch: CH1 {ch1.shape} vs CH2 {ch2.shape}")
+    if ch1.shape[:2] != ch2.shape[:2]:
+        raise ValueError(f"Image shape mismatch: CH1 {ch1.shape} vs CH2 {ch2.shape}")
+    if ch4 is not None and ch4.shape != ch1.shape:
+        raise ValueError(f"Image shape mismatch: CH4 {ch4.shape} vs CH1/CH2 {ch1.shape}")
+
+
 def make_merged_rgb(ch1_rgb: np.ndarray, ch2_rgb: np.ndarray, ch4_rgb: Optional[np.ndarray] = None) -> np.ndarray:
     """Return CH4 if provided, otherwise synthesize a screen/max merge of CH1 + CH2."""
+    validate_image_shapes(ch1_rgb, ch2_rgb, ch4_rgb)
     if ch4_rgb is not None:
         return ch4_rgb
     return np.maximum(ch1_rgb, ch2_rgb)

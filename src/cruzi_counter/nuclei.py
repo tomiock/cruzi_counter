@@ -161,10 +161,14 @@ def segment_nuclei(
     else:
         raw_labels, _ = ndi.label(binary)
 
-    # 6. Filter by area, solidity, and border exclusion
-    # Keep excluded border nuclei as negative IDs (-1) in clean_labels so Phase 2
-    # does not steal border cells' amastigotes and assign them to interior cells.
+    # 6. Filter by border exclusion, area, and solidity
+    # Border nuclei are marked -1 in clean_labels BEFORE area/solidity rejections so
+    # their surrounding amastigotes are never falsely stolen by interior cells.
+    # `regionprops` bbox max_r/max_c are exclusive, hence the strict `>` comparisons
+    # against `h - margin` / `w - margin`; `margin` is the border band width in pixels
+    # (pixels at distance < margin from any edge are excluded; margin=0 excludes none).
     margin = cfg.nuclei_border_margin
+    tiny_noise_area = max(25, cfg.nuclei_min_area // 8)
     detections: list[NucleusDetection] = []
     clean_labels = np.zeros((h, w), dtype=np.int32)
 
@@ -173,19 +177,19 @@ def segment_nuclei(
     valid_props = []
     for p in props:
         area = int(p.area)
+        min_r, min_c, max_r, max_c = p.bbox
+        touches_border = (
+            min_r < margin
+            or min_c < margin
+            or max_r > h - margin
+            or max_c > w - margin
+        )
+        if cfg.exclude_border_nuclei and touches_border and area >= tiny_noise_area:
+            clean_labels[raw_labels == p.label] = -1
+            continue
         if area < cfg.nuclei_min_area or area > cfg.nuclei_max_area:
             continue
         if float(p.solidity) < cfg.nuclei_min_solidity:
-            continue
-        min_r, min_c, max_r, max_c = p.bbox
-        touches_border = (
-            min_r <= margin
-            or min_c <= margin
-            or max_r >= h - margin
-            or max_c >= w - margin
-        )
-        if cfg.exclude_border_nuclei and touches_border:
-            clean_labels[raw_labels == p.label] = -1
             continue
         valid_props.append((p, touches_border))
 
@@ -210,3 +214,28 @@ def segment_nuclei(
         )
 
     return detections, clean_labels
+
+
+def extract_border_nuclei(clean_labels: np.ndarray) -> list[NucleusDetection]:
+    """Extract compact blocker entries for border-excluded nuclei (`clean_labels == -1`)."""
+    border_mask = clean_labels == -1
+    if not np.any(border_mask):
+        return []
+    cc_labels, _ = ndi.label(border_mask, structure=np.ones((3, 3), dtype=int))
+    blockers: list[NucleusDetection] = []
+    for idx, p in enumerate(regionprops(cc_labels), start=1):
+        cy, cx = p.centroid
+        blockers.append(
+            NucleusDetection(
+                id=-idx,
+                x=float(cx),
+                y=float(cy),
+                area=int(p.area),
+                equiv_radius=float(np.sqrt(p.area / np.pi)),
+                solidity=float(p.solidity),
+                mean_intensity=0.0,
+                touches_border=True,
+                manual=False,
+            )
+        )
+    return blockers

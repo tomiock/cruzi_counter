@@ -46,11 +46,17 @@ class ImageStats:
         }
 
 
+def distance_to_nucleus_border(px: float, py: float, nucleus: NucleusDetection) -> float:
+    """Distance from point (px, py) to the nucleus' estimated circular boundary (0 if inside)."""
+    return max(0.0, float(np.hypot(px - nucleus.x, py - nucleus.y)) - nucleus.equiv_radius)
+
+
 def associate_parasites_to_cells(
     nuclei: list[NucleusDetection],
     parasites: list[ParasiteDetection],
     config: DetectionConfig | None = None,
     nuclei_labels: Optional[np.ndarray] = None,
+    border_nuclei: Optional[list[NucleusDetection]] = None,
 ) -> ImageStats:
     """Assign each amastigote to its nearest host nucleus and compute statistics.
 
@@ -72,7 +78,7 @@ def associate_parasites_to_cells(
 
     def _nearest_nucleus(px: float, py: float) -> tuple[Optional[int], Optional[float], bool]:
         """Returns (cell_id, boundary_distance, belongs_to_border_cell)."""
-        if not nuclei:
+        if not nuclei and not border_nuclei:
             return None, None, False
         if dist_map is not None and nearest_indices is not None and nuclei_labels is not None:
             h, w = nuclei_labels.shape
@@ -89,12 +95,20 @@ def associate_parasites_to_cells(
         # Fallback: Euclidean distance to estimated nucleus boundary using (x, y, equiv_radius)
         best_id: Optional[int] = None
         best_d = float("inf")
+        is_border_owner = False
         for n in nuclei:
-            d = max(0.0, float(np.hypot(px - n.x, py - n.y)) - n.equiv_radius)
+            d = distance_to_nucleus_border(px, py, n)
             if d < best_d:
                 best_d = d
                 best_id = n.id
-        return best_id, best_d, False
+                is_border_owner = False
+        for b in border_nuclei or []:
+            d = distance_to_nucleus_border(px, py, b)
+            if d <= best_d:
+                best_d = d
+                best_id = None
+                is_border_owner = True
+        return best_id, best_d, is_border_owner
 
     for p in parasites:
         if p.kind == "trypomastigote":
@@ -103,31 +117,30 @@ def associate_parasites_to_cells(
             p.distance_to_nucleus = d
             continue
 
-        # Respect explicit manual cell override if valid
-        if p.manual and p.assigned_cell_id in valid_ids and p.kind == "amastigote":
+        if p.kind == "extracellular" and p.manual:
+            p.assigned_cell_id = None
+            _, d, _ = _nearest_nucleus(p.x, p.y)
+            p.distance_to_nucleus = d
+            continue
+
+        # Explicit manual link to a valid cell: preserve the lock even if the cell is far away,
+        # recomputing and reporting the true boundary distance.
+        if p.manual and p.kind == "amastigote" and p.assigned_cell_id in valid_ids:
             n_match = next(n for n in nuclei if n.id == p.assigned_cell_id)
-            p.distance_to_nucleus = max(
-                0.0, float(np.hypot(p.x - n_match.x, p.y - n_match.y)) - n_match.equiv_radius
-            )
+            p.distance_to_nucleus = distance_to_nucleus_border(p.x, p.y, n_match)
             continue
 
         best_id, best_d, is_border_owner = _nearest_nucleus(p.x, p.y)
         p.distance_to_nucleus = best_d
 
-        if p.kind == "extracellular" and p.manual:
-            p.assigned_cell_id = None
-            continue
-
-        if is_border_owner and not p.manual:
-            p.kind = "extracellular"
-            p.assigned_cell_id = None
-            continue
-
-        if (
+        out_of_range = (
             cfg.require_near_nucleus_for_infection
             and (best_id is None or best_d is None or best_d > cfg.max_cytoplasm_distance_px)
-            and not p.manual
-        ):
+        )
+
+        # Orphan amastigotes (no valid locked cell) follow the normal distance rules;
+        # border ownership, missing owner, or out-of-range demote them even if manual.
+        if is_border_owner or out_of_range or best_id is None:
             p.kind = "extracellular"
             p.assigned_cell_id = None
         else:
@@ -141,7 +154,13 @@ def compute_stats(
     nuclei: list[NucleusDetection],
     parasites: list[ParasiteDetection],
 ) -> ImageStats:
-    """Compute Ana-template counts and derived percentages from current detections."""
+    """Compute Ana-template counts and derived percentages from current detections.
+
+    Only amastigotes assigned to an existing nucleus count as intracellular (`n_amas`),
+    so `sum(per_cell_ama_counts.values()) == n_amas` and `amas_per_infected_cell` is
+    consistent. Orphan amastigotes (missing or deleted `assigned_cell_id`) are counted
+    explicitly in `n_extracellular` and never inflate infection counts.
+    """
     per_cell: dict[int, int] = {n.id: 0 for n in nuclei}
     n_amas = 0
     n_tripos = 0
@@ -149,9 +168,11 @@ def compute_stats(
 
     for p in parasites:
         if p.kind == "amastigote":
-            n_amas += 1
             if p.assigned_cell_id in per_cell:
+                n_amas += 1
                 per_cell[p.assigned_cell_id] += 1
+            else:
+                n_extra += 1
         elif p.kind == "trypomastigote":
             n_tripos += 1
         else:
