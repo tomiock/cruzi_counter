@@ -204,5 +204,15 @@ def test_gui_offscreen_smoke(tmp_path: Path):
     restored_ama = next(p for p in win._current_result().parasites if p.id == ama.id)
     assert restored_ama.assigned_cell_id == old_owner
 
+    # Test 10-minute auto-save timer & atomic save behavior
+    assert win._autosave_timer.interval() == 10 * 60 * 1000
+    autosave_target = tmp_path / "autosave_test.json"
+    win._session_path = autosave_target
+    win._dirty = True
+    saved = win._on_autosave()
+    assert saved == autosave_target
+    assert autosave_target.exists()
+    assert win._dirty is False
+
     win.close()
     app.processEvents()

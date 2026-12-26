@@ -129,8 +129,9 @@ Select any image in the left-hand list to inspect it in the center viewer.
 
 > **Tip:** Remember that cells partially cut off by the image borders are automatically excluded (along with their surrounding parasites) so `% Infected` stays unbiased.
 
-### Step 3 — Save Your Progress Anytime
-- Press **`Ctrl + S`** (or click **Save Session**) to save a `.json` session file containing all counts and manual corrections.
+### Step 3 — Auto-Save & Manual Save Anytime
+- **Automatic backup:** The app **auto-saves every 10 minutes** (and on window close) whenever you have unsaved edits—either updating your current session file or writing `cruzi_autosave.json` inside your experiment folder.
+- Press **`Ctrl + S`** (or click **Save Session**) anytime to save a named `.json` session file containing all counts and manual corrections.
 - Later, click **Load Session** to resume exactly where you left off.
 
 ### Step 4 — Export Results to Excel

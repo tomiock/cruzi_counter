@@ -91,13 +91,17 @@ class SessionData:
     results: list[ImageAnalysisResult] = field(default_factory=list)
 
     def save(self, path: str | Path) -> None:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": 1,
             "root_dir": self.root_dir,
             "config": self.config.to_dict(),
             "results": [r.to_dict() for r in self.results],
         }
-        Path(path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp.replace(target)
 
     @classmethod
     def load(cls, path: str | Path) -> "SessionData":

@@ -20,4 +20,5 @@ visualizations/
 questions.md
 *.session.json
 cruzi_session.json
+cruzi_autosave.json
 results/

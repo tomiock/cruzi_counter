@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime
 from pathlib import Path
 import sys
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt, QThread, Signal
+from PySide6.QtCore import QPointF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QBrush,
@@ -387,6 +388,14 @@ class CruziMainWindow(QMainWindow):
         self._move_target: Optional[tuple[str, int, float, float]] = None  # (kind: "parasite"|"nucleus", id, orig_x, orig_y)
         self._move_dragged: bool = False
         self._last_cursor: Optional[tuple[float, float]] = None
+        self._session_path: Optional[Path] = None
+        self._dirty: bool = False
+
+        # Auto-save session every 10 minutes (600,000 ms) so manual verification is never lost
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(10 * 60 * 1000)
+        self._autosave_timer.timeout.connect(self._on_autosave)
+        self._autosave_timer.start()
 
         self._build_ui()
         self._sync_config_to_widgets()
@@ -812,8 +821,12 @@ class CruziMainWindow(QMainWindow):
         worker.failed.connect(_on_fail)
         worker.start()
 
-    def _load_session_object(self, session: SessionData) -> None:
+    def _load_session_object(
+        self, session: SessionData, session_path: Optional[Path] = None, dirty: bool = True
+    ) -> None:
         self.session = session
+        self._session_path = session_path
+        self._dirty = dirty
         self.config = session.config
         self._sync_config_to_widgets()
         self._populate_image_list()
@@ -939,6 +952,7 @@ class CruziMainWindow(QMainWindow):
         res = self._current_result()
         if res is None:
             return
+        self._dirty = True
         self._undo_stack.append((copy.deepcopy(res.nuclei), copy.deepcopy(res.parasites)))
         if len(self._undo_stack) > 40:
             self._undo_stack.pop(0)
@@ -1356,6 +1370,7 @@ class CruziMainWindow(QMainWindow):
         if res is None:
             return
         res.reviewed = self.chk_reviewed.isChecked()
+        self._dirty = True
         self._update_current_list_item()
 
     def _on_mark_reviewed_and_next(self) -> None:
@@ -1363,6 +1378,7 @@ class CruziMainWindow(QMainWindow):
         if res is None:
             return
         res.reviewed = True
+        self._dirty = True
         self._refresh_stats_panel()
         self._step_image(1)
 
@@ -1412,16 +1428,43 @@ class CruziMainWindow(QMainWindow):
         self._refresh_stats_panel()
         self.status_bar.showMessage(f"Re-detected {res.sample_id} with updated parameters.")
 
+    def _get_autosave_path(self) -> Path:
+        if self._session_path is not None:
+            return self._session_path
+        if self.session and self.session.root_dir:
+            root = Path(self.session.root_dir)
+            if root.exists() and root.is_dir():
+                return root / "cruzi_autosave.json"
+        return Path.cwd() / "cruzi_autosave.json"
+
+    def _on_autosave(self) -> Optional[Path]:
+        if not self.session or not self.session.results or not self._dirty:
+            return None
+        target = self._get_autosave_path()
+        try:
+            self.session.config = self._read_config_from_widgets()
+            self.session.save(target)
+            self._dirty = False
+            ts = datetime.now().strftime("%H:%M")
+            self.status_bar.showMessage(f"Auto-saved at {ts} → {target.name}")
+            return target
+        except Exception as exc:
+            self.status_bar.showMessage(f"Auto-save failed: {exc}")
+            return None
+
     def _on_save_session(self) -> None:
         if not self.session:
             return
+        default_name = str(self._session_path) if self._session_path else "cruzi_session.json"
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save Verification Session", "cruzi_session.json", "JSON Files (*.json)"
+            self, "Save Verification Session", default_name, "JSON Files (*.json)"
         )
         if path:
+            self._session_path = Path(path)
             self.session.config = self._read_config_from_widgets()
-            self.session.save(path)
-            self.status_bar.showMessage(f"Saved session to {path}")
+            self.session.save(self._session_path)
+            self._dirty = False
+            self.status_bar.showMessage(f"Saved session to {self._session_path}")
 
     def _on_load_session(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -1429,11 +1472,18 @@ class CruziMainWindow(QMainWindow):
         )
         if path:
             try:
-                sess = SessionData.load(path)
-                self._load_session_object(sess)
-                self.status_bar.showMessage(f"Loaded session ({len(sess.results)} images) from {path}")
+                p = Path(path)
+                sess = SessionData.load(p)
+                self._load_session_object(sess, session_path=p, dirty=False)
+                self.status_bar.showMessage(f"Loaded session ({len(sess.results)} images) from {p}")
             except Exception as exc:
                 QMessageBox.critical(self, "Load Session Error", str(exc))
+
+    def closeEvent(self, event) -> None:
+        # Silently flush an auto-save if there are unsaved edits so progress is never lost on exit
+        if self.session and self.session.results and self._dirty:
+            self._on_autosave()
+        super().closeEvent(event)
 
     def _on_save_config(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
