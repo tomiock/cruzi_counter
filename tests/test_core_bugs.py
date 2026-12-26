@@ -351,6 +351,51 @@ def test_associate_manual_unlinked_amastigote_near_border_cell_is_extracellular(
     assert p.assigned_cell_id is None
 
 
+def test_associate_auto_assignment_clears_manual_flag_but_keeps_explicit_links():
+    n1 = NucleusDetection(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
+    n2 = NucleusDetection(2, 300.0, 100.0, 1256, 20.0, 1.0, 50.0)
+    cfg = DetectionConfig(
+        max_cytoplasm_distance_px=10.0, require_near_nucleus_for_infection=True
+    )
+
+    locked = ParasiteDetection(
+        1, 180.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
+        assigned_cell_id=2, manual=True,
+    )
+    unlinked_near = ParasiteDetection(
+        2, 95.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
+        assigned_cell_id=None, manual=True,
+    )
+    unlinked_far = ParasiteDetection(
+        3, 200.0, 220.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
+        assigned_cell_id=None, manual=True,
+    )
+    deleted_owner = ParasiteDetection(
+        4, 125.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
+        assigned_cell_id=99, manual=True,
+    )
+
+    associate_parasites_to_cells(
+        [n1, n2], [locked, unlinked_near, unlinked_far, deleted_owner], cfg
+    )
+
+    assert locked.kind == "amastigote"
+    assert locked.assigned_cell_id == 2
+    assert locked.manual is True
+
+    assert unlinked_near.kind == "amastigote"
+    assert unlinked_near.assigned_cell_id == 1
+    assert unlinked_near.manual is False
+
+    assert unlinked_far.kind == "extracellular"
+    assert unlinked_far.assigned_cell_id is None
+    assert unlinked_far.manual is False
+
+    assert deleted_owner.kind == "amastigote"
+    assert deleted_owner.assigned_cell_id == 1
+    assert deleted_owner.manual is False
+
+
 # ---------------------------------------------------------------------------
 # Ticket 11: image discovery must preserve full condition names
 # ---------------------------------------------------------------------------

@@ -15,8 +15,13 @@ from PIL import Image
 
 from cruzi_counter.associate import associate_parasites_to_cells
 from cruzi_counter.config import DetectionConfig
-from cruzi_counter.io_utils import discover_image_sets, load_rgb_image, make_merged_rgb
-from cruzi_counter.nuclei import segment_nuclei
+from cruzi_counter.io_utils import (
+    discover_image_sets,
+    load_rgb_image,
+    make_merged_rgb,
+    safe_overlay_filename,
+)
+from cruzi_counter.nuclei import extract_border_nuclei, segment_nuclei
 from cruzi_counter.overlay import render_overlay
 from cruzi_counter.parasites import detect_parasites
 
@@ -121,7 +126,13 @@ def main(
 
         nuclei, nuc_labels = segment_nuclei(ch1, cfg)
         parasites = detect_parasites(ch2, cfg)
-        stats = associate_parasites_to_cells(nuclei, parasites, cfg, nuclei_labels=nuc_labels)
+        stats = associate_parasites_to_cells(
+            nuclei,
+            parasites,
+            cfg,
+            nuclei_labels=nuc_labels,
+            border_nuclei=extract_border_nuclei(nuc_labels),
+        )
         dt_ms = (time.perf_counter() - t0) * 1000.0
 
         print(
@@ -143,7 +154,7 @@ def main(
         tot_inf_gt += gt["infected_cells"]
 
         overlay = render_overlay(ch4, nuclei, parasites, stats)
-        safe_name = img_set.sample_id.replace("/", "_") + ".png"
+        safe_name = safe_overlay_filename(img_set.sample_id)
         _save_png(overlays_dir / safe_name, overlay)
 
         panels = []
@@ -196,7 +207,13 @@ def main(
         ch4 = load_rgb_image(match.ch4_path) if match.ch4_path else make_merged_rgb(ch1, ch2)
         nuclei, nuc_labels = segment_nuclei(ch1, cfg)
         parasites = detect_parasites(ch2, cfg)
-        stats = associate_parasites_to_cells(nuclei, parasites, cfg, nuclei_labels=nuc_labels)
+        stats = associate_parasites_to_cells(
+            nuclei,
+            parasites,
+            cfg,
+            nuclei_labels=nuc_labels,
+            border_nuclei=extract_border_nuclei(nuc_labels),
+        )
         dt_ms = (time.perf_counter() - t0) * 1000.0
         print(
             f"{target:<20} | Cells={stats.n_cells_total} | Inf={stats.n_cells_infected} "
@@ -204,7 +221,7 @@ def main(
             f"Amas={stats.n_amas} | Tripos={stats.n_tripos} | Extra={stats.n_extracellular} | {dt_ms:.0f}ms"
         )
         overlay = render_overlay(ch4, nuclei, parasites, stats)
-        safe_name = target.replace("/", "_") + ".png"
+        safe_name = safe_overlay_filename(target)
         _save_png(overlays_dir / safe_name, overlay)
         comp = _make_side_by_side(
             [

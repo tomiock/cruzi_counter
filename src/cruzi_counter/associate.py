@@ -146,6 +146,7 @@ def associate_parasites_to_cells(
         else:
             p.kind = "amastigote"
             p.assigned_cell_id = best_id
+        p.manual = False
 
     return compute_stats(nuclei, parasites)
 

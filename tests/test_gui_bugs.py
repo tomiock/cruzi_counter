@@ -985,3 +985,107 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     window._on_relink_current()
     assert lres.parasites[0].kind == "extracellular"
 
+
+# ---------------------------------------------------------------------------
+# Audit remediation: manual links, close timer, pure widget config
+# ---------------------------------------------------------------------------
+
+
+class _RefusingWorker:
+    def isFinished(self) -> bool:
+        return False
+
+    def wait(self, _timeout: int = 0) -> bool:
+        return False
+
+
+class _CloseEvent:
+    def __init__(self) -> None:
+        self.ignored = False
+
+    def ignore(self) -> None:
+        self.ignored = True
+
+
+def test_close_event_keeps_autosave_timer_when_close_is_ignored(window):
+    assert window._autosave_timer.isActive()
+    window._worker = _RefusingWorker()  # type: ignore[assignment]
+    event = _CloseEvent()
+    try:
+        window.closeEvent(event)  # type: ignore[arg-type]
+        assert event.ignored is True
+        assert window._autosave_timer.isActive()
+    finally:
+        window._worker = None
+        window._autosave_timer.stop()
+
+
+def test_relink_auto_assignment_clears_manual_flag(window, tmp_path: Path):
+    n = _nuc(1, 100, 100)
+    p = _ama(1, 105, 100, assigned=None, manual=True)
+    res = _make_result(tmp_path, nuclei=[n], parasites=[p])
+    res.recompute_stats_only()
+    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    window._load_session_object(sess, dirty=False)
+    window.current_index = 0
+
+    window._on_relink_current()
+
+    assert p.kind == "amastigote"
+    assert p.assigned_cell_id == 1
+    assert p.manual is False
+
+
+def test_save_config_preserves_active_session_config(
+    window, tmp_path: Path, monkeypatch
+):
+    existing = DetectionConfig(nuclei_min_area=100, max_cytoplasm_distance_px=55.0)
+    res = _make_result(tmp_path)
+    sess = SessionData(root_dir=str(tmp_path), config=existing, results=[res])
+    window._load_session_object(sess, dirty=False)
+    out_path = tmp_path / "saved_config.json"
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *_a, **_k: (str(out_path), "JSON Files (*.json)"),
+    )
+
+    window.sp_nuc_min_area.setValue(275)
+    window.sp_cyto_dist.setValue(12.0)
+    window._on_save_config()
+
+    saved = DetectionConfig.load(out_path)
+    assert saved.nuclei_min_area == 275
+    assert saved.max_cytoplasm_distance_px == 12.0
+    assert window.config == existing
+    assert window.session.config == existing
+    assert window.session.config.nuclei_min_area == 100
+
+
+def test_start_batch_folder_preserves_existing_session_config(
+    window, tmp_path: Path, qapp
+):
+    existing = DetectionConfig(nuclei_min_area=100, max_cytoplasm_distance_px=55.0)
+    res = _make_result(tmp_path)
+    prior_session = SessionData(root_dir=str(tmp_path), config=existing, results=[res])
+    window._load_session_object(prior_session, dirty=False)
+
+    folder = tmp_path / "failing_batch"
+    folder.mkdir()
+    Image.fromarray(np.zeros((60, 60, 3), dtype=np.uint8)).save(
+        folder / "4hpi_1_CH1.tif"
+    )
+    (folder / "4hpi_1_CH2.tif").write_bytes(b"not a valid tiff")
+
+    window.sp_nuc_min_area.setValue(275)
+    window._start_batch_folder(folder)
+    worker = window._worker
+    assert worker is not None
+    assert worker.config.nuclei_min_area == 275
+    assert worker.wait(5000)
+    _drain_events(qapp)
+
+    assert window._worker is None
+    assert prior_session.config == existing
+    assert prior_session.config.nuclei_min_area == 100
+

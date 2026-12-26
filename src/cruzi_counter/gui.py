@@ -433,7 +433,7 @@ class CruziMainWindow(QMainWindow):
         self._ch1_cache: Optional[np.ndarray] = None
         self._ch2_cache: Optional[np.ndarray] = None
         self._ch4_cache: Optional[np.ndarray] = None
-        self._undo_stack: list[tuple[list[NucleusDetection], list[ParasiteDetection]]] = []
+        self._undo_stack: list[tuple[list[NucleusDetection], list[ParasiteDetection], list[NucleusDetection], bool]] = []
         self._worker: Optional[QThread] = None
         self._progress_dialog: Optional[QProgressDialog] = None
         self._relink_parasite_id: Optional[int] = None
@@ -951,7 +951,7 @@ class CruziMainWindow(QMainWindow):
             )
             self.status_bar.showMessage("A background task is already running.")
             return
-        cfg = self._apply_widget_config()
+        cfg = self._widgets_to_config()
         dlg = QProgressDialog("Discovering and auto-counting images...", "Cancel", 0, 100, self)
         dlg.setWindowTitle("Batch Auto-Count")
         dlg.setWindowModality(Qt.WindowModal)
@@ -1757,7 +1757,6 @@ class CruziMainWindow(QMainWindow):
                 QMessageBox.critical(self, "Load Session Error", str(exc))
 
     def closeEvent(self, event) -> None:
-        self._autosave_timer.stop()
         worker = self._worker
         if worker is not None and not worker.isFinished():
             if isinstance(worker, BatchWorker):
@@ -1768,6 +1767,7 @@ class CruziMainWindow(QMainWindow):
                     "Waiting for background task to finish before closing..."
                 )
                 return
+        self._autosave_timer.stop()
         self._close_progress_dialog()
         # Silently flush an auto-save if there are unsaved edits so progress is never lost on exit
         if self.session and self.session.results and self._dirty:
@@ -1781,7 +1781,7 @@ class CruziMainWindow(QMainWindow):
         if not path:
             return
         try:
-            self._apply_widget_config().save(path)
+            self._widgets_to_config().save(path)
         except Exception as exc:
             QMessageBox.critical(self, "Save Config Error", str(exc))
             return
