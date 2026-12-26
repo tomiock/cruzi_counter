@@ -7,7 +7,10 @@ per-stage timings for every discoverable field, including fields with no GT ("si
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -187,7 +190,7 @@ def _aggregate_records(records: list[dict]) -> dict:
         gt_total = gt_totals[key]
         pct = None if gt_total == 0 else 100.0 * err / gt_total
         for alias in _metric_names(key):
-            metrics[f"{alias}_mae"] = err
+            metrics[f"{alias}_mae"] = err if n_gt_fields > 0 else None
             metrics[f"{alias}_mae_pct"] = pct
 
     timing_values: dict[str, list[float]] = {key: [] for key in _STAGE_KEYS}
@@ -271,6 +274,88 @@ def _build_field_record(
     }
     record["metrics"] = _field_metrics(record)
     return record
+
+
+def _analyze_field(
+    task,
+    *,
+    cfg: DetectionConfig,
+    overlays_dir: Path,
+    comp_dir: Path,
+    segment_fn,
+    detect_fn,
+    associate_fn,
+) -> dict:
+    """Analyze one field (and optionally render its visuals) in isolation."""
+    img_set, gt, groups, need_vis, is_extra = task
+    t_load0 = time.perf_counter()
+    ch1 = load_rgb_image(img_set.ch1_path)
+    ch2 = load_rgb_image(img_set.ch2_path)
+    ch4 = None
+    if need_vis:
+        ch4 = load_rgb_image(img_set.ch4_path) if img_set.ch4_path else make_merged_rgb(ch1, ch2)
+    load_ms = (time.perf_counter() - t_load0) * 1000.0
+
+    nuclei, parasites, stats, stage_timings = _run_stages(
+        ch1, ch2, cfg, segment_fn, detect_fn, associate_fn
+    )
+    total_ms = load_ms + stage_timings["cv_total"]
+    timings_ms = {
+        "load": load_ms,
+        "nuclei": stage_timings["nuclei"],
+        "parasites": stage_timings["parasites"],
+        "association": stage_timings["association"],
+        "total": total_ms,
+    }
+    record = _build_field_record(img_set, groups, gt, stats, timings_ms)
+
+    if need_vis:
+        assert ch4 is not None
+        overlay = render_overlay(ch4, nuclei, parasites, stats)
+        safe_name = safe_overlay_filename(img_set.sample_id)
+        _save_png(overlays_dir / safe_name, overlay)
+
+        panels = []
+        if gt is not None:
+            if img_set.contar_path and img_set.contar_path.exists():
+                gt_rgb = load_rgb_image(img_set.contar_path)
+                panels.append(
+                    (
+                        f"Human GT: Cells={gt.get('cells', 0)} | Inf={gt.get('infected_cells', 0)} | "
+                        f"Amas={gt.get('amas', 0)} | Tripos={gt.get('tripos', 0)}",
+                        gt_rgb,
+                    )
+                )
+            else:
+                panels.append(("Original CH4", ch4))
+        else:
+            panels.append((f"Original CH4 ({img_set.sample_id})", ch4))
+        panels.append(
+            (
+                f"CV Output: Cells={stats.n_cells_total} | Inf={stats.n_cells_infected} | "
+                f"Amas={stats.n_amas} | Tripos={stats.n_tripos}",
+                overlay,
+            )
+        )
+        comp = _make_side_by_side(panels)
+        _save_png(comp_dir / safe_name, comp)
+
+    summary = {
+        "cells": int(stats.n_cells_total),
+        "amas": int(stats.n_amas),
+        "tripos": int(stats.n_tripos),
+        "infected": int(stats.n_cells_infected),
+        "extracellular": int(stats.n_extracellular),
+        "pct_infected": float(stats.pct_infected),
+        "cells_1_ama": int(stats.n_cells_1_ama),
+        "cells_2plus_ama": int(stats.n_cells_2plus_ama),
+    }
+    extra = (
+        {"target": img_set.sample_id, "summary": summary, "timings_ms": timings_ms}
+        if is_extra
+        else None
+    )
+    return {"record": record, "summary": summary, "extra": extra}
 
 
 def _lookup_metric(report: dict, name: str) -> float | int | None:
@@ -373,6 +458,7 @@ def main(
     detect_fn=None,
     associate_fn=None,
     save_visuals: bool = True,
+    jobs: int | None = None,
 ) -> int:
     root = Path(__file__).resolve().parent.parent
     default_data_dir = root / "data" / "processed"
@@ -382,18 +468,30 @@ def main(
     gt_path = Path(gt_path) if gt_path is not None else root / "tests" / "gt_counts.json"
     vis_root = Path(vis_root) if vis_root is not None else root / "visualizations"
 
-    gt_map = json.loads(gt_path.read_text(encoding="utf-8"))
+    try:
+        gt_map = json.loads(gt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Could not read GT file {gt_path}: {exc}")
+        return 1
+    if not isinstance(gt_map, dict):
+        print(f"Could not read GT file {gt_path}: expected a JSON object")
+        return 1
 
     sets = discover_image_sets(data_dir)
     print(f"Discovered {len(sets)} total image sets under {data_dir}")
-
-    matched_sets = [s for s in sets if s.sample_id in gt_map]
-    if not matched_sets:
+    if not sets:
         print(
-            f"No GT images matched under {data_dir}: discovered {len(sets)} image sets, "
+            f"No image sets discovered under {data_dir}: discovered 0 image sets, "
             f"GT keys in {gt_path}: {len(gt_map)}."
         )
         return 1
+
+    matched_count = sum(1 for img_set in sets if img_set.sample_id in gt_map)
+    if matched_count == 0:
+        print(
+            f"No GT images matched under {data_dir}: discovered {len(sets)} image sets; "
+            "reporting all fields as sin GT."
+        )
 
     try:
         fail_over_specs = _parse_fail_over_specs(fail_over)
@@ -402,9 +500,17 @@ def main(
         return 2
 
     cfg = DetectionConfig()
+    injected_callables = segment_fn is not None or detect_fn is not None or associate_fn is not None
     segment_fn = segment_fn or segment_nuclei
     detect_fn = detect_fn or detect_parasites
     associate_fn = associate_fn or associate_parasites_to_cells
+    if injected_callables:
+        effective_jobs = 1
+    elif jobs is None:
+        effective_jobs = min(4, os.cpu_count() or 1)
+    else:
+        effective_jobs = max(1, int(jobs))
+    effective_jobs = min(effective_jobs, len(sets))
     overlays_dir = vis_root / "overlays"
     comp_dir = vis_root / "comparisons"
 
@@ -426,93 +532,62 @@ def main(
     extra_summaries: list[dict] = []
     records: list[dict] = []
 
+    tasks = []
     for img_set in sets:
         is_gt = img_set.sample_id in gt_map
         is_extra = img_set.sample_id in extra_target_set
         need_vis = bool(save_visuals and (is_gt or is_extra))
         gt = gt_map.get(img_set.sample_id)
-
-        t_load0 = time.perf_counter()
-        ch1 = load_rgb_image(img_set.ch1_path)
-        ch2 = load_rgb_image(img_set.ch2_path)
-        ch4 = None
-        if need_vis:
-            ch4 = load_rgb_image(img_set.ch4_path) if img_set.ch4_path else make_merged_rgb(ch1, ch2)
-        load_ms = (time.perf_counter() - t_load0) * 1000.0
-
-        nuclei, parasites, stats, stage_timings = _run_stages(
-            ch1, ch2, cfg, segment_fn, detect_fn, associate_fn
-        )
-        total_ms = load_ms + stage_timings["cv_total"]
-        timings_ms = {
-            "load": load_ms,
-            "nuclei": stage_timings["nuclei"],
-            "parasites": stage_timings["parasites"],
-            "association": stage_timings["association"],
-            "total": total_ms,
-        }
         groups = _derive_groups(img_set)
-        record = _build_field_record(img_set, groups, gt, stats, timings_ms)
+        tasks.append((img_set, gt, groups, need_vis, is_extra))
+
+    if any(task[3] for task in tasks):
+        overlays_dir.mkdir(parents=True, exist_ok=True)
+        comp_dir.mkdir(parents=True, exist_ok=True)
+
+    worker = partial(
+        _analyze_field,
+        cfg=cfg,
+        overlays_dir=overlays_dir,
+        comp_dir=comp_dir,
+        segment_fn=segment_fn,
+        detect_fn=detect_fn,
+        associate_fn=associate_fn,
+    )
+    if effective_jobs > 1:
+        with ThreadPoolExecutor(max_workers=effective_jobs) as executor:
+            results = list(executor.map(worker, tasks))
+    else:
+        results = [worker(task) for task in tasks]
+
+    for img_set, result in zip(sets, results):
+        record = result["record"]
+        summary = result["summary"]
         records.append(record)
+        total_ms = record["timings_ms"]["total"]
+        gt = record["gt"]
 
         if gt is not None:
             print(
                 f"{img_set.sample_id:<20} | "
-                f"{stats.n_cells_total:>4}/{gt.get('cells', 0):<7} | "
-                f"{stats.n_amas:>4}/{gt.get('amas', 0):<6} | "
-                f"{stats.n_tripos:>4}/{gt.get('tripos', 0):<7} | "
-                f"{stats.n_cells_infected:>4}/{gt.get('infected_cells', 0):<6} | "
-                f"{stats.n_extracellular:>5} | {total_ms:>5.0f}"
+                f"{summary['cells']:>4}/{gt.get('cells', 0):<7} | "
+                f"{summary['amas']:>4}/{gt.get('amas', 0):<6} | "
+                f"{summary['tripos']:>4}/{gt.get('tripos', 0):<7} | "
+                f"{summary['infected']:>4}/{gt.get('infected_cells', 0):<6} | "
+                f"{summary['extracellular']:>5} | {total_ms:>5.0f}"
             )
         else:
             print(
                 f"{img_set.sample_id:<20} | "
-                f"{stats.n_cells_total:>4}/sin GT    | "
-                f"{stats.n_amas:>4}/sin GT   | "
-                f"{stats.n_tripos:>4}/sin GT    | "
-                f"{stats.n_cells_infected:>4}/sin GT    | "
-                f"{stats.n_extracellular:>5} | {total_ms:>5.0f}"
+                f"{summary['cells']:>4}/sin GT    | "
+                f"{summary['amas']:>4}/sin GT   | "
+                f"{summary['tripos']:>4}/sin GT    | "
+                f"{summary['infected']:>4}/sin GT    | "
+                f"{summary['extracellular']:>5} | {total_ms:>5.0f}"
             )
 
-        if need_vis:
-            assert ch4 is not None
-            overlay = render_overlay(ch4, nuclei, parasites, stats)
-            safe_name = safe_overlay_filename(img_set.sample_id)
-            _save_png(overlays_dir / safe_name, overlay)
-
-            panels = []
-            if gt is not None:
-                if img_set.contar_path and img_set.contar_path.exists():
-                    gt_rgb = load_rgb_image(img_set.contar_path)
-                    panels.append(
-                        (
-                            f"Human GT: Cells={gt.get('cells', 0)} | Inf={gt.get('infected_cells', 0)} | "
-                            f"Amas={gt.get('amas', 0)} | Tripos={gt.get('tripos', 0)}",
-                            gt_rgb,
-                        )
-                    )
-                else:
-                    panels.append(("Original CH4", ch4))
-            else:
-                panels.append((f"Original CH4 ({img_set.sample_id})", ch4))
-            panels.append(
-                (
-                    f"CV Output: Cells={stats.n_cells_total} | Inf={stats.n_cells_infected} | "
-                    f"Amas={stats.n_amas} | Tripos={stats.n_tripos}",
-                    overlay,
-                )
-            )
-            comp = _make_side_by_side(panels)
-            _save_png(comp_dir / safe_name, comp)
-
-            if is_extra:
-                extra_summaries.append(
-                    {
-                        "target": img_set.sample_id,
-                        "stats": stats,
-                        "timings_ms": timings_ms,
-                    }
-                )
+        if result["extra"] is not None:
+            extra_summaries.append(result["extra"])
 
     global_agg = _aggregate_records(records)
     subgroups: dict[str, dict[str, dict]] = {dimension: {} for dimension in _GROUP_DIMENSIONS}
@@ -541,7 +616,7 @@ def main(
         json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     print("-" * len(header))
-    print(f"Evaluated {len(matched_sets)} matched GT samples")
+    print(f"Evaluated {global_agg['n_gt_fields']} matched GT samples")
     print(
         f"Evaluated {len(records)} total fields "
         f"({global_agg['n_gt_fields']} con GT, {global_agg['n_fields_sin_gt']} sin GT)"
@@ -579,13 +654,14 @@ def main(
     if extra_summaries:
         print("\n--- Additional Condition Visualizations ---")
         for item in extra_summaries:
-            stats = item["stats"]
+            summary = item["summary"]
             timings_ms = item["timings_ms"]
             print(
-                f"{item['target']:<20} | Cells={stats.n_cells_total} | Inf={stats.n_cells_infected} "
-                f"({stats.pct_infected:.1f}%, 1ama={stats.n_cells_1_ama}, 2+={stats.n_cells_2plus_ama}) | "
-                f"Amas={stats.n_amas} | Tripos={stats.n_tripos} | Extra={stats.n_extracellular} | "
-                f"{timings_ms['total']:.0f}ms"
+                f"{item['target']:<20} | Cells={summary['cells']} | Inf={summary['infected']} "
+                f"({summary['pct_infected']:.1f}%, 1ama={summary['cells_1_ama']}, "
+                f"2+={summary['cells_2plus_ama']}) | "
+                f"Amas={summary['amas']} | Tripos={summary['tripos']} | "
+                f"Extra={summary['extracellular']} | {timings_ms['total']:.0f}ms"
             )
 
     if report["fail_over"]["checks"]:
@@ -618,6 +694,15 @@ def _parse_cli_args(argv: list[str] | None = None):
         ),
     )
     parser.add_argument("--no-visuals", action="store_true", help="Skip overlay/comparison PNG rendering")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help=(
+            "Number of worker threads for field analysis (default: min(4, CPU count); "
+            "use 1 for sequential). Injected detector callables always force sequential mode."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -630,6 +715,7 @@ def cli(argv: list[str] | None = None) -> int:
         json_out=args.json_out,
         fail_over=args.fail_over,
         save_visuals=not args.no_visuals,
+        jobs=args.jobs,
     )
 
 

@@ -317,7 +317,9 @@ def _make_image_pair(folder: Path, prefix: str = "4hpi_1") -> None:
     _write_rgb(folder / f"{prefix}_CH2.tif", (96, 80), (10, 200, 20))
 
 
-def test_benchmark_missing_empty_and_unmatched_gt_exit_nonzero_without_dirs(tmp_path: Path, capsys):
+def test_benchmark_missing_and_empty_data_error_and_unmatched_gt_runs_sin_gt(
+    tmp_path: Path, capsys
+):
     gt_path = _write_gt(
         tmp_path / "gt.json",
         {"other_sample": {"cells": 1, "amas": 1, "tripos": 0, "infected_cells": 1}},
@@ -330,7 +332,7 @@ def test_benchmark_missing_empty_and_unmatched_gt_exit_nonzero_without_dirs(tmp_
     )
     out = capsys.readouterr().out
     assert code != 0
-    assert "No GT" in out
+    assert "No image sets" in out
     assert not vis_root.exists()
 
     # 2) Empty data/ directory
@@ -340,18 +342,18 @@ def test_benchmark_missing_empty_and_unmatched_gt_exit_nonzero_without_dirs(tmp_
     code = benchmark_gt.main(data_dir=empty_data, gt_path=gt_path, vis_root=vis_root)
     out = capsys.readouterr().out
     assert code != 0
-    assert "No GT" in out
+    assert "No image sets" in out
     assert not vis_root.exists()
 
-    # 3) data/ has discoverable images, but none match any GT key
+    # 3) data/ has discoverable images, but none match any GT key: still analyze all as sin GT
     unmatched_data = tmp_path / "unmatched_data"
     _make_image_pair(unmatched_data, "4hpi_1")
     vis_root = tmp_path / "vis_unmatched"
     code = benchmark_gt.main(data_dir=unmatched_data, gt_path=gt_path, vis_root=vis_root)
     out = capsys.readouterr().out
-    assert code != 0
-    assert "No GT" in out
-    assert not vis_root.exists()
+    assert code == 0
+    assert "sin GT" in out
+    assert "MAE%: Cells=N/A | Amas=N/A | Tripos=N/A | InfCells=N/A" in out
     assert not (vis_root / "overlays").exists()
     assert not (vis_root / "comparisons").exists()
 

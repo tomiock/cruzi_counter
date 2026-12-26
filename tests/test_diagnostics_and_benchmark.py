@@ -311,3 +311,170 @@ def test_benchmark_fail_over_exits_nonzero_for_sabotaged_detector(tmp_path: Path
     assert report["subgroups"]["timepoint"]["24hpi"]["metrics"]["tripos_mae_pct"] > 1000
     violations = report["fail_over"]["violations"]
     assert any(v["metric"] == "timepoint.24hpi.tripos_mae_pct" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "gt_payload",
+    [
+        {},
+        {"other_sample": {"cells": 1, "amas": 1, "tripos": 0, "infected_cells": 1}},
+    ],
+)
+def test_benchmark_without_matching_gt_analyzes_all_fields_and_gate_fails_missing_metric(
+    tmp_path: Path, capsys, gt_payload
+):
+    data_dir, _ = _make_benchmark_dataset(tmp_path)
+    gt_path = tmp_path / "no_matching_gt.json"
+    gt_path.write_text(json.dumps(gt_payload), encoding="utf-8")
+    json_path = tmp_path / "no_gt_report.json"
+
+    code = benchmark_gt.main(
+        data_dir=data_dir,
+        gt_path=gt_path,
+        vis_root=tmp_path / "vis_no_gt",
+        json_out=json_path,
+        save_visuals=False,
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "sin GT" in out
+    assert "Evaluated 0 matched GT samples" in out
+    assert "Evaluated 3 total fields (0 con GT, 3 sin GT)" in out
+    assert "MAE%: Cells=N/A | Amas=N/A | Tripos=N/A | InfCells=N/A" in out
+    assert "--- Subgroup breakdown ---" in out
+    assert "mean_total_ms=" in out
+
+    report = json.loads(json_path.read_text(encoding="utf-8"))
+    assert report["n_fields"] == 3
+    assert report["n_gt_fields"] == 0
+    assert report["n_fields_sin_gt"] == 3
+    assert report["global"]["n_gt_fields"] == 0
+    for key in ("cells", "amas", "tripos", "infected"):
+        assert report["global"]["metrics"][f"{key}_mae"] is None
+        assert report["global"]["metrics"][f"{key}_mae_pct"] is None
+    assert report["global"]["metrics"]["mean_total_ms"] >= 0.0
+    fields = {field["sample_id"]: field for field in report["fields"]}
+    assert set(fields) == {
+        "MOI10/New/4hpi_1",
+        "MOI20/Old/24hpi_1",
+        "MOI10/Old/24hpi_2",
+    }
+    for field in fields.values():
+        assert field["has_gt"] is False
+        assert field["gt"] is None
+        assert field["gt_status"] == "sin GT"
+        assert not any(
+            key.endswith("_mae") or key.endswith("_mae_pct") for key in field["metrics"]
+        )
+        for key in ("load_ms", "nuclei_ms", "parasites_ms", "association_ms", "total_ms"):
+            assert field["metrics"][key] >= 0.0
+        for key in ("load", "nuclei", "parasites", "association", "total"):
+            assert field["timings_ms"][key] >= 0.0
+    for dimension in ("condition", "timepoint", "moi", "population"):
+        assert report["subgroups"][dimension]
+        for group in report["subgroups"][dimension].values():
+            assert group["n_gt_fields"] == 0
+            assert group["n_fields_sin_gt"] == group["n_fields"]
+            assert group["metrics"]["cells_mae"] is None
+            assert group["metrics"]["amas_mae_pct"] is None
+
+    gate_json = tmp_path / "no_gt_gate_report.json"
+    gate_code = benchmark_gt.main(
+        data_dir=data_dir,
+        gt_path=gt_path,
+        vis_root=tmp_path / "vis_no_gt_gate",
+        json_out=gate_json,
+        fail_over=["amas_mae_pct=10"],
+        save_visuals=False,
+    )
+    gate_out = capsys.readouterr().out
+    assert gate_code == 2
+    assert "GATE FAIL: amas_mae_pct=N/A" in gate_out
+    gate_report = json.loads(gate_json.read_text(encoding="utf-8"))
+    assert gate_report["fail_over"]["passed"] is False
+    check = gate_report["fail_over"]["checks"][0]
+    assert check["metric"] == "amas_mae_pct"
+    assert check["value"] is None
+    assert check["passed"] is False
+
+
+def test_benchmark_absent_or_invalid_gt_file_errors(tmp_path: Path, capsys):
+    data_dir, gt_path = _make_benchmark_dataset(tmp_path)
+    missing = tmp_path / "missing_gt.json"
+    invalid = tmp_path / "invalid_gt.json"
+    invalid.write_text("{not json", encoding="utf-8")
+
+    for bad_path in (missing, invalid):
+        code = benchmark_gt.main(
+            data_dir=data_dir,
+            gt_path=bad_path,
+            vis_root=tmp_path / "vis_bad_gt",
+            save_visuals=False,
+        )
+        out = capsys.readouterr().out
+        assert code != 0
+        assert "Could not read GT file" in out
+    assert not (tmp_path / "vis_bad_gt").exists()
+    assert gt_path.exists()
+
+
+def _report_without_timings(report: dict) -> dict:
+    def strip_agg(agg: dict) -> dict:
+        out = dict(agg)
+        out.pop("timings_ms", None)
+        out["metrics"] = {k: v for k, v in agg["metrics"].items() if not k.endswith("_ms")}
+        return out
+
+    fields = []
+    for field in report["fields"]:
+        stripped = dict(field)
+        stripped.pop("timings_ms", None)
+        stripped["metrics"] = {
+            k: v for k, v in field["metrics"].items() if not k.endswith("_ms")
+        }
+        fields.append(stripped)
+    return {
+        "n_fields": report["n_fields"],
+        "n_gt_fields": report["n_gt_fields"],
+        "n_fields_sin_gt": report["n_fields_sin_gt"],
+        "metrics": {k: v for k, v in report["metrics"].items() if not k.endswith("_ms")},
+        "global": strip_agg(report["global"]),
+        "subgroups": {
+            dim: {value: strip_agg(agg) for value, agg in groups.items()}
+            for dim, groups in report["subgroups"].items()
+        },
+        "fields": fields,
+        "fail_over": report["fail_over"],
+    }
+
+
+def test_benchmark_parallel_matches_sequential_without_timing_noise(tmp_path: Path):
+    data_dir, gt_path = _make_benchmark_dataset(tmp_path)
+    seq_json = tmp_path / "seq.json"
+    par_json = tmp_path / "par.json"
+
+    seq_code = benchmark_gt.main(
+        data_dir=data_dir,
+        gt_path=gt_path,
+        vis_root=tmp_path / "vis_seq",
+        json_out=seq_json,
+        save_visuals=False,
+        jobs=1,
+    )
+    par_code = benchmark_gt.main(
+        data_dir=data_dir,
+        gt_path=gt_path,
+        vis_root=tmp_path / "vis_par",
+        json_out=par_json,
+        save_visuals=False,
+        jobs=2,
+    )
+    assert seq_code == 0
+    assert par_code == 0
+
+    seq_report = json.loads(seq_json.read_text(encoding="utf-8"))
+    par_report = json.loads(par_json.read_text(encoding="utf-8"))
+    assert [field["sample_id"] for field in seq_report["fields"]] == [
+        field["sample_id"] for field in par_report["fields"]
+    ]
+    assert _report_without_timings(seq_report) == _report_without_timings(par_report)
