@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 import math
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import cv2
 import numpy as np
@@ -1132,13 +1132,16 @@ class ReviewEditor(QWidget):
             return
         self.recalculate(automatic=True)
 
-    def _is_interaction_blocked(self) -> bool:
+    def is_interaction_blocked(self) -> bool:
         return (
             self._stopped
             or QApplication.activeModalWidget() is not None
             or QApplication.activePopupWidget() is not None
             or self.canvas.has_gesture
         )
+
+    def _is_interaction_blocked(self) -> bool:
+        return self.is_interaction_blocked()
 
     # ----------------------------------------------------------- commands
 
@@ -1149,7 +1152,8 @@ class ReviewEditor(QWidget):
         from_canvas: bool = False,
     ) -> bool:
         prefix = "Auto-recalculated" if automatic else "Recalculated"
-        return self._recalculate_impl(
+        return self._run_recompute(
+            lambda res, state: state.recalculate(res, self.config),
             automatic=automatic,
             from_canvas=from_canvas,
             undo_on_change=False,
@@ -1158,25 +1162,59 @@ class ReviewEditor(QWidget):
 
     def relink_current(self) -> bool:
         """Recompute automatic links while preserving manual links, undoable."""
-        if self._is_interaction_blocked():
-            self.status.showMessage(
-                "Finish or cancel the current canvas gesture/menu before relinking"
-            )
-            return False
-        return self._recalculate_impl(
+        return self._run_recompute(
+            lambda res, state: state.recalculate(res, self.config),
             automatic=False,
             from_canvas=False,
             undo_on_change=True,
             prefix="Re-linked",
+            blocked_action="relinking",
         )
 
-    def _recalculate_impl(
+    def apply_redetection(
         self,
         *,
-        automatic: bool,
-        from_canvas: bool,
-        undo_on_change: bool,
-        prefix: str,
+        fresh_nuclei: Optional[list[NucleusDetection]] = None,
+        fresh_border_nuclei: Optional[list[NucleusDetection]] = None,
+        fresh_nuclei_labels: Optional[np.ndarray] = None,
+        fresh_parasites: Optional[list[Any]] = None,
+        image_shape: Optional[tuple[int, int]] = None,
+        prefix: str = "Re-detected",
+    ) -> bool:
+        """Merge fresh CH1/CH2 detections and recalculate while preserving locks/edits."""
+        def _merge(res: ImageAnalysisResult, state: ReviewState) -> None:
+            state.merge_redetection(
+                res,
+                self.config,
+                fresh_nuclei=fresh_nuclei,
+                fresh_border_nuclei=fresh_border_nuclei,
+                fresh_nuclei_labels=fresh_nuclei_labels,
+                fresh_parasites=fresh_parasites,
+                image_shape=image_shape,
+            )
+            res.applied_config = copy.deepcopy(self.config)
+
+        return self._run_recompute(
+            _merge,
+            automatic=False,
+            from_canvas=False,
+            undo_on_change=True,
+            prefix=prefix,
+            blocked_action="re-detecting",
+            raise_on_error=True,
+        )
+
+    def _run_recompute(
+        self,
+        operation: Callable[[ImageAnalysisResult, ReviewState], Any],
+        *,
+        automatic: bool = False,
+        from_canvas: bool = False,
+        undo_on_change: bool = True,
+        always_record: bool = False,
+        prefix: str = "Recalculated",
+        blocked_action: str = "recalculating",
+        raise_on_error: bool = False,
     ) -> bool:
         result = self.current_result()
         if result is None:
@@ -1186,12 +1224,12 @@ class ReviewEditor(QWidget):
         if automatic:
             if not self._auto_enabled or pending <= 0:
                 return False
-            if self._is_interaction_blocked():
+            if self.is_interaction_blocked():
                 self._auto_timer.start(AUTO_RECALC_RETRY_MS)
                 return False
-        elif not from_canvas and self._is_interaction_blocked():
+        elif not from_canvas and self.is_interaction_blocked():
             self.status.showMessage(
-                "Finish or cancel the current canvas gesture/menu before recalculating"
+                f"Finish or cancel the current canvas gesture/menu before {blocked_action}"
             )
             return False
 
@@ -1200,22 +1238,24 @@ class ReviewEditor(QWidget):
         created_state = snapshot["review_state"] is None
         state = self._state_for(result)
         try:
-            state.recalculate(result, self.config)
+            operation(result, state)
         except Exception as exc:
             self._restore_snapshot(result, snapshot)
             self._refresh_overlays()
             self._update_inspector()
             self.status.showMessage(f"Recalculation failed: {exc}")
+            if raise_on_error:
+                raise
             return False
 
-        state.pending_edits = 0
-        if (
-            created_state
-            and state == ReviewState(copy.deepcopy(self.config))
-            and not self._result_differs(snapshot, result)
-        ):
-            result.review_state = None
-        changed = self._snapshot_differs(snapshot, result, result.review_state)
+        state = result.review_state
+        if state is not None:
+            state.pending_edits = 0
+            if created_state and state.is_empty():
+                result.review_state = None
+        changed = always_record or self._snapshot_differs(
+            snapshot, result, result.review_state
+        )
         if changed:
             if result.reviewed:
                 result.reviewed = False
@@ -1235,7 +1275,6 @@ class ReviewEditor(QWidget):
         if changed:
             self.field_edited.emit()
         return True
-
     def undo(self, *, from_canvas: bool = False) -> bool:
         result = self.current_result()
         if result is None:
@@ -1277,36 +1316,30 @@ class ReviewEditor(QWidget):
 
     def replace_current_detection(self, fresh: ImageAnalysisResult) -> None:
         """Replace the current field with fresh detections and a clean review state."""
-        result = self.current_result()
-        if result is None:
-            return
-        index = self.current_index
-        snapshot = self._snapshot(result, index)
-        result.nuclei = fresh.nuclei
-        result.parasites = fresh.parasites
-        result.border_nuclei = fresh.border_nuclei
-        result.stats = fresh.stats
-        result.r_mem_px = fresh.r_mem_px
-        result.reference_info = copy.deepcopy(fresh.reference_info)
-        result.border_eval_state = fresh.border_eval_state
-        result.membrane_unknown = fresh.membrane_unknown
-        result.border_warning = fresh.border_warning
-        result.image_width = fresh.image_width
-        result.image_height = fresh.image_height
-        result.nuclei_labels = fresh.nuclei_labels
-        result.review_state = ReviewState(copy.deepcopy(self.config))
-        result.reviewed = False
-        self._nucleus_review.pop(index, None)
-        self._auto_timer.stop()
-        stack = self._undo_stacks.setdefault(index, [])
-        stack.append(snapshot)
-        if len(stack) > UNDO_LIMIT:
-            stack.pop(0)
-        self._refresh_overlays()
-        self._update_inspector()
-        self.status.showMessage(f"Re-run auto-detect completed for {result.sample_id}")
-        self.field_edited.emit()
+        def _replace(result: ImageAnalysisResult, _state: ReviewState) -> None:
+            result.nuclei = fresh.nuclei
+            result.parasites = fresh.parasites
+            result.border_nuclei = fresh.border_nuclei
+            result.stats = fresh.stats
+            result.r_mem_px = fresh.r_mem_px
+            result.reference_info = copy.deepcopy(fresh.reference_info)
+            result.border_eval_state = fresh.border_eval_state
+            result.membrane_unknown = fresh.membrane_unknown
+            result.border_warning = fresh.border_warning
+            result.image_width = fresh.image_width
+            result.image_height = fresh.image_height
+            result.nuclei_labels = fresh.nuclei_labels
+            result.review_state = ReviewState(copy.deepcopy(self.config))
 
+        self._run_recompute(
+            _replace,
+            automatic=False,
+            from_canvas=True,
+            undo_on_change=True,
+            always_record=True,
+            prefix="Re-run auto-detect completed for",
+            raise_on_error=True,
+        )
     # ---------------------------------------------------------- snapshots
 
     def _snapshot(
@@ -1327,6 +1360,7 @@ class ReviewEditor(QWidget):
             "image_width": int(result.image_width),
             "image_height": int(result.image_height),
             "review_state": copy.deepcopy(result.review_state),
+            "applied_config": copy.deepcopy(result.applied_config),
         }
 
     def _restore_snapshot(
@@ -1349,6 +1383,7 @@ class ReviewEditor(QWidget):
         if state is not None:
             state.config = copy.deepcopy(self.config)
         result.review_state = state
+        result.applied_config = snapshot["applied_config"]
         self._nucleus_review.pop(self.current_index, None)
 
     def _result_differs(

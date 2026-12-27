@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -161,6 +162,10 @@ class ImageAnalysisResult:
     # Lazy: unreviewed and legacy-v1 results keep None. Reviewed results own
     # the authoritative decisions and derived counts for this field.
     review_state: Optional[ReviewState] = None
+    # Runtime-only baseline config last applied to this field (not serialized).
+    applied_config: Optional[DetectionConfig] = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -248,7 +253,9 @@ class ImageAnalysisResult:
         self.border_warning = diag.border_warning
 
     def recompute_association(self, config: DetectionConfig) -> ImageStats:
-        """Re-assign amastigotes using labels conforming to current geometry."""
+        """Re-assign amastigotes while preserving any active review state."""
+        if self.review_state is not None:
+            return self.review_state.recalculate(self, config)
         shape = self._image_shape()
         labels = self.ensure_nuclei_labels(config)
         stats, diag = associate_parasites_to_cells(
@@ -269,6 +276,8 @@ class ImageAnalysisResult:
     ) -> ImageStats:
         """Recompute stats without altering assignments, syncing label geometry."""
         self.ensure_nuclei_labels(config)
+        if self.review_state is not None:
+            return self.review_state.update_stats(self)
         self.stats = compute_stats(
             self.nuclei, self.parasites, border_nuclei=self.border_nuclei
         )
@@ -456,22 +465,55 @@ class SessionData:
         )
 
 
-def analyze_image_set(
+@dataclass
+class StageDetections:
+    """Raw per-stage CV outputs produced by :func:`detect_image_stages`."""
+
+    nuclei: Optional[list[NucleusDetection]] = None
+    border_nuclei: Optional[list[NucleusDetection]] = None
+    nuclei_labels: Optional[np.ndarray] = None
+    parasites: Optional[list[ParasiteDetection]] = None
+    image_shape: Optional[tuple[int, int]] = None
+
+
+def detect_image_stages(
     img_set: ImageSet,
     config: DetectionConfig | None = None,
-) -> ImageAnalysisResult:
-    """Run Phase 1 + Phase 2 CV pipeline on a single CH1/CH2 image set."""
+    *,
+    run_ch1: bool = True,
+    run_ch2: bool = True,
+    expected_shape: tuple[int, int] | None = None,
+) -> StageDetections:
+    """Load only the required channels and run the requested CV stages."""
     cfg = config or DetectionConfig()
-    ch1 = load_rgb_image(img_set.ch1_path)
-    ch2 = load_rgb_image(img_set.ch2_path)
-    try:
-        validate_image_shapes(ch1, ch2)
-    except ValueError as exc:
+    ch1 = load_rgb_image(img_set.ch1_path) if run_ch1 else None
+    ch2 = load_rgb_image(img_set.ch2_path) if run_ch2 else None
+
+    if ch1 is not None and ch2 is not None:
+        try:
+            validate_image_shapes(ch1, ch2)
+        except ValueError as exc:
+            raise ValueError(
+                f"Image shape mismatch for CH1 {img_set.ch1_path} {ch1.shape} vs "
+                f"CH2 {img_set.ch2_path} {ch2.shape}: {exc}"
+            ) from exc
+
+    ref = ch1 if ch1 is not None else ch2
+    image_shape = (
+        (int(ref.shape[0]), int(ref.shape[1])) if ref is not None else expected_shape
+    )
+    if (
+        expected_shape is not None
+        and ref is not None
+        and (int(ref.shape[0]), int(ref.shape[1])) != expected_shape
+    ):
+        channel_label = "CH1" if ch1 is not None else "CH2"
+        channel_path = img_set.ch1_path if ch1 is not None else img_set.ch2_path
         raise ValueError(
-            f"Image shape mismatch for CH1 {img_set.ch1_path} {ch1.shape} vs "
-            f"CH2 {img_set.ch2_path} {ch2.shape}: {exc}"
-        ) from exc
-    if img_set.ch4_path is not None:
+            f"Image shape mismatch for {channel_label} {channel_path} "
+            f"{(int(ref.shape[0]), int(ref.shape[1]))} vs existing field {expected_shape}"
+        )
+    if run_ch1 and run_ch2 and img_set.ch4_path is not None and ch1 is not None:
         with Image.open(img_set.ch4_path) as ch4_im:
             ch4_hw = (ch4_im.height, ch4_im.width)
         if ch4_hw != ch1.shape[:2]:
@@ -480,19 +522,43 @@ def analyze_image_set(
                 f"{(ch4_hw[0], ch4_hw[1], 3)} vs CH1 {img_set.ch1_path} {ch1.shape}"
             )
 
-    nuclei, nuc_labels = segment_nuclei(ch1, cfg)
-    border_nuclei, assoc_labels = extract_border_nuclei(
-        nuc_labels, cfg, return_label_map=True
-    )
-    parasites = detect_parasites(ch2, cfg)
-    stats, assoc_diag = associate_parasites_to_cells(
-        nuclei,
-        parasites,
-        cfg,
-        nuclei_labels=assoc_labels,
+    nuclei: Optional[list[NucleusDetection]] = None
+    border_nuclei: Optional[list[NucleusDetection]] = None
+    assoc_labels: Optional[np.ndarray] = None
+    if ch1 is not None:
+        nuclei, nuc_labels = segment_nuclei(ch1, cfg)
+        border_nuclei, assoc_labels = extract_border_nuclei(
+            nuc_labels, cfg, return_label_map=True
+        )
+    parasites = detect_parasites(ch2, cfg) if ch2 is not None else None
+    return StageDetections(
+        nuclei=nuclei,
         border_nuclei=border_nuclei,
+        nuclei_labels=assoc_labels,
+        parasites=parasites,
+        image_shape=image_shape,
+    )
+
+
+def analyze_image_set(
+    img_set: ImageSet,
+    config: DetectionConfig | None = None,
+) -> ImageAnalysisResult:
+    """Run Phase 1 + Phase 2 CV pipeline on a single CH1/CH2 image set."""
+    cfg = config or DetectionConfig()
+    stages = detect_image_stages(img_set, cfg, run_ch1=True, run_ch2=True)
+    assert stages.nuclei is not None
+    assert stages.border_nuclei is not None
+    assert stages.parasites is not None
+    assert stages.image_shape is not None
+    stats, assoc_diag = associate_parasites_to_cells(
+        stages.nuclei,
+        stages.parasites,
+        cfg,
+        nuclei_labels=stages.nuclei_labels,
+        border_nuclei=stages.border_nuclei,
         return_diagnostics=True,
-        image_shape=(int(ch1.shape[0]), int(ch1.shape[1])),
+        image_shape=stages.image_shape,
     )
 
     return ImageAnalysisResult(
@@ -504,19 +570,20 @@ def analyze_image_set(
         ch1_path=img_set.ch1_path,
         ch2_path=img_set.ch2_path,
         ch4_path=img_set.ch4_path,
-        nuclei=nuclei,
-        border_nuclei=border_nuclei,
-        parasites=parasites,
+        nuclei=stages.nuclei,
+        border_nuclei=stages.border_nuclei,
+        parasites=stages.parasites,
         stats=stats,
         reviewed=False,
-        nuclei_labels=assoc_labels,
-        image_width=int(ch1.shape[1]),
-        image_height=int(ch1.shape[0]),
+        nuclei_labels=stages.nuclei_labels,
+        image_width=int(stages.image_shape[1]),
+        image_height=int(stages.image_shape[0]),
         r_mem_px=float(assoc_diag.r_mem_px),
         reference_info=dict(assoc_diag.reference_info),
         border_eval_state=str(assoc_diag.border_eval_state),
         membrane_unknown=bool(assoc_diag.membrane_unknown),
         border_warning=assoc_diag.border_warning,
+        applied_config=copy.deepcopy(cfg),
     )
 
 

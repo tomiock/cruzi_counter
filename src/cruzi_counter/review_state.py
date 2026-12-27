@@ -333,6 +333,8 @@ class ReviewState:
     _manual_kind_ids: set[int] = field(default_factory=set)
     # Only explicit owner choices pin an owner; automatic links stay relinkable.
     _explicit_owner_ids: set[int] = field(default_factory=set)
+    # Detector parasites explicitly repositioned by the reviewer.
+    _moved_parasites: set[int] = field(default_factory=set)
     # Frozen lock state: (border_state, reason, membrane_unknown, included)
     _locked_nucleus_state: dict[int, tuple[Optional[str], Optional[str], bool, bool]] = field(
         default_factory=dict
@@ -418,6 +420,10 @@ class ReviewState:
                     self.discarded_nucleus_runs.items()
                 )
             }
+        if self._moved_parasites:
+            payload["moved_parasites"] = sorted(
+                int(v) for v in self._moved_parasites
+            )
         return payload
 
     @classmethod
@@ -511,6 +517,11 @@ class ReviewState:
             if "discarded_nucleus_runs" in payload
             else {}
         )
+        moved_parasites = (
+            _parse_id_list(payload, "moved_parasites")
+            if "moved_parasites" in payload
+            else set()
+        )
 
         return cls(
             config=config if config is not None else DetectionConfig(),
@@ -534,6 +545,7 @@ class ReviewState:
             _explicit_owner_ids=_parse_id_list(
                 payload, "explicit_owner_parasites"
             ),
+            _moved_parasites=moved_parasites,
             _locked_nucleus_state=locked_states,
             _pre_discard_count_state=pre_states,
         )
@@ -567,6 +579,7 @@ class ReviewState:
             ("unassigned_parasites", self._unassigned_ids),
             ("manual_kind_parasites", self._manual_kind_ids),
             ("explicit_owner_parasites", self._explicit_owner_ids),
+            ("moved_parasites", self._moved_parasites),
             (
                 "pre_discard_count_states",
                 set(self._pre_discard_count_state),
@@ -1153,6 +1166,7 @@ class ReviewState:
             return False
         parasite.x = x
         parasite.y = y
+        self._moved_parasites.add(int(parasite.id))
         return True
 
     def _reclassify(self, result: Any, selection: Any, kind: str) -> bool:
@@ -1465,6 +1479,7 @@ class ReviewState:
         self._unassigned_ids.discard(object_id)
         self._manual_kind_ids.discard(object_id)
         self._explicit_owner_ids.discard(object_id)
+        self._moved_parasites.discard(object_id)
         self._pre_discard_count_state.pop(object_id, None)
         self.created_parasites.discard(object_id)
         return True
@@ -1753,6 +1768,7 @@ class ReviewState:
         unassign, exclusions/discards and territories survive every call.
         """
         cfg = config or self.config or DetectionConfig()
+        self.config = copy.deepcopy(cfg)
         shape = _shape(result)
         discarded_nuclei = set(self.discarded_nuclei)
         discarded_parasites = set(self.discarded_parasites)
@@ -2010,4 +2026,401 @@ class ReviewState:
 
         stats = self.update_stats(result)
         self.pending_edits = 0
+        return stats
+
+    def is_empty(self) -> bool:
+        """Return True when this review state holds no decisions or watermarks."""
+        return self == ReviewState(config=copy.deepcopy(self.config))
+
+    def _protected_parasite_ids(self, result: Any) -> set[int]:
+        """IDs of parasites backed by locks or any human edit."""
+        protected: set[int] = set()
+        for parasite in result.parasites:
+            pid = int(parasite.id)
+            if (
+                pid in self.locked_parasites
+                or parasite.assigned_cell_id in self.locked_nuclei
+                or pid in self.created_parasites
+                or pid in self.discarded_parasites
+                or pid in self._manual_kind_ids
+                or pid in self._explicit_owner_ids
+                or pid in self._unassigned_ids
+                or pid in self._moved_parasites
+                or bool(parasite.manual)
+            ):
+                protected.add(pid)
+        return protected
+
+    def _protected_nucleus_ids(self, result: Any) -> set[int]:
+        """IDs of nuclei/border blockers backed by locks, edits, or pinned hosts."""
+        protected: set[int] = set()
+        pinned_hosts: set[int] = set()
+        for parasite in result.parasites:
+            pid = int(parasite.id)
+            owner = parasite.assigned_cell_id
+            if owner is None:
+                continue
+            if (
+                pid in self._explicit_owner_ids
+                or pid in self.locked_parasites
+                or int(owner) in self.locked_nuclei
+                or (bool(parasite.manual) and pid not in self._unassigned_ids)
+            ):
+                pinned_hosts.add(int(owner))
+
+        for nucleus in (*result.nuclei, *result.border_nuclei):
+            nid = int(nucleus.id)
+            if (
+                nid in self.locked_nuclei
+                or nid in self.geometry_locked_nuclei
+                or nid in self.created_nuclei
+                or nid in self.excluded_nuclei
+                or nid in self.discarded_nuclei
+                or nid in self.territories
+                or nid in pinned_hosts
+                or bool(nucleus.manual)
+                or nucleus.contour_xy is not None
+            ):
+                protected.add(nid)
+        return protected
+
+    def _active_valid_territory_mask(
+        self, shape: tuple[int, int]
+    ) -> Optional[np.ndarray]:
+        """Boolean union mask of active, valid estimated territories."""
+        mask: Optional[np.ndarray] = None
+        for owner_id, points in self.territories.items():
+            if (
+                owner_id in self.discarded_nuclei
+                or owner_id in self.territories_needing_repair
+            ):
+                continue
+            raster = _rasterize_polygon_crop(points, shape)
+            if raster is None:
+                continue
+            crop, x0, y0 = raster
+            if mask is None:
+                mask = np.zeros(shape, dtype=bool)
+            mask[y0 : y0 + crop.shape[0], x0 : x0 + crop.shape[1]] |= crop
+        return mask
+
+    def _merge_ch1(
+        self,
+        result: Any,
+        old_cfg: DetectionConfig,
+        new_cfg: DetectionConfig,
+        fresh_nuclei: list[NucleusDetection],
+        fresh_border_nuclei: list[NucleusDetection],
+        fresh_nuclei_labels: Optional[np.ndarray],
+        image_shape: Optional[tuple[int, int]],
+    ) -> None:
+        protected_ids = self._protected_nucleus_ids(result)
+        had_decisions = not self.is_empty()
+        if image_shape is not None:
+            result.image_height = int(image_shape[0])
+            result.image_width = int(image_shape[1])
+
+        if not protected_ids:
+            result.nuclei = [copy.deepcopy(n) for n in fresh_nuclei]
+            result.border_nuclei = [copy.deepcopy(b) for b in fresh_border_nuclei]
+            result.nuclei_labels = (
+                np.asarray(fresh_nuclei_labels, dtype=np.int32).copy()
+                if fresh_nuclei_labels is not None
+                else None
+            )
+            if had_decisions:
+                highest = max(
+                    (int(n.id) for n in result.nuclei if int(n.id) > 0), default=0
+                )
+                self._next_nucleus_id = max(int(self._next_nucleus_id), highest + 1)
+            valid_ids = {int(n.id) for n in result.nuclei} | {
+                int(b.id) for b in result.border_nuclei
+            }
+            for parasite in result.parasites:
+                if (
+                    parasite.assigned_cell_id is not None
+                    and int(parasite.assigned_cell_id) not in valid_ids
+                ):
+                    parasite.assigned_cell_id = None
+            return
+
+        old_labels = result.ensure_nuclei_labels(old_cfg)
+        if fresh_nuclei_labels is not None:
+            fresh_labels = np.asarray(fresh_nuclei_labels, dtype=np.int32)
+            shape = (int(fresh_labels.shape[0]), int(fresh_labels.shape[1]))
+        elif image_shape is not None:
+            shape = (int(image_shape[0]), int(image_shape[1]))
+            fresh_labels = rasterize_nuclei_labels(
+                fresh_nuclei, fresh_border_nuclei, shape, new_cfg
+            )
+            if fresh_labels is None:
+                fresh_labels = np.zeros(shape, dtype=np.int32)
+        elif old_labels is not None:
+            shape = (int(old_labels.shape[0]), int(old_labels.shape[1]))
+            fresh_labels = rasterize_nuclei_labels(
+                fresh_nuclei, fresh_border_nuclei, shape, new_cfg
+            )
+            if fresh_labels is None:
+                fresh_labels = np.zeros(shape, dtype=np.int32)
+        else:
+            raise ValueError("Cannot merge CH1 detections without an image shape.")
+
+        if old_labels is not None and old_labels.shape != shape:
+            raise ValueError(
+                f"Re-detected CH1 shape {shape} does not match existing field shape {old_labels.shape}."
+            )
+
+        height, width = shape
+        merged_labels = np.zeros(shape, dtype=np.int32)
+        protected_mask = np.zeros(shape, dtype=bool)
+
+        kept_nuclei = [
+            copy.deepcopy(n) for n in result.nuclei if int(n.id) in protected_ids
+        ]
+        kept_borders = [
+            copy.deepcopy(b)
+            for b in result.border_nuclei
+            if int(b.id) in protected_ids
+        ]
+
+        # Seed kept masks if the legacy result lacked a cached label map.
+        if old_labels is None:
+            old_labels = rasterize_nuclei_labels(
+                kept_nuclei, kept_borders, shape, old_cfg
+            )
+
+        # Copy active protected masks first, preserving exact IDs and footprints.
+        if old_labels is not None:
+            for nid in sorted(protected_ids - self.discarded_nuclei):
+                mask = old_labels == nid
+                if np.any(mask):
+                    merged_labels[mask] = nid
+                    protected_mask |= mask
+        # Suppress fresh re-detection over discarded footprints and preserve
+        # unarchived discarded masks so Restore still recovers exact pixels.
+        for nid in sorted(protected_ids & self.discarded_nuclei):
+            archived = self.discarded_nucleus_mask(nid)
+            if archived is not None:
+                crop, x0, y0 = archived
+                y1 = min(height, y0 + crop.shape[0])
+                x1 = min(width, x0 + crop.shape[1])
+                if y1 > y0 and x1 > x0:
+                    protected_mask[y0:y1, x0:x1] |= (
+                        crop[: y1 - y0, : x1 - x0] != 0
+                    )
+            elif old_labels is not None:
+                dmask = old_labels == nid
+                if np.any(dmask):
+                    protected_mask |= dmask
+                    merged_labels[dmask & (merged_labels == 0)] = nid
+        territory_mask = self._active_valid_territory_mask(shape)
+        next_pos_id = max(
+            int(self._next_nucleus_id),
+            max((int(n.id) for n in result.nuclei if int(n.id) > 0), default=0) + 1,
+        )
+        next_neg_id = (
+            min((int(b.id) for b in result.border_nuclei if int(b.id) < 0), default=0) - 1
+        )
+        dilate_kernel = np.ones((3, 3), dtype=np.uint8)
+
+        def _candidate_mask(cand: NucleusDetection) -> Optional[np.ndarray]:
+            fmask = fresh_labels == int(cand.id)
+            total_px = int(np.count_nonzero(fmask))
+            if total_px == 0:
+                return None
+            cx = int(round(float(cand.x)))
+            cy = int(round(float(cand.y)))
+            if 0 <= cy < height and 0 <= cx < width and protected_mask[cy, cx]:
+                return None
+            overlap_px = int(np.count_nonzero(fmask & protected_mask))
+            if overlap_px / float(total_px) >= 0.25:
+                return None
+            clipped = fmask & (merged_labels == 0) & (~protected_mask)
+            if not np.any(clipped):
+                return None
+            # Keep only the largest connected component after clipping.
+            num_cc, cc_map = cv2.connectedComponents(
+                clipped.astype(np.uint8), connectivity=8
+            )
+            if num_cc > 2:
+                counts = np.bincount(cc_map.ravel())
+                counts[0] = 0
+                clipped = cc_map == int(np.argmax(counts))
+            if territory_mask is not None and np.any(clipped & territory_mask):
+                return None
+            return clipped
+
+        added_nuclei: list[NucleusDetection] = []
+        min_interior_area = int(new_cfg.nuclei_min_area)
+        max_interior_area = int(new_cfg.nuclei_max_area)
+        min_solidity = float(new_cfg.nuclei_min_solidity)
+        for cand in fresh_nuclei:
+            clipped = _candidate_mask(cand)
+            if clipped is None:
+                continue
+            ys, xs = np.nonzero(clipped)
+            area = int(xs.size)
+            if area < min_interior_area or area > max_interior_area:
+                continue
+            binary = clipped.astype(np.uint8)
+            solidity = float(regionprops(binary)[0].solidity)
+            if solidity < min_solidity:
+                continue
+            fresh_copy = copy.deepcopy(cand)
+            fresh_copy.id = next_pos_id
+            next_pos_id += 1
+            fresh_copy.x = float(xs.mean())
+            fresh_copy.y = float(ys.mean())
+            fresh_copy.area = area
+            fresh_copy.equiv_radius = float(math.sqrt(area / math.pi))
+            fresh_copy.solidity = solidity
+            fresh_copy.contour_xy = None
+            fresh_copy.manual = False
+            merged_labels[clipped] = fresh_copy.id
+            added_nuclei.append(fresh_copy)
+
+        added_borders: list[NucleusDetection] = []
+        for cand in fresh_border_nuclei:
+            clipped = _candidate_mask(cand)
+            if clipped is None:
+                continue
+            ys, xs = np.nonzero(clipped)
+            area = int(xs.size)
+            if area < int(new_cfg.border_blocker_min_area):
+                continue
+            binary = clipped.astype(np.uint8)
+            solidity = float(regionprops(binary)[0].solidity)
+            if solidity < float(new_cfg.nuclei_min_solidity):
+                continue
+            # Production association groups 8-adjacent negative labels together.
+            adjacent = cv2.dilate(binary, dilate_kernel)
+            if np.any((adjacent != 0) & (merged_labels < 0)):
+                continue
+            fresh_copy = copy.deepcopy(cand)
+            fresh_copy.id = next_neg_id
+            next_neg_id -= 1
+            fresh_copy.x = float(xs.mean())
+            fresh_copy.y = float(ys.mean())
+            fresh_copy.area = area
+            fresh_copy.equiv_radius = float(
+                min(math.sqrt(area / math.pi), float(new_cfg.border_blocker_max_radius_px))
+            )
+            fresh_copy.solidity = solidity
+            fresh_copy.contour_xy = None
+            fresh_copy.manual = False
+            merged_labels[clipped] = fresh_copy.id
+            added_borders.append(fresh_copy)
+
+        result.nuclei = kept_nuclei + added_nuclei
+        result.border_nuclei = kept_borders + added_borders
+        result.nuclei_labels = merged_labels
+        self._next_nucleus_id = max(int(self._next_nucleus_id), next_pos_id)
+
+        # Clear stale automatic owner references to replaced unprotected nuclei.
+        valid_ids = {int(n.id) for n in result.nuclei} | {
+            int(b.id) for b in result.border_nuclei
+        }
+        for parasite in result.parasites:
+            if (
+                parasite.assigned_cell_id is not None
+                and int(parasite.assigned_cell_id) not in valid_ids
+            ):
+                parasite.assigned_cell_id = None
+        self.refresh_territories_needing_repair(result)
+
+    def _merge_ch2(
+        self,
+        result: Any,
+        new_cfg: DetectionConfig,
+        fresh_parasites: list[ParasiteDetection],
+    ) -> None:
+        protected_ids = self._protected_parasite_ids(result)
+        had_decisions = not self.is_empty()
+        if not protected_ids:
+            result.parasites = [copy.deepcopy(p) for p in fresh_parasites]
+            if had_decisions:
+                highest = max(
+                    (int(p.id) for p in result.parasites if int(p.id) > 0), default=0
+                )
+                self._next_parasite_id = max(int(self._next_parasite_id), highest + 1)
+            return
+
+        kept_parasites = [
+            copy.deepcopy(p) for p in result.parasites if int(p.id) in protected_ids
+        ]
+        dedup_targets = [
+            (
+                float(kp.x),
+                float(kp.y),
+                min(
+                    16.0,
+                    max(
+                        float(new_cfg.parasite_split_min_distance),
+                        math.sqrt(max(float(kp.core_area), 1.0) / math.pi) + 2.0,
+                        6.0,
+                    ),
+                ),
+            )
+            for kp in kept_parasites
+        ]
+        next_pid = max(
+            int(self._next_parasite_id),
+            max((int(p.id) for p in result.parasites if int(p.id) > 0), default=0) + 1,
+        )
+        added_parasites: list[ParasiteDetection] = []
+        for cand in fresh_parasites:
+            fx, fy = float(cand.x), float(cand.y)
+            if any(
+                math.hypot(fx - kx, fy - ky) <= radius
+                for kx, ky, radius in dedup_targets
+            ):
+                continue
+            fresh_copy = copy.deepcopy(cand)
+            fresh_copy.id = next_pid
+            next_pid += 1
+            fresh_copy.assigned_cell_id = None
+            fresh_copy.manual = False
+            added_parasites.append(fresh_copy)
+
+        result.parasites = kept_parasites + added_parasites
+        self._next_parasite_id = max(int(self._next_parasite_id), next_pid)
+
+    def merge_redetection(
+        self,
+        result: Any,
+        config: DetectionConfig,
+        *,
+        fresh_nuclei: Optional[list[NucleusDetection]] = None,
+        fresh_border_nuclei: Optional[list[NucleusDetection]] = None,
+        fresh_nuclei_labels: Optional[np.ndarray] = None,
+        fresh_parasites: Optional[list[ParasiteDetection]] = None,
+        image_shape: Optional[tuple[int, int]] = None,
+    ):
+        """Merge fresh CH1/CH2 detections while preserving locks and human edits.
+
+        Any stage passed as ``None`` is left untouched.  Always finishes with
+        deterministic :meth:`recalculate` and :meth:`validate_against`.
+        """
+        old_cfg = copy.deepcopy(self.config)
+        new_cfg = copy.deepcopy(config)
+        if fresh_nuclei is not None:
+            self._merge_ch1(
+                result,
+                old_cfg,
+                new_cfg,
+                fresh_nuclei,
+                list(fresh_border_nuclei or []),
+                fresh_nuclei_labels,
+                image_shape,
+            )
+        if fresh_parasites is not None:
+            self._merge_ch2(result, new_cfg, fresh_parasites)
+        if image_shape is not None and (
+            int(getattr(result, "image_height", 0) or 0) <= 0
+            or int(getattr(result, "image_width", 0) or 0) <= 0
+        ):
+            result.image_height = int(image_shape[0])
+            result.image_width = int(image_shape[1])
+        stats = self.recalculate(result, new_cfg)
+        self.validate_against(result)
         return stats

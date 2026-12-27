@@ -10,9 +10,15 @@ import pytest
 from PIL import Image
 
 from cruzi_counter import export_excel
-from cruzi_counter.config import DetectionConfig
+from cruzi_counter.config import (
+    ASSOC_PARAM_FIELDS,
+    CH1_PARAM_FIELDS,
+    CH2_PARAM_FIELDS,
+    DetectionConfig,
+    changed_stages,
+)
 from cruzi_counter.export_excel import _overlay_inputs
-from cruzi_counter.nuclei import NucleusDetection
+from cruzi_counter.nuclei import NucleusDetection, rasterize_nuclei_labels
 from cruzi_counter.parasites import ParasiteDetection
 from cruzi_counter.pipeline import (
     SESSION_VERSION,
@@ -263,6 +269,7 @@ def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
         "archive-for-active-nucleus",
         "overlapping-archive-runs",
         "archive-outside-image",
+        "unknown-moved-parasite",
     ],
 )
 def test_bad_review_payload_fails_load(tmp_path, label):
@@ -336,6 +343,8 @@ def test_bad_review_payload_fails_load(tmp_path, label):
     elif label == "archive-outside-image":
         review["discarded_nuclei"] = [1]
         review["discarded_nucleus_runs"] = {"1": [[result.image_height, 0, 1]]}
+    elif label == "unknown-moved-parasite":
+        review["moved_parasites"] = [99]
 
     with pytest.raises(ValueError, match="Review"):
         ImageAnalysisResult.from_dict(payload, cfg)
@@ -703,3 +712,291 @@ def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_associa
     reloaded_state.recalculate(reloaded_result, cfg)
     parasite = next(p for p in reloaded_result.parasites if int(p.id) == 6)
     assert parasite.assigned_cell_id == 1
+
+
+def test_config_stage_fields_partition_detection_config():
+    all_fields = set(DetectionConfig.__dataclass_fields__)
+    assert CH1_PARAM_FIELDS & CH2_PARAM_FIELDS == set()
+    assert CH1_PARAM_FIELDS & ASSOC_PARAM_FIELDS == set()
+    assert CH2_PARAM_FIELDS & ASSOC_PARAM_FIELDS == set()
+    assert CH1_PARAM_FIELDS | CH2_PARAM_FIELDS | ASSOC_PARAM_FIELDS == all_fields
+
+    base = DetectionConfig()
+    assert changed_stages(base, DetectionConfig()) == (False, False, False)
+    assert changed_stages(base, DetectionConfig(nuclei_snr_threshold=4.5)) == (
+        True,
+        False,
+        False,
+    )
+    assert changed_stages(base, DetectionConfig(parasite_min_peak_intensity=18.0)) == (
+        False,
+        True,
+        False,
+    )
+    assert changed_stages(base, DetectionConfig(max_cytoplasm_distance_px=40.0)) == (
+        False,
+        False,
+        True,
+    )
+
+
+def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    result.review_state = state
+    assert state.apply(result, "move_parasite", ("parasite", 1), (112.0, 108.0))
+
+    session_path = tmp_path / "moved_roundtrip.json"
+    SessionData(
+        root_dir=str(tmp_path),
+        config=cfg,
+        results=[result],
+        errors=[],
+        cancelled=False,
+    ).save(session_path)
+    loaded = SessionData.load(session_path).results[0]
+    loaded_state = loaded.review_state
+    assert loaded_state is not None
+    assert loaded_state.to_dict()["moved_parasites"] == [1]
+
+    # Fresh CH2 has a duplicate near the moved position and a new distant spot.
+    fresh_parasites = [
+        _parasite(1, 114.0, 109.0),
+        _parasite(2, 300.0, 260.0),
+    ]
+    loaded_state.merge_redetection(
+        loaded,
+        DetectionConfig(parasite_min_peak_intensity=15.0),
+        fresh_parasites=fresh_parasites,
+    )
+    by_id = {int(p.id): p for p in loaded.parasites}
+    assert 1 in by_id
+    assert (by_id[1].x, by_id[1].y) == (112.0, 108.0)
+    # Duplicate near (114, 109) was suppressed; distant parasite got a new ID > 5.
+    added = [p for p in loaded.parasites if int(p.id) > 5]
+    assert len(added) == 1
+    assert (added[0].x, added[0].y) == (300.0, 260.0)
+
+
+def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
+    cfg = DetectionConfig()
+    shape = (400, 480)
+    # 6 interior nuclei:
+    #   1: CH4 locked (with member parasite 1)
+    #   2: CH1 geometry locked
+    #   3: excluded + territory
+    #   4: discarded (unarchived)
+    #   5: unprotected auto nucleus (should be replaced by CH1 redetect)
+    #   6: unprotected host of explicitly pinned parasite 6 (must stay to keep link)
+    n1 = _nucleus(1, 70, 70, radius=20.0)
+    n2 = _nucleus(2, 180, 70, radius=20.0)
+    n3 = _nucleus(3, 300, 70, radius=20.0)
+    n4 = _nucleus(4, 70, 200, radius=20.0)
+    n5 = _nucleus(5, 220, 220, radius=20.0)
+    n6 = _nucleus(6, 380, 200, radius=20.0)
+    p1 = _parasite(1, 88, 70, owner=1)  # member of locked nucleus 1
+    p2 = _parasite(2, 198, 70, owner=2)  # individually locked parasite
+    p3 = _parasite(3, 318, 70, owner=3)  # reclassified to trypomastigote
+    p4 = _parasite(4, 238, 220, owner=5)  # explicitly unassigned
+    p5 = _parasite(5, 130, 200, owner=None, kind="extracellular")  # discarded
+    p6 = _parasite(6, 395, 200, owner=6)  # explicitly pinned to n6
+    p7 = _parasite(7, 235, 235, owner=5)  # unprotected auto parasite
+    result = ImageAnalysisResult(
+        sample_id="merge_full",
+        condition="MOI10-New",
+        field_label="merge",
+        field_number=1,
+        timepoint="4hpi",
+        ch1_path=tmp_path / "m_CH1.tif",
+        ch2_path=tmp_path / "m_CH2.tif",
+        ch4_path=None,
+        nuclei=[n1, n2, n3, n4, n5, n6],
+        border_nuclei=[],
+        parasites=[p1, p2, p3, p4, p5, p6, p7],
+        image_width=shape[1],
+        image_height=shape[0],
+    )
+    result.nuclei_labels = rasterize_nuclei_labels(result.nuclei, [], shape, cfg)
+    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    result.review_state = state
+    state.recalculate(result, cfg)
+
+    assert state.apply(result, "lock", ("nucleus", 1))
+    assert state.apply(result, "lock_geometry", ("nucleus", 2))
+    assert state.apply(result, "exclude", ("nucleus", 3))
+    territory3 = [(265.0, 35.0), (355.0, 35.0), (355.0, 115.0), (265.0, 115.0)]
+    assert state.apply(result, "draw_territory", ("nucleus", 3), territory3)
+    assert state.apply(result, "discard", ("nucleus", 4))
+    assert state.apply(result, "draw_nucleus", None, [(40, 310), (95, 310), (95, 360), (40, 360)])
+    created_nid = next(iter(state.created_nuclei))
+
+    assert state.apply(result, "lock", ("parasite", 2))
+    assert state.apply(result, "reclassify_trypomastigote", ("parasite", 3))
+    assert state.apply(result, "unassign", ("parasite", 4))
+    assert state.apply(result, "discard", ("parasite", 5))
+    assert state.apply(result, "assign", ("parasite", 6), 6)
+    assert state.apply(result, "add_extracellular", None, (420.0, 330.0))
+    created_pid = next(iter(state.created_parasites))
+
+    # Fresh CH1 detections:
+    #   - overlap locked n1 (must be suppressed)
+    #   - overlap discarded n4 (must NOT resurrect n4)
+    #   - land inside n3's active valid territory (must be suppressed)
+    #   - replace unprotected n5 at (225, 225) (must be added with fresh ID)
+    #   - brand new nucleus at (240, 340) (must be added with fresh ID)
+    fresh_nuclei = [
+        _nucleus(1, 71, 71, radius=20.0),
+        _nucleus(2, 70, 200, radius=20.0),
+        _nucleus(3, 340, 95, radius=14.0),
+        _nucleus(4, 225, 225, radius=20.0),
+        _nucleus(5, 240, 340, radius=20.0),
+    ]
+    fresh_labels = rasterize_nuclei_labels(fresh_nuclei, [], shape, cfg)
+
+    # Fresh CH2 detections:
+    #   - duplicate near discarded p5 at (131, 201) (must be suppressed)
+    #   - duplicate near locked member p1 at (89, 71) (must be suppressed)
+    #   - new parasite next to locked nucleus 1 at (68, 95) (cannot steal into locked n1!)
+    #   - new parasite near fresh nucleus (240, 340) at (255, 340)
+    fresh_parasites = [
+        _parasite(1, 131, 201),
+        _parasite(2, 89, 71),
+        _parasite(3, 68, 95),
+        _parasite(4, 255, 340),
+    ]
+
+    new_cfg = DetectionConfig(
+        nuclei_snr_threshold=3.0,
+        parasite_min_peak_intensity=18.0,
+        max_cytoplasm_distance_px=55.0,
+    )
+    state.merge_redetection(
+        result,
+        new_cfg,
+        fresh_nuclei=fresh_nuclei,
+        fresh_border_nuclei=[],
+        fresh_nuclei_labels=fresh_labels,
+        fresh_parasites=fresh_parasites,
+        image_shape=shape,
+    )
+
+    nuc_ids = {int(n.id) for n in result.nuclei}
+    # Protected nuclei kept exact IDs; unprotected n5 replaced.
+    assert {1, 2, 3, 4, 6, created_nid}.issubset(nuc_ids)
+    assert 5 not in nuc_ids
+    # Exactly 2 fresh nuclei survived (replacement near 225,225 and new 240,340).
+    new_nuclei = [n for n in result.nuclei if int(n.id) not in {1, 2, 3, 4, 6, created_nid}]
+    assert len(new_nuclei) == 2
+    assert all(int(n.id) > created_nid for n in new_nuclei)
+    # Discarded n4 (archived when draw_nucleus committed) stays suppressed and restorable.
+    assert 4 in state.discarded_nuclei
+    assert state.discarded_nucleus_mask(4) is not None
+    assert state.apply(result, "discard", ("nucleus", 4))
+    assert 4 not in state.discarded_nuclei
+    assert result.nuclei_labels is not None
+    assert np.any(result.nuclei_labels == 4)
+    assert state.apply(result, "discard", ("nucleus", 4))
+    assert 4 in state.discarded_nuclei
+    assert state.territories == {3: territory3}
+    assert not state.territories_needing_repair
+
+    # Protected parasites kept exact IDs; unprotected p7 replaced.
+    par_by_id = {int(p.id): p for p in result.parasites}
+    assert {1, 2, 3, 4, 5, 6, created_pid}.issubset(par_by_id)
+    assert 7 not in par_by_id
+    assert par_by_id[1].assigned_cell_id == 1
+    assert par_by_id[2].assigned_cell_id == 2
+    assert par_by_id[3].kind == "trypomastigote"
+    assert par_by_id[4].assigned_cell_id is None
+    assert 5 in state.discarded_parasites
+    assert par_by_id[6].assigned_cell_id == 6
+    assert par_by_id[created_pid].kind == "extracellular"
+    # Locked nucleus 1 membership remained strictly closed (no new parasite assigned to 1).
+    owners_of_1 = [
+        int(p.id)
+        for p in result.parasites
+        if int(p.id) not in state.discarded_parasites and p.assigned_cell_id == 1
+    ]
+    assert owners_of_1 == [1]
+    # New parasite near (255, 340) was added and linked to the fresh nucleus near (240, 340).
+    fresh_near_new = [
+        p for p in result.parasites if abs(p.x - 255.0) < 1.0 and abs(p.y - 340.0) < 1.0
+    ]
+    assert len(fresh_near_new) == 1
+    assert fresh_near_new[0].assigned_cell_id in {int(n.id) for n in new_nuclei}
+
+
+def test_result_recompute_association_respects_review_state_locks(tmp_path):
+    cfg = DetectionConfig(max_cytoplasm_distance_px=95.0)
+    result = _make_result(tmp_path)
+    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    result.review_state = state
+    state.recalculate(result, cfg)
+    assert state.apply(result, "lock", ("nucleus", 1))
+    assert state.apply(result, "reclassify_trypomastigote", ("parasite", 2))
+
+    # Shrinking cytoplasm distance to 1 px via result.recompute_association must
+    # still honor locked nucleus 1 and manual kind of parasite 2.
+    result.recompute_association(DetectionConfig(max_cytoplasm_distance_px=1.0))
+    by_id = {int(p.id): p for p in result.parasites}
+    assert by_id[1].assigned_cell_id == 1
+    assert by_id[2].kind == "trypomastigote"
+
+
+def test_merge_ch1_rasterizes_kept_nuclei_when_old_labels_missing_and_enforces_detector_gates(
+    tmp_path,
+):
+    cfg = DetectionConfig(nuclei_min_area=420, nuclei_min_solidity=0.68)
+    shape = (300, 300)
+    # Legacy result: no cached nuclei_labels and missing image dimensions.
+    kept = _nucleus(1, 100, 100, radius=20.0)
+    result = ImageAnalysisResult(
+        sample_id="legacy_no_labels",
+        condition="MOI10-New",
+        field_label="legacy",
+        field_number=1,
+        timepoint="4hpi",
+        ch1_path=tmp_path / "l_CH1.tif",
+        ch2_path=tmp_path / "l_CH2.tif",
+        ch4_path=None,
+        nuclei=[kept],
+        border_nuclei=[],
+        parasites=[],
+        nuclei_labels=None,
+        image_width=0,
+        image_height=0,
+    )
+    state = ReviewState(config=cfg)
+    result.review_state = state
+    assert state.apply(result, "lock_geometry", ("nucleus", 1))
+
+    # Fresh CH1:
+    #   - cand 1 overlaps kept locked nucleus #1 -> must be suppressed
+    #   - cand 2 barely brushes kept nucleus #1 and after clipping has area < nuclei_min_area (420)
+    #     (radius=12 -> area ~452; overlap of ~70 px leaves ~382 px < 420 -> must be rejected!)
+    #   - cand 3 far away with radius=16 -> area ~804 >= 420 -> must be accepted
+    fresh_nuclei = [
+        _nucleus(1, 101, 100, radius=20.0),
+        _nucleus(2, 128, 100, radius=12.0),
+        _nucleus(3, 220, 220, radius=16.0),
+    ]
+    fresh_labels = rasterize_nuclei_labels(fresh_nuclei, [], shape, cfg)
+
+    state.merge_redetection(
+        result,
+        cfg,
+        fresh_nuclei=fresh_nuclei,
+        fresh_border_nuclei=[],
+        fresh_nuclei_labels=fresh_labels,
+        image_shape=shape,
+    )
+
+    assert result.nuclei_labels is not None
+    assert np.any(result.nuclei_labels == 1)
+    # Kept #1 + accepted far #3 only (duplicate #1 suppressed, under-min-area clipped #2 rejected).
+    assert len(result.nuclei) == 2
+    new_ids = [int(n.id) for n in result.nuclei if int(n.id) != 1]
+    assert len(new_ids) == 1
+    added = next(n for n in result.nuclei if int(n.id) == new_ids[0])
+    assert abs(added.x - 220.0) <= 2.0 and abs(added.y - 220.0) <= 2.0

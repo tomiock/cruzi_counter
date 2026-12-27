@@ -1374,3 +1374,216 @@ def test_ensure_labels_reuses_cached_shape_when_image_dims_missing(tmp_path: Pat
     _assert_labels_match_geometry(loaded, cfg)
     assert loaded.nuclei_labels[100, 180] == 1
 
+
+def _make_two_cell_tiffs(tmp_path: Path, *, dim_extra_parasite: bool = True):
+    """Build synthetic 360x360 CH1/CH2 TIFFs with two nuclei and two parasites."""
+    yy, xx = np.ogrid[:360, :360]
+    ch1 = np.zeros((360, 360, 3), dtype=np.uint8)
+    # Bright nucleus left (100, 180) and bright nucleus right (260, 180)
+    ch1[(xx - 100) ** 2 + (yy - 180) ** 2 <= 24**2, 2] = 200
+    ch1[(xx - 260) ** 2 + (yy - 180) ** 2 <= 24**2, 2] = 200
+
+    ch2 = np.zeros((360, 360, 3), dtype=np.uint8)
+    # Bright amastigote near left nucleus (138, 180) — dist from edge ~14px
+    ch2[(xx - 138) ** 2 + (yy - 180) ** 2 <= 4**2, 1] = 190
+    # Second bright amastigote near right nucleus (298, 180) — dist from edge ~14px
+    ch2[(xx - 298) ** 2 + (yy - 180) ** 2 <= 4**2, 1] = 190
+    if dim_extra_parasite:
+        # Dimmer parasite near right nucleus (260, 222) — caught when threshold drops
+        ch2[(xx - 260) ** 2 + (yy - 222) ** 2 <= 4**2, 1] = 35
+    return _make_pair_folder(tmp_path, name="4hpi", ch1=ch1, ch2=ch2)
+
+
+def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
+    window, tmp_path: Path, monkeypatch
+):
+    folder, img_set = _make_two_cell_tiffs(tmp_path, dim_extra_parasite=False)
+    cfg = DetectionConfig(max_cytoplasm_distance_px=95.0)
+    res = analyze_image_set(img_set, cfg)
+    assert len(res.nuclei) == 2
+    assert len(res.parasites) == 2
+    sess = SessionData(root_dir=str(folder), config=cfg, results=[res])
+    window._load_session_object(sess, dirty=False)
+
+    # Lock left nucleus (and its amastigote) and keep right nucleus unlocked.
+    left_nuc = min(res.nuclei, key=lambda n: n.x)
+    right_nuc = max(res.nuclei, key=lambda n: n.x)
+    left_par = next(p for p in res.parasites if p.assigned_cell_id == left_nuc.id)
+    right_par = next(p for p in res.parasites if p.assigned_cell_id == right_nuc.id)
+    state = window.editor._state_for(res)
+    assert state.apply(res, "lock", ("nucleus", left_nuc.id))
+    state.update_stats(res)
+
+    # Changing only max_cytoplasm_distance_px must NOT call detect_image_stages.
+    def _boom(*_a, **_k):
+        raise AssertionError("detect_image_stages should not run for association-only changes")
+
+    monkeypatch.setattr(gui_module, "detect_image_stages", _boom)
+    window.sp_cyto_dist.setValue(10.0)
+    window._on_apply_parameters_current()
+
+    assert sess.config.max_cytoplasm_distance_px == 10.0
+    assert res.review_state is not None
+    assert left_nuc.id in res.review_state.locked_nuclei
+    by_id = {int(p.id): p for p in res.parasites}
+    # Locked left cell kept its amastigote despite shrunken distance.
+    assert by_id[left_par.id].assigned_cell_id == left_nuc.id
+    # Unlocked right cell lost its amastigote under the stricter distance.
+    assert by_id[right_par.id].assigned_cell_id is None
+    assert window._dirty is True
+
+    # Undo restores the previous association cleanly.
+    assert window.editor.undo() is True
+    by_id_after = {int(p.id): p for p in res.parasites}
+    assert by_id_after[right_par.id].assigned_cell_id == right_nuc.id
+    assert left_nuc.id in res.review_state.locked_nuclei
+
+
+def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
+    window, tmp_path: Path, monkeypatch
+):
+    folder, img_set = _make_two_cell_tiffs(tmp_path, dim_extra_parasite=True)
+    cfg = DetectionConfig(
+        parasite_core_min_intensity=45.0,
+        parasite_min_peak_intensity=50.0,
+    )
+    res = analyze_image_set(img_set, cfg)
+    assert len(res.nuclei) == 2
+    assert len(res.parasites) == 2
+    sess = SessionData(root_dir=str(folder), config=cfg, results=[res])
+    window._load_session_object(sess, dirty=False)
+
+    # Edit CH1 (add manual nucleus) + CH2 (reclassify one parasite, discard the other).
+    state = window.editor._state_for(res)
+    assert state.apply(res, "draw_nucleus", None, [(155, 60), (205, 60), (205, 110), (155, 110)])
+    created_nid = next(iter(state.created_nuclei))
+    left_par = min(res.parasites, key=lambda p: p.x)
+    right_par = max(res.parasites, key=lambda p: p.x)
+    assert state.apply(res, "reclassify_trypomastigote", ("parasite", left_par.id))
+    assert state.apply(res, "discard", ("parasite", right_par.id))
+    state.recalculate(res, cfg)
+    orig_nuc_ids = [int(n.id) for n in res.nuclei]
+
+    calls: list[tuple[bool, bool]] = []
+    orig_detect = gui_module.detect_image_stages
+
+    def _spy(*args, **kwargs):
+        calls.append((bool(kwargs.get("run_ch1")), bool(kwargs.get("run_ch2"))))
+        return orig_detect(*args, **kwargs)
+
+    monkeypatch.setattr(gui_module, "detect_image_stages", _spy)
+    window.sp_par_core.setValue(18.0)
+    window.sp_par_peak.setValue(20.0)
+    window._on_apply_parameters_current()
+
+    assert calls == [(False, True)]
+    assert [int(n.id) for n in res.nuclei] == orig_nuc_ids
+    assert created_nid in res.review_state.created_nuclei
+    par_by_id = {int(p.id): p for p in res.parasites}
+    assert par_by_id[left_par.id].kind == "trypomastigote"
+    assert right_par.id in res.review_state.discarded_parasites
+    # Dim parasite at (260, 222) was newly detected while discarded right_par stayed discarded.
+    added = [p for p in res.parasites if int(p.id) not in {left_par.id, right_par.id}]
+    assert len(added) == 1
+    assert abs(added[0].x - 260.0) <= 5.0 and abs(added[0].y - 222.0) <= 5.0
+
+
+def test_redetect_and_ch1_param_apply_preserve_locks_edits_and_undo(
+    window, tmp_path: Path
+):
+    folder, img_set = _make_two_cell_tiffs(tmp_path, dim_extra_parasite=False)
+    cfg = DetectionConfig()
+    res = analyze_image_set(img_set, cfg)
+    assert len(res.nuclei) == 2
+    sess = SessionData(root_dir=str(folder), config=cfg, results=[res])
+    window._load_session_object(sess, dirty=False)
+
+    left_nuc = min(res.nuclei, key=lambda n: n.x)
+    right_nuc = max(res.nuclei, key=lambda n: n.x)
+    left_par = next(p for p in res.parasites if p.assigned_cell_id == left_nuc.id)
+    state = window.editor._state_for(res)
+    assert state.apply(res, "lock", ("nucleus", left_nuc.id))
+    assert state.apply(res, "draw_nucleus", None, [(155, 60), (205, 60), (205, 110), (155, 110)])
+    created_nid = next(iter(state.created_nuclei))
+    created_territory = [(145.0, 50.0), (215.0, 50.0), (215.0, 120.0), (145.0, 120.0)]
+    assert state.apply(res, "draw_territory", ("nucleus", created_nid), created_territory)
+    assert state.apply(res, "add_amastigote", None, (180.0, 90.0))
+    created_pid = next(iter(state.created_parasites))
+    state.recalculate(res, cfg)
+
+    # Re-run Auto-Detect (full CH1 + CH2) with changed CH1 min area.
+    window.sp_nuc_min_area.setValue(500)
+    window._on_redetect_current()
+
+    nuc_ids = {int(n.id) for n in res.nuclei}
+    assert left_nuc.id in nuc_ids
+    assert created_nid in nuc_ids
+    # Unprotected right nucleus was re-detected with a fresh monotonic ID.
+    assert right_nuc.id not in nuc_ids
+    assert len(res.nuclei) == 3
+    assert left_nuc.id in res.review_state.locked_nuclei
+    assert res.review_state.territories == {created_nid: created_territory}
+    par_by_id = {int(p.id): p for p in res.parasites}
+    assert left_par.id in par_by_id
+    assert par_by_id[left_par.id].assigned_cell_id == left_nuc.id
+    assert created_pid in par_by_id
+
+    # Session save + reload passes full validation.
+    session_path = tmp_path / "redetect_preserved.json"
+    sess.save(session_path)
+    reloaded = SessionData.load(session_path).results[0]
+    assert reloaded.review_state is not None
+    assert left_nuc.id in reloaded.review_state.locked_nuclei
+    assert reloaded.review_state.territories == {created_nid: created_territory}
+
+    # Undo restores the exact pre-redetect field (including right_nuc's original ID).
+    assert window.editor.undo() is True
+    assert right_nuc.id in {int(n.id) for n in res.nuclei}
+
+
+def test_apply_params_across_two_images_uses_per_field_baseline(
+    window, tmp_path: Path, monkeypatch
+):
+    yy, xx = np.ogrid[:360, :360]
+    ch1 = np.zeros((360, 360, 3), dtype=np.uint8)
+    ch1[(xx - 120) ** 2 + (yy - 180) ** 2 <= 24**2, 2] = 200
+    ch2 = np.zeros((360, 360, 3), dtype=np.uint8)
+    ch2[(xx - 155) ** 2 + (yy - 180) ** 2 <= 4**2, 1] = 190
+    folder, set1 = _make_pair_folder(tmp_path / "f1", name="4hpi", ch1=ch1, ch2=ch2)
+    _, set2 = _make_pair_folder(tmp_path / "f2", name="24hpi", ch1=ch1, ch2=ch2)
+
+    cfg = DetectionConfig(nuclei_min_area=420)
+    res1 = analyze_image_set(set1, cfg)
+    res2 = analyze_image_set(set2, cfg)
+    sess = SessionData(root_dir=str(folder), config=cfg, results=[res1, res2])
+    window._load_session_object(sess, dirty=False)
+
+    calls: list[tuple[str, bool, bool]] = []
+    orig_detect = gui_module.detect_image_stages
+
+    def _spy(img_set, *args, **kwargs):
+        calls.append(
+            (img_set.sample_id, bool(kwargs.get("run_ch1")), bool(kwargs.get("run_ch2")))
+        )
+        return orig_detect(img_set, *args, **kwargs)
+
+    monkeypatch.setattr(gui_module, "detect_image_stages", _spy)
+
+    # Apply a CH1 parameter change on image 1.
+    window.sp_nuc_min_area.setValue(500)
+    window._on_apply_parameters_current()
+    assert calls == [(res1.sample_id, True, False)]
+
+    # Switch to image 2 (still analyzed with 420) and click Apply Parameters.
+    window.list_images.setCurrentRow(1)
+    assert window.current_result() is res2
+    window._on_apply_parameters_current()
+    assert calls == [
+        (res1.sample_id, True, False),
+        (res2.sample_id, True, False),
+    ]
+
+    # Clicking Apply again on image 2 with unchanged params skips CH1/CH2.
+    window._on_apply_parameters_current()
+    assert len(calls) == 2
+

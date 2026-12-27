@@ -107,3 +107,66 @@ class DetectionConfig:
     @classmethod
     def load(cls, path: str | Path) -> "DetectionConfig":
         return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+CH1_PARAM_FIELDS: frozenset[str] = frozenset(
+    {
+        "nuclei_bg_radius",
+        "nuclei_illum_floor",
+        "nuclei_smooth_sigma",
+        "nuclei_snr_threshold",
+        "nuclei_min_intensity",
+        "nuclei_min_area",
+        "nuclei_max_area",
+        "nuclei_min_solidity",
+        "nuclei_split_smooth_sigma",
+        "nuclei_split_min_distance",
+        "nuclei_border_margin",
+        "exclude_border_nuclei",
+        "border_blocker_min_area",
+        "border_blocker_max_radius_px",
+    }
+)
+
+CH2_PARAM_FIELDS: frozenset[str] = frozenset(
+    {
+        "parasite_bg_sigma",
+        "parasite_core_snr",
+        "parasite_core_min_intensity",
+        "parasite_tail_snr",
+        "parasite_tail_min_intensity",
+        "parasite_min_peak_intensity",
+        "parasite_min_area",
+        "parasite_max_single_area",
+        "parasite_split_min_distance",
+        "parasite_split_smooth_sigma",
+        "flagellum_max_tail_length",
+        "flagellum_max_aspect_ratio",
+        "flagellum_min_solidity",
+        "flagellum_max_enclosing_fill",
+        "flagellum_max_major_axis",
+        "flagellum_tail_area_ratio",
+    }
+)
+
+ASSOC_PARAM_FIELDS: frozenset[str] = frozenset(
+    {
+        "max_cytoplasm_distance_px",
+        "reference_nucleus_radius_px",
+        "cytoplasm_scale_min",
+        "cytoplasm_scale_max",
+        "border_reference_edge_px",
+        "border_geometric_fallback_px",
+        "require_near_nucleus_for_infection",
+    }
+)
+
+
+def changed_stages(
+    old_cfg: DetectionConfig, new_cfg: DetectionConfig
+) -> tuple[bool, bool, bool]:
+    """Return ``(ch1_changed, ch2_changed, assoc_changed)`` between two configs."""
+    ch1 = any(getattr(old_cfg, k) != getattr(new_cfg, k) for k in CH1_PARAM_FIELDS)
+    ch2 = any(getattr(old_cfg, k) != getattr(new_cfg, k) for k in CH2_PARAM_FIELDS)
+    assoc = any(getattr(old_cfg, k) != getattr(new_cfg, k) for k in ASSOC_PARAM_FIELDS)
+    return ch1, ch2, assoc

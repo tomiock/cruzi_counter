@@ -42,10 +42,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import DetectionConfig
+from .config import DetectionConfig, changed_stages
 from .export_excel import export_to_excel
 from .io_utils import ImageSet
-from .pipeline import ImageAnalysisResult, SessionData, analyze_image_set, run_batch
+from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages, run_batch
 from .review_editor import ReviewEditor
 
 
@@ -414,7 +414,7 @@ class CruziMainWindow(QMainWindow):
         param_lay.addWidget(grp_assoc_p)
 
         btn_apply_cur = QPushButton("Apply Parameters to Current Image")
-        btn_apply_cur.clicked.connect(self._on_redetect_current)
+        btn_apply_cur.clicked.connect(self._on_apply_parameters_current)
         param_lay.addWidget(btn_apply_cur)
 
         cfg_btns = QHBoxLayout()
@@ -601,6 +601,9 @@ class CruziMainWindow(QMainWindow):
         self._revision += 1
         self._autosaved_revision = -1
         self.config = session.config
+        for res in session.results:
+            if res.applied_config is None:
+                res.applied_config = copy.deepcopy(session.config)
         self.editor.config = session.config
         self.editor.load_session(session)
         self._sync_config_to_widgets()
@@ -790,37 +793,105 @@ class CruziMainWindow(QMainWindow):
             return
         self.editor.relink_current()
 
+    def _on_apply_parameters_current(self) -> None:
+        self._recompute_current_image(force_ch1=False, force_ch2=False)
+
     def _on_redetect_current(self) -> None:
+        self._recompute_current_image(force_ch1=True, force_ch2=True)
+
+    def _recompute_current_image(
+        self,
+        *,
+        force_ch1: bool,
+        force_ch2: bool,
+    ) -> None:
         result = self.current_result()
         if result is None:
             return
-        cfg = self._widgets_to_config()
-        img_set = ImageSet(
-            sample_id=result.sample_id,
-            condition=result.condition,
-            field_label=result.field_label,
-            field_number=result.field_number,
-            timepoint=result.timepoint,
-            ch1_path=result.ch1_path,
-            ch2_path=result.ch2_path,
-            ch4_path=result.ch4_path,
-        )
-        try:
-            fresh = analyze_image_set(img_set, cfg)
-        except Exception as exc:
-            QMessageBox.critical(self, "Re-detect Error", str(exc))
+        if self.editor.is_interaction_blocked():
+            self.status_bar.showMessage(
+                "Finish or cancel the current canvas gesture/menu before re-detecting"
+            )
             return
+        old_cfg = (
+            result.applied_config
+            or (
+                result.review_state.config
+                if result.review_state is not None
+                else self._active_config()
+            )
+        )
+        new_cfg = self._widgets_to_config()
+        ch1_changed, ch2_changed, assoc_changed = changed_stages(old_cfg, new_cfg)
+        run_ch1 = force_ch1 or ch1_changed
+        run_ch2 = force_ch2 or ch2_changed
+
+        stages = None
+        if run_ch1 or run_ch2:
+            img_set = ImageSet(
+                sample_id=result.sample_id,
+                condition=result.condition,
+                field_label=result.field_label,
+                field_number=result.field_number,
+                timepoint=result.timepoint,
+                ch1_path=result.ch1_path,
+                ch2_path=result.ch2_path,
+                ch4_path=result.ch4_path,
+            )
+            expected_shape = (
+                (int(result.image_height), int(result.image_width))
+                if result.image_height > 0 and result.image_width > 0
+                else None
+            )
+            try:
+                stages = detect_image_stages(
+                    img_set,
+                    new_cfg,
+                    run_ch1=run_ch1,
+                    run_ch2=run_ch2,
+                    expected_shape=expected_shape,
+                )
+            except Exception as exc:
+                QMessageBox.critical(self, "Re-detect Error", str(exc))
+                return
+
+        prev_window_cfg = self.config
+        prev_session_cfg = self.session.config if self.session else None
+        prev_editor_cfg = self.editor.config
         self._apply_widget_config()
         try:
-            self.editor.replace_current_detection(fresh)
+            self.editor.apply_redetection(
+                fresh_nuclei=stages.nuclei if stages is not None else None,
+                fresh_border_nuclei=stages.border_nuclei if stages is not None else None,
+                fresh_nuclei_labels=stages.nuclei_labels if stages is not None else None,
+                fresh_parasites=stages.parasites if stages is not None else None,
+                image_shape=stages.image_shape if stages is not None else None,
+                prefix="Re-detected",
+            )
         except Exception as exc:
+            self.config = prev_window_cfg
+            if self.session is not None and prev_session_cfg is not None:
+                self.session.config = prev_session_cfg
+            self.editor.config = prev_editor_cfg
             QMessageBox.critical(self, "Re-detect Error", str(exc))
             return
-        self._refresh_stats_panel()
-        self.status_bar.showMessage(
-            f"Re-detected {result.sample_id} with updated parameters."
-        )
 
+        if ch1_changed or ch2_changed or assoc_changed:
+            self._mark_dirty()
+        self._refresh_stats_panel()
+        ran = [
+            name
+            for name, flag in (("CH1", run_ch1), ("CH2", run_ch2), ("association", True))
+            if flag
+        ]
+        if not run_ch1 and not run_ch2 and not assoc_changed:
+            self.status_bar.showMessage(
+                f"Parameters unchanged; recalculated association for {result.sample_id} (locks & edits preserved)."
+            )
+        else:
+            self.status_bar.showMessage(
+                f"Updated {' + '.join(ran)} for {result.sample_id} (locks & edits preserved)."
+            )
     # ------------------------------------------------------------------ persistence
 
     def _get_autosave_path(self) -> Path:
