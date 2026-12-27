@@ -15,7 +15,7 @@ just_file := replace(justfile(), '\', '/')
 default:
     @just --list
 
-# Sync the Python 3.12 development environment (.venv)
+# Sync the Python development environment (.venv)
 sync:
     #!{{py}}
     import shutil
@@ -25,7 +25,7 @@ sync:
 
     uv = shutil.which("uv")
     if uv:
-        subprocess.run([uv, "sync", "--python", "3.12", "--extra", "dev"], check=True)
+        subprocess.run([uv, "sync", "--extra", "dev"], check=True)
     else:
         venv_dir = Path(".venv")
         if not venv_dir.exists():
@@ -84,15 +84,23 @@ clean:
         spec.unlink()
         print(f"Removed {spec}")
 
-# Build standalone package for a target OS (currently supported: windows)
-build target="windows":
+# Build standalone single-file executable for a target OS (currently supported: windows; pass --clean for a fresh rebuild)
+build target="windows" *flags:
     #!{{py}}
+    import os
+    import shutil
     import subprocess
     import sys
-    import zipfile
+    import time
     from pathlib import Path
 
     target = sys.argv[1].strip().lower()
+    flags = sys.argv[2:]
+    unknown = [flag for flag in flags if flag != "--clean"]
+    if unknown:
+        sys.exit(f"Unknown build flag(s): {' '.join(unknown)}. Supported: --clean")
+    clean_build = "--clean" in flags
+
     supported = ("windows",)
     planned = ("linux", "macos", "darwin")
     if target in planned:
@@ -111,83 +119,68 @@ build target="windows":
             "(PyInstaller does not cross-compile)."
         )
 
-    venv_py = Path(".venv/Scripts/python.exe")
-    has_pyinstaller = (
-        venv_py.exists()
-        and subprocess.run(
-            [str(venv_py), "-c", "import PyInstaller"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode
-        == 0
-    )
-    if not has_pyinstaller:
-        print("==> PyInstaller not found in .venv; syncing dev environment...")
+    spec_path = Path("packaging/CruziCounter.spec")
+    if not spec_path.is_file():
+        sys.exit(f"Missing PyInstaller spec file: {spec_path}")
+
+    t0 = time.perf_counter()
+    pyi_args = ["--noconfirm"]
+    if clean_build:
+        pyi_args.append("--clean")
+    pyi_args.append(str(spec_path))
+
+    uv = shutil.which("uv")
+    if uv:
+        # Persistent lean build venv (.venv-build) keeps PyInstaller's bincache/Analysis
+        # paths stable across rebuilds while staying isolated from dev/test dependencies.
+        build_venv = Path(".venv-build")
+        env = os.environ.copy()
+        env.pop("VIRTUAL_ENV", None)
+        env["UV_PROJECT_ENVIRONMENT"] = str(build_venv)
+        print("==> Syncing lean build environment (.venv-build) with uv...")
         subprocess.run(
-            ["{{just_exe}}", "--justfile", "{{just_file}}", "sync"],
+            [uv, "sync", "--frozen", "--no-dev", "--extra", "build"],
+            env=env,
             check=True,
         )
-        if not venv_py.exists():
-            sys.exit("Expected .venv/Scripts/python.exe after 'just sync'.")
+        build_py = build_venv / "Scripts/python.exe"
+        if not build_py.is_file():
+            sys.exit(f"Expected {build_py} after syncing .venv-build.")
+        mode = "clean" if clean_build else "cached"
+        print(f"==> Building standalone Windows one-file executable ({mode}, {os.cpu_count() or 1} CPU threads)...")
+        cmd = [str(build_py), "-m", "PyInstaller", *pyi_args]
+    else:
+        venv_py = Path(".venv/Scripts/python.exe")
+        has_pyinstaller = (
+            venv_py.exists()
+            and subprocess.run(
+                [str(venv_py), "-c", "import PyInstaller"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+        if not has_pyinstaller:
+            print("==> PyInstaller not found in .venv; syncing dev environment...")
+            subprocess.run(
+                ["{{just_exe}}", "--justfile", "{{just_file}}", "sync"],
+                check=True,
+            )
+            if not venv_py.exists():
+                sys.exit("Expected .venv/Scripts/python.exe after 'just sync'.")
+        mode = "clean" if clean_build else "cached"
+        print(f"==> Building standalone Windows one-file executable ({mode}, {os.cpu_count() or 1} CPU threads)...")
+        cmd = [str(venv_py), "-m", "PyInstaller", *pyi_args]
 
-    print("==> Building standalone Windows executable with PyInstaller...")
-    subprocess.run(
-        [
-            str(venv_py),
-            "-m",
-            "PyInstaller",
-            "--noconfirm",
-            "--clean",
-            "--windowed",
-            "--onedir",
-            "--name",
-            "CruziCounter",
-            "--paths",
-            "src",
-            "--collect-submodules",
-            "skimage",
-            "--collect-submodules",
-            "scipy",
-            "--exclude-module",
-            "PySide6.QtWebEngineCore",
-            "--exclude-module",
-            "PySide6.QtWebEngineWidgets",
-            "--exclude-module",
-            "PySide6.QtPdf",
-            "--exclude-module",
-            "PySide6.Qt3DCore",
-            "launcher.py",
-        ],
-        check=True,
-    )
+    subprocess.run(cmd, check=True)
 
-    bundle_dir = Path("dist/CruziCounter")
-    exe_path = bundle_dir / "CruziCounter.exe"
+    exe_path = Path("dist/CruziCounter.exe")
     if not exe_path.is_file() or exe_path.stat().st_size == 0:
         sys.exit(f"Build failed: expected non-empty executable at {exe_path}")
 
-    zip_path = Path("dist/CruziCounter-Windows.zip")
-    tmp_zip = Path("dist/.CruziCounter-Windows.zip.tmp")
-    if tmp_zip.exists():
-        tmp_zip.unlink()
-
-    print(f"==> Packaging {zip_path}...")
-    files = sorted(p for p in bundle_dir.rglob("*") if p.is_file())
-    with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for file_path in files:
-            arcname = Path("CruziCounter") / file_path.relative_to(bundle_dir)
-            zf.write(file_path, arcname.as_posix())
-    tmp_zip.replace(zip_path)
-
-    if not zip_path.is_file() or zip_path.stat().st_size == 0:
-        sys.exit(f"Packaging failed: expected non-empty archive at {zip_path}")
-
+    elapsed = time.perf_counter() - t0
     exe_mb = exe_path.stat().st_size / (1024 * 1024)
-    zip_mb = zip_path.stat().st_size / (1024 * 1024)
-    print(f"Build complete:")
-    print(f"  Executable: {exe_path} ({exe_mb:.1f} MiB)")
-    print(f"  Archive:    {zip_path} ({zip_mb:.1f} MiB)")
-
+    print(f"Build complete: {exe_path} ({exe_mb:.1f} MiB) in {elapsed:.1f}s")
 # Verify git tree, pushed commits, version uniqueness, and GitHub release status
 release-check:
     #!{{py}}
@@ -342,7 +335,7 @@ release *flags:
     just_cmd = ["{{just_exe}}", "--justfile", "{{just_file}}"]
     subprocess.run([*just_cmd, "release-check"], check=True)
     subprocess.run([*just_cmd, "test"], check=True)
-    subprocess.run([*just_cmd, "build", "windows"], check=True)
+    subprocess.run([*just_cmd, "build", "windows", "--clean"], check=True)
 
     status = subprocess.run(
         ["git", "status", "--porcelain"], text=True, capture_output=True, check=True
@@ -350,9 +343,9 @@ release *flags:
     if status:
         sys.exit(f"Release aborted: working tree became dirty during test/build:\n{status}")
 
-    zip_path = Path("dist/CruziCounter-Windows.zip")
-    if not zip_path.is_file() or zip_path.stat().st_size == 0:
-        sys.exit(f"Release aborted: expected non-empty release archive at {zip_path}")
+    exe_path = Path("dist/CruziCounter.exe")
+    if not exe_path.is_file() or exe_path.stat().st_size == 0:
+        sys.exit(f"Release aborted: expected non-empty executable at {exe_path}")
 
     version = str(
         tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -375,7 +368,7 @@ release *flags:
         "release",
         "create",
         tag,
-        str(zip_path),
+        str(exe_path),
         "--title",
         f"Cruzi Counter {tag}",
         "--generate-notes",
@@ -397,7 +390,7 @@ release *flags:
     if pub.returncode != 0:
         sys.exit(
             f"Tag '{tag}' was pushed to '{remote}', but 'gh release create' failed. "
-            f"Retry 'gh release create {tag} {zip_path} --title \"Cruzi Counter {tag}\" --generate-notes --verify-tag' "
+            f"Retry 'gh release create {tag} {exe_path} --title \"Cruzi Counter {tag}\" --generate-notes --verify-tag' "
             f"or delete the tag before retrying."
         )
     print(f"Release {tag} published successfully.")

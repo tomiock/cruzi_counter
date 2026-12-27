@@ -50,10 +50,8 @@ Each unique `Folder + Timepoint` (for example `MOI10-New-4hpi`, `MOI10-Old-24hpi
 ## 2. Installation & Launching
 
 ### Option A — Windows Standalone App (`.exe`, Easiest for Biologists)
-If you received the **`CruziCounter-Windows.zip`** bundle (built via `scripts\build_windows.bat` or GitHub Actions):
-1. Right-click `CruziCounter-Windows.zip` → **Extract All...** to a folder on your PC (e.g., `Desktop\CruziCounter`).
-2. Open the extracted `CruziCounter` folder and double-click **`CruziCounter.exe`**.
-   > **Note (Windows SmartScreen):** Because this is an internal lab tool without a commercial code-signing certificate, Windows may show *"Windows protected your PC"*. Click **More info** → **Run anyway**.
+Download **`CruziCounter.exe`** from GitHub Releases (or build it via `just build windows` / `scripts\build_windows.bat`) and double-click it directly — no extraction or Python installation required.
+> **Note (Windows SmartScreen):** Because this is an internal lab tool without a commercial code-signing certificate, Windows may show *"Windows protected your PC"*. Click **More info** → **Run anyway**.
 
 ### Option B — Running from Source (Windows / Linux / macOS)
 Requires **Python 3.11, 3.12, or 3.13** (we recommend [uv](https://docs.astral.sh/uv/getting-started/installation/) for one-command setup).
@@ -81,11 +79,12 @@ python -m venv .venv
 ```
 
 ### Building the Windows `.exe` Yourself
-On a Windows machine with [just](https://github.com/casey/just) and Python 3.12 (or `uv`) installed:
+On a Windows machine with [just](https://github.com/casey/just) and Python 3.11–3.13 (or `uv`) installed:
 ```bash
-just build windows
+just build windows           # fast incremental build (reuses .venv-build cache)
+just build windows --clean   # clean rebuild from scratch
 ```
-This builds `dist/CruziCounter/CruziCounter.exe` and packages `dist/CruziCounter-Windows.zip`.
+This builds a single standalone executable at `dist/CruziCounter.exe` using `packaging/CruziCounter.spec` and a dedicated lean `uv` build environment (`.venv-build`).
 You can also double-click or run `scripts\build_windows.bat` directly.
 
 To validate and publish a GitHub release (clean tree, pushed commits, new version, tests, Windows build):

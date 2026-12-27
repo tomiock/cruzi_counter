@@ -2,29 +2,25 @@
 REM Build standalone Windows .exe for Cruzi Counter (run on Windows with Python 3.12+ or uv)
 setlocal
 
-echo === Setting up virtual environment ===
+echo === Building standalone Windows one-file executable ===
 where uv >nul 2>&1
 if %ERRORLEVEL%==0 (
-    uv sync --python 3.12 --extra dev
-    set PY=.venv\Scripts\python.exe
+    set UV_PROJECT_ENVIRONMENT=.venv-build
+    uv sync --frozen --no-dev --extra build
+    if %ERRORLEVEL% NEQ 0 goto :fail
+    .venv-build\Scripts\python.exe -m PyInstaller --noconfirm --clean packaging/CruziCounter.spec
 ) else (
     python -m venv .venv
-    .venv\Scripts\pip.exe install -e ".[dev]"
-    set PY=.venv\Scripts\python.exe
+    .venv\Scripts\pip.exe install -e ".[build]"
+    .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean packaging/CruziCounter.spec
+)
+:fail
+if %ERRORLEVEL% NEQ 0 (
+    echo Build failed!
+    pause
+    exit /b %ERRORLEVEL%
 )
 
-echo === Building standalone Windows executable ===
-%PY% -m PyInstaller --noconfirm --clean --windowed --onedir ^
-    --name CruziCounter ^
-    --paths src ^
-    --collect-submodules skimage ^
-    --collect-submodules scipy ^
-    --exclude-module PySide6.QtWebEngineCore ^
-    --exclude-module PySide6.QtWebEngineWidgets ^
-    --exclude-module PySide6.QtPdf ^
-    --exclude-module PySide6.Qt3DCore ^
-    launcher.py
-
 echo.
-echo Build complete! Distribute the folder: dist\CruziCounter\CruziCounter.exe
+echo Build complete! Distribute: dist\CruziCounter.exe
 pause

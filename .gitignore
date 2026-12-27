@@ -1,5 +1,6 @@
 # Python & virtual environments
 .venv/
+.venv-build/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -9,6 +10,7 @@ __pycache__/
 build/
 dist/
 *.spec
+!packaging/CruziCounter.spec
 
 # Lab microscopy data, generated outputs & working notes (never commit raw images)
 data/
@@ -22,3 +24,7 @@ questions.md
 cruzi_session.json
 cruzi_autosave.json
 results/
+
+# Local agent/codegraph tooling & scratch notes
+.codegraph/
+.scratch/
