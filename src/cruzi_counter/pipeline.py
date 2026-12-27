@@ -284,7 +284,9 @@ class ImageAnalysisResult:
         return self.stats
 
     def to_dict(self, config: DetectionConfig | None = None) -> dict:
-        self.ensure_nuclei_labels(config)
+        self.ensure_nuclei_labels(
+            self.applied_config if self.applied_config is not None else config
+        )
         payload = {
             "sample_id": self.sample_id,
             "condition": self.condition,
@@ -310,6 +312,10 @@ class ImageAnalysisResult:
             payload["label_map"] = pack_label_map(self.nuclei_labels)
         if self.review_state is not None:
             payload["review"] = self.review_state.to_dict()
+        if self.applied_config is not None and (
+            config is None or self.applied_config != config
+        ):
+            payload["applied_config"] = self.applied_config.to_dict()
         return payload
 
     @classmethod
@@ -338,10 +344,24 @@ class ImageAnalysisResult:
                 image_height = int(nuclei_labels.shape[0])
             if image_width <= 0:
                 image_width = int(nuclei_labels.shape[1])
+        applied_raw = d.get("applied_config")
+        applied_config = None
+        if applied_raw is not None:
+            if not isinstance(applied_raw, dict):
+                raise ValueError(
+                    f"Image result 'applied_config' must be a JSON object, got {type(applied_raw).__name__}"
+                )
+            applied_config = DetectionConfig.from_dict(applied_raw)
+        # Legacy sessions omit applied_config; the session config is then the
+        # field's effective baseline.  Otherwise the field's own config governs
+        # label rasterization, review rebuild, and later stage-diff baselines.
+        effective_config = applied_config if applied_config is not None else config
         review_payload = d.get("review")
         review_state = None
         if review_payload is not None:
-            review_state = ReviewState.from_dict(review_payload, config)
+            review_state = ReviewState.from_dict(
+                review_payload, copy.deepcopy(effective_config)
+            )
         res = cls(
             sample_id=d["sample_id"],
             condition=d["condition"],
@@ -363,6 +383,7 @@ class ImageAnalysisResult:
             border_eval_state=str(d.get("border_eval_state", "") or ""),
             membrane_unknown=bool(d.get("membrane_unknown", False)),
             border_warning=d.get("border_warning"),
+            applied_config=copy.deepcopy(effective_config),
         )
         if review_state is not None:
             # Bind first so legacy territory repair checks rasterize labels
@@ -371,7 +392,7 @@ class ImageAnalysisResult:
             review_state.validate_against(res)
             review_state.update_stats(res)
         else:
-            res.recompute_stats_only(config)
+            res.recompute_stats_only(effective_config)
         return res
 
 
@@ -513,13 +534,13 @@ def detect_image_stages(
             f"Image shape mismatch for {channel_label} {channel_path} "
             f"{(int(ref.shape[0]), int(ref.shape[1]))} vs existing field {expected_shape}"
         )
-    if run_ch1 and run_ch2 and img_set.ch4_path is not None and ch1 is not None:
+    if img_set.ch4_path is not None and image_shape is not None:
         with Image.open(img_set.ch4_path) as ch4_im:
             ch4_hw = (ch4_im.height, ch4_im.width)
-        if ch4_hw != ch1.shape[:2]:
+        if ch4_hw != image_shape:
             raise ValueError(
                 f"Image shape mismatch for CH4 {img_set.ch4_path} "
-                f"{(ch4_hw[0], ch4_hw[1], 3)} vs CH1 {img_set.ch1_path} {ch1.shape}"
+                f"{(ch4_hw[0], ch4_hw[1], 3)} vs field shape {image_shape}"
             )
 
     nuclei: Optional[list[NucleusDetection]] = None

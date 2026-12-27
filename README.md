@@ -177,7 +177,7 @@ recalculation until repaired.
 If a future experiment has noticeably dimmer or brighter fluorescence:
 1. Open the **Parameters** tab on the right-hand panel.
 2. Adjust thresholds (for example, lower **SNR threshold** to catch dimmer nuclei, or adjust **Min peak intensity** / **Flagellum tail len** for parasites).
-3. Click **Apply Parameters to Current Image** to preview immediately.
+3. Click **Apply Parameters to Current Image** to rerun only the affected detection channels and recalculate associations. **Re-run Auto-Detect** reruns both detection channels. Both actions preserve locks and manual edits, and **Ctrl+Z** undoes the change on the current image.
 4. Click **Save Config** to store a reusable `.json` preset for that protocol.
 
 ---

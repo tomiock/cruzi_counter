@@ -311,7 +311,7 @@ def test_undo_marks_dirty_and_restores_border_and_reviewed(window, tmp_path: Pat
     res = _make_result(
         tmp_path,
         nuclei=[_nuc(1, 40, 40)],
-        parasites=[_ama(1, 45, 40, assigned=1, manual=True)],
+        parasites=[_ama(1, 45, 40, assigned=None, manual=True)],
         border_nuclei=[border],
         reviewed=True,
     )
@@ -319,14 +319,12 @@ def test_undo_marks_dirty_and_restores_border_and_reviewed(window, tmp_path: Pat
     window._load_session_object(sess, dirty=False)
     assert window._dirty is False
 
-    fresh = _make_result(
-        tmp_path,
-        nuclei=[_nuc(2, 50, 50)],
-        parasites=[],
-        border_nuclei=[],
-        reviewed=False,
+    window.editor.apply_redetection(
+        fresh_nuclei=[_nuc(2, 50, 50)],
+        fresh_border_nuclei=[],
+        fresh_parasites=[],
+        image_shape=(80, 80),
     )
-    window.editor.replace_current_detection(fresh)
     assert window._dirty is True
     assert res.reviewed is False
     assert res.border_nuclei == []
@@ -427,7 +425,12 @@ def test_load_empty_session_resets_current_index_undo_and_stats(
     )
     sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
     window._load_session_object(sess, dirty=True)
-    window.editor.replace_current_detection(_make_result(tmp_path, name="edited"))
+    window.editor.apply_redetection(
+        fresh_nuclei=[],
+        fresh_border_nuclei=[],
+        fresh_parasites=[],
+        image_shape=(80, 80),
+    )
     assert window.editor.undo() is True
 
     empty = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[])
@@ -449,9 +452,17 @@ def test_load_second_session_clears_undo_and_stale_channels(window, tmp_path: Pa
     first = _make_result(tmp_path, name="first")
     sess1 = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[first])
     window._load_session_object(sess1, dirty=False)
-    window.editor.replace_current_detection(_make_result(tmp_path, name="edited"))
+    window.editor.apply_redetection(
+        fresh_nuclei=[_nuc(5, 40, 40)],
+        fresh_border_nuclei=[],
+        fresh_parasites=[],
+    )
     assert window.editor.undo() is True
-    window.editor.replace_current_detection(_make_result(tmp_path, name="edited2"))
+    window.editor.apply_redetection(
+        fresh_nuclei=[_nuc(6, 40, 40)],
+        fresh_border_nuclei=[],
+        fresh_parasites=[],
+    )
     old_ch1 = window.editor._channels["CH1"]
 
     second = _make_result(tmp_path, name="second")
@@ -680,6 +691,7 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
         root_dir=str(folder), config=DetectionConfig(), results=[res]
     )
     window._load_session_object(sess, dirty=False)
+    initial_min_area = res.applied_config.nuclei_min_area
     window.sp_nuc_min_area.setValue(500)
 
     window._on_redetect_current()
@@ -692,10 +704,15 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
     assert len(res.border_nuclei) == len(fresh.border_nuclei)
     assert res.stats.n_cells_total == fresh.stats.n_cells_total
     assert sess.config.nuclei_min_area == 500
+    assert window.config is sess.config
+    assert window.editor.config is sess.config
+    assert res.applied_config is not None
+    assert res.applied_config.nuclei_min_area == 500
     assert window.list_images.item(0).text().startswith("○")
     assert window.editor.undo() is True
     assert res.reviewed is True
     assert [n.id for n in res.nuclei] == [99]
+    assert res.applied_config.nuclei_min_area == initial_min_area
     assert window.editor.undo() is False
 
 
@@ -1425,6 +1442,9 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
     assert sess.config.max_cytoplasm_distance_px == 10.0
     assert res.review_state is not None
     assert left_nuc.id in res.review_state.locked_nuclei
+    assert res.applied_config is not None
+    assert res.applied_config.max_cytoplasm_distance_px == 10.0
+    assert res.review_state.config.max_cytoplasm_distance_px == 10.0
     by_id = {int(p.id): p for p in res.parasites}
     # Locked left cell kept its amastigote despite shrunken distance.
     assert by_id[left_par.id].assigned_cell_id == left_nuc.id
@@ -1437,6 +1457,8 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
     by_id_after = {int(p.id): p for p in res.parasites}
     assert by_id_after[right_par.id].assigned_cell_id == right_nuc.id
     assert left_nuc.id in res.review_state.locked_nuclei
+    assert res.applied_config.max_cytoplasm_distance_px == 95.0
+    assert res.review_state.config.max_cytoplasm_distance_px == 95.0
 
 
 def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
@@ -1574,6 +1596,18 @@ def test_apply_params_across_two_images_uses_per_field_baseline(
     window._on_apply_parameters_current()
     assert calls == [(res1.sample_id, True, False)]
 
+    # Save/reload between applies: each field keeps its own applied config.
+    mixed_path = tmp_path / "mixed_applied.json"
+    sess.save(mixed_path)
+    loaded = SessionData.load(mixed_path)
+    window._load_session_object(loaded, dirty=False)
+    res1 = loaded.results[0]
+    res2 = loaded.results[1]
+    assert res1.applied_config is not None
+    assert res2.applied_config is not None
+    assert res1.applied_config.nuclei_min_area == 500
+    assert res2.applied_config.nuclei_min_area == 420
+
     # Switch to image 2 (still analyzed with 420) and click Apply Parameters.
     window.list_images.setCurrentRow(1)
     assert window.current_result() is res2
@@ -1586,4 +1620,158 @@ def test_apply_params_across_two_images_uses_per_field_baseline(
     # Clicking Apply again on image 2 with unchanged params skips CH1/CH2.
     window._on_apply_parameters_current()
     assert len(calls) == 2
+
+
+def test_redetect_failed_transaction_rolls_back_configs(
+    window, tmp_path: Path, monkeypatch
+):
+    res = _make_result(
+        tmp_path,
+        nuclei=[_nuc(1, 40, 40)],
+        parasites=[_ama(1, 45, 40, assigned=1, manual=True)],
+        reviewed=True,
+    )
+    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    window._load_session_object(sess, dirty=False)
+    original_cfg = sess.config
+    original_min_area = original_cfg.nuclei_min_area
+    window.sp_nuc_min_area.setValue(350)
+    errors: list[str] = []
+    seen_configs: list[int] = []
+    monkeypatch.setattr(
+        QMessageBox, "critical", lambda *_a, **_k: errors.append(_a[2])
+    )
+
+    def _boom(*_a, **_k):
+        seen_configs.append(window.config.nuclei_min_area)
+        raise RuntimeError("merge failed")
+
+    monkeypatch.setattr(window.editor, "apply_redetection", _boom)
+
+    window._on_redetect_current()
+
+    assert seen_configs == [350]
+    assert errors and "merge failed" in errors[0]
+    assert window._dirty is False
+    assert window.editor.undo() is False
+    assert res.reviewed is True
+    assert window.config is original_cfg
+    assert sess.config is original_cfg
+    assert window.editor.config is original_cfg
+    assert sess.config.nuclei_min_area == original_min_area
+
+
+def test_redetect_blocked_transaction_rolls_back_configs(
+    window, tmp_path: Path, monkeypatch
+):
+    res = _make_result(
+        tmp_path,
+        nuclei=[_nuc(1, 40, 40)],
+        parasites=[_ama(1, 45, 40, assigned=1, manual=True)],
+        reviewed=True,
+    )
+    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    window._load_session_object(sess, dirty=False)
+    original_cfg = sess.config
+    original_min_area = original_cfg.nuclei_min_area
+    window.sp_nuc_min_area.setValue(350)
+    real_blocked = window.editor.is_interaction_blocked
+    blocked_calls = 0
+
+    def _blocked_on_second_check() -> bool:
+        nonlocal blocked_calls
+        blocked_calls += 1
+        if blocked_calls >= 2:
+            return True
+        return bool(real_blocked())
+
+    monkeypatch.setattr(
+        window.editor, "is_interaction_blocked", _blocked_on_second_check
+    )
+
+    window._on_redetect_current()
+
+    assert blocked_calls >= 2
+    assert window._dirty is False
+    assert window.editor.undo() is False
+    assert res.reviewed is True
+    assert window.config is original_cfg
+    assert sess.config is original_cfg
+    assert window.editor.config is original_cfg
+    assert sess.config.nuclei_min_area == original_min_area
+
+
+def test_relink_and_recalculate_use_field_config_after_reload(
+    window, tmp_path: Path
+):
+    yy, xx = np.ogrid[:360, :360]
+    ch1 = np.zeros((360, 360, 3), dtype=np.uint8)
+    ch1[(xx - 120) ** 2 + (yy - 180) ** 2 <= 24**2, 2] = 200
+    ch2 = np.zeros((360, 360, 3), dtype=np.uint8)
+    ch2[(xx - 155) ** 2 + (yy - 180) ** 2 <= 4**2, 1] = 190
+    _, set1 = _make_pair_folder(tmp_path / "f1", name="4hpi", ch1=ch1, ch2=ch2)
+    _, set2 = _make_pair_folder(tmp_path / "f2", name="24hpi", ch1=ch1, ch2=ch2)
+
+    field_cfg = DetectionConfig(max_cytoplasm_distance_px=95.0)
+    global_cfg = DetectionConfig(max_cytoplasm_distance_px=10.0)
+    res1 = analyze_image_set(set1, field_cfg)
+    res2 = analyze_image_set(set2, global_cfg)
+    assert res1.parasites
+    assert all(p.assigned_cell_id is not None for p in res1.parasites)
+
+    session_path = tmp_path / "mixed_assoc.json"
+    SessionData(
+        root_dir=str(tmp_path), config=global_cfg, results=[res1, res2]
+    ).save(session_path)
+    loaded = SessionData.load(session_path)
+    window._load_session_object(loaded, dirty=False)
+    res1, res2 = loaded.results
+    assert res1.applied_config is not None
+    assert res2.applied_config is not None
+    assert res1.applied_config.max_cytoplasm_distance_px == 95.0
+    assert res2.applied_config.max_cytoplasm_distance_px == 10.0
+    assert window.sp_cyto_dist.value() == pytest.approx(10.0)
+
+    before = [p.assigned_cell_id for p in res1.parasites]
+    assert window.editor.recalculate() is True
+    assert [p.assigned_cell_id for p in res1.parasites] == before
+    assert res1.applied_config.max_cytoplasm_distance_px == 95.0
+
+    window._on_relink_current()
+    assert [p.assigned_cell_id for p in res1.parasites] == before
+    assert res1.applied_config.max_cytoplasm_distance_px == 95.0
+    assert window.editor.undo() is False
+
+
+def test_association_only_redetection_keeps_field_channel_config(
+    window, tmp_path: Path
+):
+    field_cfg = DetectionConfig(
+        nuclei_min_area=420,
+        parasite_core_min_intensity=45.0,
+        max_cytoplasm_distance_px=95.0,
+    )
+    res = _make_result(
+        tmp_path,
+        nuclei=[_nuc(1, 40, 40)],
+        parasites=[_ama(3, 45, 40, assigned=1, manual=False)],
+    )
+    res.applied_config = field_cfg
+    sess = SessionData(root_dir=str(tmp_path), config=field_cfg, results=[res])
+    window._load_session_object(sess, dirty=False)
+    window.editor.config = DetectionConfig(
+        nuclei_min_area=999,
+        parasite_core_min_intensity=75.0,
+        max_cytoplasm_distance_px=10.0,
+    )
+
+    assert window.editor.apply_redetection() is True
+    assert res.applied_config.nuclei_min_area == 420
+    assert res.applied_config.parasite_core_min_intensity == 45.0
+    assert res.applied_config.max_cytoplasm_distance_px == 10.0
+
+    assert window.editor.undo() is True
+    assert res.applied_config.nuclei_min_area == 420
+    assert res.applied_config.parasite_core_min_intensity == 45.0
+    assert res.applied_config.max_cytoplasm_distance_px == 95.0
 

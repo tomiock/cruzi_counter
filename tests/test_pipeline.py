@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -16,13 +17,20 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsPixmapItem, QPushButton
 
 from cruzi_counter.associate import associate_parasites_to_cells
-from cruzi_counter.config import DetectionConfig
+from cruzi_counter.config import DetectionConfig, changed_stages
 from cruzi_counter.export_excel import export_to_excel
 from cruzi_counter.gui import CruziMainWindow
 from cruzi_counter.io_utils import discover_image_sets
-from cruzi_counter.nuclei import segment_nuclei
+from cruzi_counter.nuclei import NucleusDetection, segment_nuclei
 from cruzi_counter.parasites import detect_parasites
-from cruzi_counter.pipeline import SessionData, analyze_image_set
+from cruzi_counter.pipeline import (
+    ImageAnalysisResult,
+    SessionData,
+    analyze_image_set,
+    detect_image_stages,
+    unpack_label_map,
+)
+from cruzi_counter.review_state import ReviewState
 
 
 def _lab_data_dir() -> Path:
@@ -154,6 +162,181 @@ def test_session_roundtrip_and_excel_export(tmp_path: Path):
     xlsx_path = tmp_path / "out.xlsx"
     export_to_excel(loaded.results, xlsx_path, embed_images=True)
     assert xlsx_path.exists() and xlsx_path.stat().st_size > 5_000
+
+
+@pytest.mark.parametrize("run_ch1,run_ch2", [(True, False), (False, True)])
+def test_single_stage_detect_rejects_mismatched_ch4(
+    tmp_path: Path, run_ch1: bool, run_ch2: bool
+):
+    folder = tmp_path / "MOI10" / "New"
+    folder.mkdir(parents=True)
+    ch1 = np.zeros((30, 40, 3), dtype=np.uint8)
+    ch2 = np.zeros((30, 40, 3), dtype=np.uint8)
+    ch4 = np.zeros((30, 41, 3), dtype=np.uint8)
+    Image.fromarray(ch1).save(folder / "4hpi_1_CH1.tif")
+    Image.fromarray(ch2).save(folder / "4hpi_1_CH2.tif")
+    Image.fromarray(ch4).save(folder / "4hpi_1_CH4.tif")
+    img_set = discover_image_sets(tmp_path)[0]
+    assert img_set.ch4_path is not None
+
+    with pytest.raises(ValueError, match="CH4") as exc:
+        detect_image_stages(
+            img_set, DetectionConfig(), run_ch1=run_ch1, run_ch2=run_ch2
+        )
+
+    message = str(exc.value)
+    assert str(img_set.ch4_path) in message
+    assert "(30, 41, 3)" in message
+
+
+def test_session_roundtrip_preserves_applied_config_and_review_recompute(
+    tmp_path: Path,
+):
+    img_set = _make_synthetic_image_set(tmp_path / "synth")
+    field_cfg = DetectionConfig()
+    session_cfg = DetectionConfig(max_cytoplasm_distance_px=1.0)
+    assert changed_stages(field_cfg, session_cfg) == (False, False, True)
+
+    res = analyze_image_set(img_set, field_cfg)
+    plain = analyze_image_set(img_set, field_cfg)
+    assert res.stats.n_amas == 1
+
+    state = ReviewState.from_unreviewed(field_cfg, res.parasites)
+    host_id = next(
+        int(p.assigned_cell_id)
+        for p in res.parasites
+        if p.kind == "amastigote" and p.assigned_cell_id is not None
+    )
+    other_id = next(int(n.id) for n in res.nuclei if int(n.id) != host_id)
+    assert state.apply(res, "exclude", ("nucleus", other_id))
+    state.update_stats(res)
+    res.review_state = state
+    res.reviewed = True
+
+    expected_reviewed = res.stats.to_dict()
+    expected_plain = plain.stats.to_dict()
+    session_path = tmp_path / "session.json"
+    SessionData(
+        root_dir=str(tmp_path), config=session_cfg, results=[res, plain]
+    ).save(session_path)
+
+    loaded = SessionData.load(session_path)
+    loaded_reviewed, loaded_plain = loaded.results
+    for loaded_result in (loaded_reviewed, loaded_plain):
+        assert loaded_result.applied_config == field_cfg
+        assert changed_stages(loaded_result.applied_config, field_cfg) == (
+            False,
+            False,
+            False,
+        )
+        assert changed_stages(loaded_result.applied_config, session_cfg) == (
+            False,
+            False,
+            True,
+        )
+
+    assert loaded_reviewed.stats.to_dict() == expected_reviewed
+    assert loaded_reviewed.review_state is not None
+    assert loaded_reviewed.review_state.config == field_cfg
+    assert other_id in loaded_reviewed.review_state.excluded_nuclei
+    loaded_reviewed.review_state.recalculate(loaded_reviewed)
+    assert loaded_reviewed.stats.to_dict() == expected_reviewed
+    amastigote = next(
+        p
+        for p in loaded_reviewed.parasites
+        if p.kind == "amastigote" and p.assigned_cell_id is not None
+    )
+    assert int(amastigote.assigned_cell_id) == host_id
+
+    assert loaded_plain.stats.to_dict() == expected_plain
+    assert loaded_plain.review_state is None
+    loaded_plain.recompute_association(loaded_plain.applied_config)
+    assert loaded_plain.stats.to_dict() == expected_plain
+
+
+def test_session_save_uses_field_applied_config_for_invalidated_labels(
+    tmp_path: Path,
+):
+    field_cfg = DetectionConfig(border_blocker_min_area=1000)
+    session_cfg = DetectionConfig(border_blocker_min_area=5000)
+    result = ImageAnalysisResult(
+        sample_id="MOI10/New/4hpi_1",
+        condition="MOI10-New-4hpi",
+        field_label="1",
+        field_number=1,
+        timepoint="4hpi",
+        ch1_path=tmp_path / "ch1.tif",
+        ch2_path=tmp_path / "ch2.tif",
+        ch4_path=None,
+        nuclei=[
+            NucleusDetection(
+                id=1,
+                x=30.0,
+                y=30.0,
+                area=500,
+                equiv_radius=12.0,
+                solidity=0.95,
+                mean_intensity=180.0,
+            )
+        ],
+        border_nuclei=[
+            NucleusDetection(
+                id=-1,
+                x=5.0,
+                y=5.0,
+                area=2000,
+                equiv_radius=10.0,
+                solidity=0.9,
+                mean_intensity=0.0,
+                touches_border=True,
+                border_state="out",
+            )
+        ],
+        parasites=[],
+        image_width=60,
+        image_height=60,
+        applied_config=field_cfg,
+    )
+    result.invalidate_nuclei_labels()
+    session_path = tmp_path / "session.json"
+    SessionData(
+        root_dir=str(tmp_path), config=session_cfg, results=[result]
+    ).save(session_path)
+
+    payload = json.loads(session_path.read_text(encoding="utf-8"))
+    labels = unpack_label_map(payload["results"][0]["label_map"])
+    assert np.any(labels == -1)
+    assert np.any(labels == 1)
+
+
+def test_session_load_legacy_result_without_applied_config_uses_session_config(
+    tmp_path: Path,
+):
+    img_set = _make_synthetic_image_set(tmp_path / "legacy")
+    session_cfg = DetectionConfig(max_cytoplasm_distance_px=1.0)
+    res = analyze_image_set(img_set, DetectionConfig())
+    session_path = tmp_path / "legacy.json"
+    SessionData(
+        root_dir=str(tmp_path), config=session_cfg, results=[res]
+    ).save(session_path)
+    payload = json.loads(session_path.read_text(encoding="utf-8"))
+    assert "applied_config" in payload["results"][0]
+    payload["results"][0].pop("applied_config")
+    session_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded_session = SessionData.load(session_path)
+    loaded = loaded_session.results[0]
+    assert loaded.applied_config == session_cfg
+    assert loaded.applied_config is not loaded_session.config
+    assert changed_stages(loaded.applied_config, session_cfg) == (
+        False,
+        False,
+        False,
+    )
+
+    loaded.recompute_association(loaded.applied_config)
+    expected = analyze_image_set(img_set, session_cfg)
+    assert loaded.stats.to_dict() == expected.stats.to_dict()
 
 
 def test_gui_offscreen_smoke(tmp_path: Path):

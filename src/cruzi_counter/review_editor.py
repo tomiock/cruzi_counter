@@ -32,7 +32,12 @@ from PySide6.QtWidgets import (
 )
 from skimage.measure import regionprops
 
-from .config import DetectionConfig
+from .config import (
+    ASSOC_PARAM_FIELDS,
+    CH1_PARAM_FIELDS,
+    CH2_PARAM_FIELDS,
+    DetectionConfig,
+)
 from .io_utils import load_rgb_image, make_merged_rgb
 from .nuclear_review import review_nuclei
 from .nuclei import NucleusDetection
@@ -179,6 +184,26 @@ def _same_closed_polygons(
         return False
 
     return _matches(second) or _matches(list(reversed(second)))
+
+
+def _stage_merged_config(
+    base: DetectionConfig,
+    desired: DetectionConfig,
+    *,
+    update_ch1: bool,
+    update_ch2: bool,
+) -> DetectionConfig:
+    """Return base updated only for the stages actually applied."""
+    merged = copy.deepcopy(base)
+    for name in ASSOC_PARAM_FIELDS:
+        setattr(merged, name, getattr(desired, name))
+    if update_ch1:
+        for name in CH1_PARAM_FIELDS:
+            setattr(merged, name, getattr(desired, name))
+    if update_ch2:
+        for name in CH2_PARAM_FIELDS:
+            setattr(merged, name, getattr(desired, name))
+    return merged
 
 
 class ReviewEditor(QWidget):
@@ -626,11 +651,22 @@ class ReviewEditor(QWidget):
 
     # -------------------------------------------------------------- loading
 
+    def _field_config(self, result: ImageAnalysisResult) -> DetectionConfig:
+        """Return the config that currently governs one field."""
+        if result.applied_config is not None:
+            return result.applied_config
+        state = result.review_state
+        if state is not None:
+            return state.config
+        return self.config
+
     def _state_for(self, result: ImageAnalysisResult) -> ReviewState:
         """Return the field's review state, creating it only for a real edit."""
         state = result.review_state
         if state is None:
-            state = ReviewState.from_unreviewed(self.config, result.parasites)
+            state = ReviewState.from_unreviewed(
+                self._field_config(result), result.parasites
+            )
             result.review_state = state
         return state
 
@@ -658,10 +694,8 @@ class ReviewEditor(QWidget):
         self.results = session.results
         for result in self.results:
             state = result.review_state
-            if state is not None:
-                state.config = copy.deepcopy(self.config)
-                if bool(result.reviewed):
-                    state.update_stats(result)
+            if state is not None and bool(result.reviewed):
+                state.update_stats(result)
 
         self._channels.clear()
         self._nucleus_review.clear()
@@ -773,7 +807,7 @@ class ReviewEditor(QWidget):
         if result is None:
             self.canvas.clear_overlays()
             return
-        labels = result.ensure_nuclei_labels(self.config)
+        labels = result.ensure_nuclei_labels(self._field_config(result))
         index = self.current_index
         if (
             index not in self._nucleus_review
@@ -1044,7 +1078,8 @@ class ReviewEditor(QWidget):
         nucleus: NucleusDetection,
         points: list[tuple[float, float]],
     ) -> None:
-        labels = result.ensure_nuclei_labels(self.config)
+        cfg = self._field_config(result)
+        labels = result.ensure_nuclei_labels(cfg)
         if labels is None:
             raise ValueError("field has no label map shape")
         state = result.review_state
@@ -1066,8 +1101,8 @@ class ReviewEditor(QWidget):
         radius = math.sqrt(area / math.pi)
         if nucleus.id < 0:
             if (
-                area < self.config.border_blocker_min_area
-                or solidity < self.config.nuclei_min_solidity
+                area < cfg.border_blocker_min_area
+                or solidity < cfg.nuclei_min_solidity
                 or cv2.connectedComponents(binary, connectivity=8)[0] != 2
             ):
                 raise ValueError(
@@ -1077,7 +1112,7 @@ class ReviewEditor(QWidget):
             adjacent = cv2.dilate(binary, np.ones((3, 3), dtype=np.uint8))
             if np.any((adjacent != 0) & (labels < 0) & (labels != nucleus.id)):
                 raise ValueError("The contour would touch another border nucleus.")
-            radius = min(radius, self.config.border_blocker_max_radius_px)
+            radius = min(radius, cfg.border_blocker_max_radius_px)
         labels[labels == nucleus.id] = 0
         labels[mask] = nucleus.id
         state.validate_nucleus_territories(labels, nucleus.id)
@@ -1153,7 +1188,7 @@ class ReviewEditor(QWidget):
     ) -> bool:
         prefix = "Auto-recalculated" if automatic else "Recalculated"
         return self._run_recompute(
-            lambda res, state: state.recalculate(res, self.config),
+            lambda res, state: state.recalculate(res, self._field_config(res)),
             automatic=automatic,
             from_canvas=from_canvas,
             undo_on_change=False,
@@ -1163,7 +1198,7 @@ class ReviewEditor(QWidget):
     def relink_current(self) -> bool:
         """Recompute automatic links while preserving manual links, undoable."""
         return self._run_recompute(
-            lambda res, state: state.recalculate(res, self.config),
+            lambda res, state: state.recalculate(res, self._field_config(res)),
             automatic=False,
             from_canvas=False,
             undo_on_change=True,
@@ -1183,16 +1218,24 @@ class ReviewEditor(QWidget):
     ) -> bool:
         """Merge fresh CH1/CH2 detections and recalculate while preserving locks/edits."""
         def _merge(res: ImageAnalysisResult, state: ReviewState) -> None:
+            base_cfg = res.applied_config or state.config or self.config
+            merged_cfg = _stage_merged_config(
+                base_cfg,
+                self.config,
+                update_ch1=fresh_nuclei is not None,
+                update_ch2=fresh_parasites is not None,
+            )
+            state.config = copy.deepcopy(base_cfg)
             state.merge_redetection(
                 res,
-                self.config,
+                merged_cfg,
                 fresh_nuclei=fresh_nuclei,
                 fresh_border_nuclei=fresh_border_nuclei,
                 fresh_nuclei_labels=fresh_nuclei_labels,
                 fresh_parasites=fresh_parasites,
                 image_shape=image_shape,
             )
-            res.applied_config = copy.deepcopy(self.config)
+            res.applied_config = copy.deepcopy(merged_cfg)
 
         return self._run_recompute(
             _merge,
@@ -1211,7 +1254,6 @@ class ReviewEditor(QWidget):
         automatic: bool = False,
         from_canvas: bool = False,
         undo_on_change: bool = True,
-        always_record: bool = False,
         prefix: str = "Recalculated",
         blocked_action: str = "recalculating",
         raise_on_error: bool = False,
@@ -1253,7 +1295,7 @@ class ReviewEditor(QWidget):
             state.pending_edits = 0
             if created_state and state.is_empty():
                 result.review_state = None
-        changed = always_record or self._snapshot_differs(
+        changed = self._snapshot_differs(
             snapshot, result, result.review_state
         )
         if changed:
@@ -1275,6 +1317,7 @@ class ReviewEditor(QWidget):
         if changed:
             self.field_edited.emit()
         return True
+
     def undo(self, *, from_canvas: bool = False) -> bool:
         result = self.current_result()
         if result is None:
@@ -1314,32 +1357,6 @@ class ReviewEditor(QWidget):
         self.field_edited.emit()
         return True
 
-    def replace_current_detection(self, fresh: ImageAnalysisResult) -> None:
-        """Replace the current field with fresh detections and a clean review state."""
-        def _replace(result: ImageAnalysisResult, _state: ReviewState) -> None:
-            result.nuclei = fresh.nuclei
-            result.parasites = fresh.parasites
-            result.border_nuclei = fresh.border_nuclei
-            result.stats = fresh.stats
-            result.r_mem_px = fresh.r_mem_px
-            result.reference_info = copy.deepcopy(fresh.reference_info)
-            result.border_eval_state = fresh.border_eval_state
-            result.membrane_unknown = fresh.membrane_unknown
-            result.border_warning = fresh.border_warning
-            result.image_width = fresh.image_width
-            result.image_height = fresh.image_height
-            result.nuclei_labels = fresh.nuclei_labels
-            result.review_state = ReviewState(copy.deepcopy(self.config))
-
-        self._run_recompute(
-            _replace,
-            automatic=False,
-            from_canvas=True,
-            undo_on_change=True,
-            always_record=True,
-            prefix="Re-run auto-detect completed for",
-            raise_on_error=True,
-        )
     # ---------------------------------------------------------- snapshots
 
     def _snapshot(
@@ -1379,10 +1396,7 @@ class ReviewEditor(QWidget):
         result.border_warning = snapshot["border_warning"]
         result.image_width = snapshot["image_width"]
         result.image_height = snapshot["image_height"]
-        state = snapshot["review_state"]
-        if state is not None:
-            state.config = copy.deepcopy(self.config)
-        result.review_state = state
+        result.review_state = snapshot["review_state"]
         result.applied_config = snapshot["applied_config"]
         self._nucleus_review.pop(self.current_index, None)
 
@@ -1406,6 +1420,7 @@ class ReviewEditor(QWidget):
                 result.border_warning != snapshot["border_warning"],
                 int(result.image_width) != snapshot["image_width"],
                 int(result.image_height) != snapshot["image_height"],
+                result.applied_config != snapshot["applied_config"],
             )
         )
 

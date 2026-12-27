@@ -270,6 +270,14 @@ def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
         "overlapping-archive-runs",
         "archive-outside-image",
         "unknown-moved-parasite",
+        "unknown-moved-origin",
+        "origin-without-moved",
+        "bad-origin-shape",
+        "bad-origin-coordinate",
+        "nonfinite-origin",
+        "overflow-origin",
+        "bool-origin",
+        "origin-for-created",
     ],
 )
 def test_bad_review_payload_fails_load(tmp_path, label):
@@ -345,6 +353,30 @@ def test_bad_review_payload_fails_load(tmp_path, label):
         review["discarded_nucleus_runs"] = {"1": [[result.image_height, 0, 1]]}
     elif label == "unknown-moved-parasite":
         review["moved_parasites"] = [99]
+    elif label == "unknown-moved-origin":
+        review["moved_parasites"] = [1]
+        review["moved_parasite_origins"] = {"99": [1.0, 2.0]}
+    elif label == "origin-without-moved":
+        review["moved_parasite_origins"] = {"1": [100.0, 94.0]}
+    elif label == "bad-origin-shape":
+        review["moved_parasites"] = [1]
+        review["moved_parasite_origins"] = {"1": [100.0]}
+    elif label == "bad-origin-coordinate":
+        review["moved_parasites"] = [1]
+        review["moved_parasite_origins"] = {"1": [100.0, "x"]}
+    elif label == "nonfinite-origin":
+        review["moved_parasites"] = [1]
+        review["moved_parasite_origins"] = {"1": [100.0, float("nan")]}
+    elif label == "overflow-origin":
+        review["moved_parasites"] = [1]
+        review["moved_parasite_origins"] = {"1": [10**400, 94.0]}
+    elif label == "bool-origin":
+        review["moved_parasites"] = [1]
+        review["moved_parasite_origins"] = {"1": [True, 94.0]}
+    elif label == "origin-for-created":
+        review["created_parasites"] = [1]
+        review["moved_parasites"] = [1]
+        review["moved_parasite_origins"] = {"1": [100.0, 94.0]}
 
     with pytest.raises(ValueError, match="Review"):
         ImageAnalysisResult.from_dict(payload, cfg)
@@ -777,6 +809,213 @@ def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
     added = [p for p in loaded.parasites if int(p.id) > 5]
     assert len(added) == 1
     assert (added[0].x, added[0].y) == (300.0, 260.0)
+
+
+def test_multiple_moves_roundtrip_suppress_source_and_current_not_distant(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    result.review_state = state
+    assert state.apply(result, "move_parasite", ("parasite", 1), (112.0, 108.0))
+    first_path = tmp_path / "moved_once.json"
+    SessionData(
+        root_dir=str(tmp_path),
+        config=cfg,
+        results=[result],
+        errors=[],
+        cancelled=False,
+    ).save(first_path)
+    first_loaded = SessionData.load(first_path).results[0]
+    first_state = first_loaded.review_state
+    assert first_state is not None
+    assert first_state._moved_parasite_origins == {1: (100.0, 94.0)}
+    assert first_state.apply(
+        first_loaded, "move_parasite", ("parasite", 1), (130.0, 140.0)
+    )
+    assert first_state._moved_parasite_origins == {1: (100.0, 94.0)}
+
+    second_path = tmp_path / "moved_twice.json"
+    SessionData(
+        root_dir=str(tmp_path),
+        config=cfg,
+        results=[first_loaded],
+        errors=[],
+        cancelled=False,
+    ).save(second_path)
+    loaded = SessionData.load(second_path).results[0]
+    loaded_state = loaded.review_state
+    assert loaded_state is not None
+    assert loaded_state.to_dict()["moved_parasites"] == [1]
+    assert loaded_state.to_dict()["moved_parasite_origins"] == {
+        "1": [100.0, 94.0]
+    }
+    by_id = {int(p.id): p for p in loaded.parasites}
+    assert (by_id[1].x, by_id[1].y) == (130.0, 140.0)
+
+    loaded_state.merge_redetection(
+        loaded,
+        cfg,
+        fresh_parasites=[
+            _parasite(1, 101.0, 95.0),
+            _parasite(2, 131.0, 141.0),
+            _parasite(3, 300.0, 260.0),
+        ],
+    )
+    by_id = {int(p.id): p for p in loaded.parasites}
+    assert (by_id[1].x, by_id[1].y) == (130.0, 140.0)
+    added = [p for p in loaded.parasites if int(p.id) != 1]
+    assert [(p.x, p.y) for p in added] == [(300.0, 260.0)]
+
+
+def test_legacy_moved_id_without_origin_loads_and_dedups_only_current(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    result.parasites[0].x = 112.0
+    result.parasites[0].y = 108.0
+    payload = result.to_dict(config=cfg)
+    review = ReviewState(config=cfg).to_dict()
+    review["moved_parasites"] = [1]
+    payload["review"] = review
+    path = tmp_path / "legacy_moved.json"
+    path.write_text(
+        json.dumps({"version": 2, "results": [payload]}), encoding="utf-8"
+    )
+    loaded = SessionData.load(path).results[0]
+    loaded_state = loaded.review_state
+    assert loaded_state is not None
+    assert loaded_state._moved_parasites == {1}
+    assert loaded_state._moved_parasite_origins == {}
+    assert "moved_parasite_origins" not in loaded_state.to_dict()
+
+    loaded_state.merge_redetection(
+        loaded,
+        cfg,
+        fresh_parasites=[
+            _parasite(1, 114.0, 109.0),
+            _parasite(2, 300.0, 260.0),
+        ],
+    )
+    by_id = {int(p.id): p for p in loaded.parasites}
+    assert (by_id[1].x, by_id[1].y) == (112.0, 108.0)
+    added = [p for p in loaded.parasites if int(p.id) != 1]
+    assert [(p.x, p.y) for p in added] == [(300.0, 260.0)]
+    assert loaded_state.apply(
+        loaded, "move_parasite", ("parasite", 1), (150.0, 150.0)
+    )
+    assert loaded_state._moved_parasite_origins == {}
+
+
+def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    state = ReviewState(config=cfg)
+    result.review_state = state
+    assert state.apply(result, "add_extracellular", None, (200.0, 200.0))
+    created_id = next(iter(state.created_parasites))
+    assert state.apply(
+        result, "move_parasite", ("parasite", created_id), (240.0, 220.0)
+    )
+    assert created_id in state._moved_parasites
+    assert state._moved_parasite_origins == {}
+
+    path = tmp_path / "manual_moved.json"
+    SessionData(
+        root_dir=str(tmp_path),
+        config=cfg,
+        results=[result],
+        errors=[],
+        cancelled=False,
+    ).save(path)
+    loaded = SessionData.load(path).results[0]
+    loaded_state = loaded.review_state
+    assert loaded_state is not None
+    payload = loaded_state.to_dict()
+    assert payload["moved_parasites"] == [created_id]
+    assert "moved_parasite_origins" not in payload
+
+    loaded_state.merge_redetection(
+        loaded,
+        cfg,
+        fresh_parasites=[
+            _parasite(1, 200.0, 200.0),
+            _parasite(2, 241.0, 221.0),
+            _parasite(3, 300.0, 260.0),
+        ],
+    )
+    by_id = {int(p.id): p for p in loaded.parasites}
+    assert (by_id[created_id].x, by_id[created_id].y) == (240.0, 220.0)
+    added = [p for p in loaded.parasites if int(p.id) != created_id]
+    assert sorted((p.x, p.y) for p in added) == [
+        (200.0, 200.0),
+        (300.0, 260.0),
+    ]
+
+
+def test_delete_created_parasite_clears_move_provenance_and_roundtrips(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    state = ReviewState(config=cfg)
+    result.review_state = state
+    assert state.apply(result, "add_amastigote", None, (160.0, 170.0))
+    parasite_id = next(iter(state.created_parasites))
+    assert state.apply(
+        result, "move_parasite", ("parasite", parasite_id), (170.0, 180.0)
+    )
+    assert state._moved_parasite_origins == {}
+    assert state.apply(result, "delete", ("parasite", parasite_id))
+    assert parasite_id not in state._moved_parasites
+    assert state._moved_parasite_origins == {}
+    payload = state.to_dict()
+    assert "moved_parasites" not in payload
+    assert "moved_parasite_origins" not in payload
+    assert not state.is_empty()
+    assert ReviewState.from_dict(payload, cfg) == state
+
+
+def test_discarded_parasite_keeps_owner_across_ch1_merge_and_restores(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    result.review_state = state
+    state.recalculate(result, cfg)
+    parasite = next(p for p in result.parasites if int(p.id) == 1)
+    assert parasite.assigned_cell_id == 1 and not parasite.manual
+    assert state.apply(result, "discard", ("parasite", 1))
+    assert state._pre_discard_count_state[1] is None
+    assert parasite.assigned_cell_id == 1
+    assert parasite.count_state == "excluded_manual"
+
+    shape = (result.image_height, result.image_width)
+    fresh_nuclei = [
+        _nucleus(1, 90, 90, radius=24),
+        _nucleus(2, 400, 260, radius=20),
+    ]
+    fresh_labels = rasterize_nuclei_labels(fresh_nuclei, [], shape, cfg)
+    state.merge_redetection(
+        result,
+        cfg,
+        fresh_nuclei=fresh_nuclei,
+        fresh_border_nuclei=[],
+        fresh_nuclei_labels=fresh_labels,
+        image_shape=shape,
+    )
+    by_nid = {int(n.id): n for n in result.nuclei}
+    assert 1 in by_nid and (by_nid[1].x, by_nid[1].y) == (90.0, 90.0)
+    assert len(result.nuclei) == 2
+    kept = next(p for p in result.parasites if int(p.id) == 1)
+    assert kept.assigned_cell_id == 1
+    assert kept.count_state == "excluded_manual"
+    assert 1 in state.discarded_parasites
+
+    assert state.apply(result, "discard", ("parasite", 1))
+    assert 1 not in state.discarded_parasites
+    assert kept.assigned_cell_id == 1
+    assert kept.count_state is None
+    state.recalculate(result, cfg)
+    restored = next(p for p in result.parasites if int(p.id) == 1)
+    assert restored.assigned_cell_id == 1
+    assert restored.count_state is None
+    assert state.update_stats(result).n_amas >= 1
 
 
 def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):

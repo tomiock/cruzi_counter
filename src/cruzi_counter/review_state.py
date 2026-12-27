@@ -134,6 +134,39 @@ def _parse_discarded_nucleus_runs(
     return parsed
 
 
+def _parse_moved_parasite_origins(
+    value: Any,
+) -> dict[int, tuple[float, float]]:
+    raw = _parse_id_map(value, "moved_parasite_origins")
+    parsed: dict[int, tuple[float, float]] = {}
+    for parasite_id, point in raw.items():
+        label = f"moved_parasite_origins[{parasite_id}]"
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            raise ValueError(f"Review '{label}' must be an [x, y] point.")
+        x, y = point
+        if (
+            isinstance(x, bool)
+            or isinstance(y, bool)
+            or not isinstance(x, (int, float))
+            or not isinstance(y, (int, float))
+        ):
+            raise ValueError(
+                f"Review '{label}' coordinates must be finite numbers."
+            )
+        try:
+            fx, fy = float(x), float(y)
+        except OverflowError as exc:
+            raise ValueError(
+                f"Review '{label}' coordinates must be finite numbers."
+            ) from exc
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            raise ValueError(
+                f"Review '{label}' coordinates must be finite numbers."
+            )
+        parsed[parasite_id] = (fx, fy)
+    return parsed
+
+
 def _mask_to_runs(mask: np.ndarray) -> tuple[tuple[int, int, int], ...]:
     """Encode a binary mask as sorted non-overlapping horizontal [start, end) runs."""
     runs: list[tuple[int, int, int]] = []
@@ -335,6 +368,11 @@ class ReviewState:
     _explicit_owner_ids: set[int] = field(default_factory=set)
     # Detector parasites explicitly repositioned by the reviewer.
     _moved_parasites: set[int] = field(default_factory=set)
+    # Original detector coordinates of the first move for automatically
+    # detected/imported parasites, so CH2 merges suppress both footprints.
+    _moved_parasite_origins: dict[int, tuple[float, float]] = field(
+        default_factory=dict
+    )
     # Frozen lock state: (border_state, reason, membrane_unknown, included)
     _locked_nucleus_state: dict[int, tuple[Optional[str], Optional[str], bool, bool]] = field(
         default_factory=dict
@@ -424,6 +462,13 @@ class ReviewState:
             payload["moved_parasites"] = sorted(
                 int(v) for v in self._moved_parasites
             )
+        if self._moved_parasite_origins:
+            payload["moved_parasite_origins"] = {
+                str(int(parasite_id)): [float(x), float(y)]
+                for parasite_id, (x, y) in sorted(
+                    self._moved_parasite_origins.items()
+                )
+            }
         return payload
 
     @classmethod
@@ -522,6 +567,11 @@ class ReviewState:
             if "moved_parasites" in payload
             else set()
         )
+        moved_parasite_origins = (
+            _parse_moved_parasite_origins(payload["moved_parasite_origins"])
+            if "moved_parasite_origins" in payload
+            else {}
+        )
 
         return cls(
             config=config if config is not None else DetectionConfig(),
@@ -546,6 +596,7 @@ class ReviewState:
                 payload, "explicit_owner_parasites"
             ),
             _moved_parasites=moved_parasites,
+            _moved_parasite_origins=moved_parasite_origins,
             _locked_nucleus_state=locked_states,
             _pre_discard_count_state=pre_states,
         )
@@ -580,6 +631,7 @@ class ReviewState:
             ("manual_kind_parasites", self._manual_kind_ids),
             ("explicit_owner_parasites", self._explicit_owner_ids),
             ("moved_parasites", self._moved_parasites),
+            ("moved_parasite_origins", set(self._moved_parasite_origins)),
             (
                 "pre_discard_count_states",
                 set(self._pre_discard_count_state),
@@ -599,6 +651,22 @@ class ReviewState:
             raise ValueError(
                 "Review 'locked_nucleus_states' contains unlocked nucleus "
                 f"ID(s): {stray_locked}."
+            )
+        stray_origins = sorted(
+            set(self._moved_parasite_origins) - self._moved_parasites
+        )
+        if stray_origins:
+            raise ValueError(
+                "Review 'moved_parasite_origins' contains parasite ID(s) that "
+                f"are not moved: {stray_origins}."
+            )
+        fake_origins = sorted(
+            set(self._moved_parasite_origins) & self.created_parasites
+        )
+        if fake_origins:
+            raise ValueError(
+                "Review 'moved_parasite_origins' cannot contain created "
+                f"parasite ID(s): {fake_origins}."
             )
         stray_discarded = sorted(
             set(self._pre_discard_count_state) - self.discarded_parasites
@@ -1164,9 +1232,18 @@ class ReviewState:
         x, y = _normalize_point(payload)
         if float(parasite.x) == x and float(parasite.y) == y:
             return False
+        parasite_id = int(parasite.id)
+        if (
+            parasite_id not in self.created_parasites
+            and parasite_id not in self._moved_parasites
+        ):
+            self._moved_parasite_origins[parasite_id] = (
+                float(parasite.x),
+                float(parasite.y),
+            )
         parasite.x = x
         parasite.y = y
-        self._moved_parasites.add(int(parasite.id))
+        self._moved_parasites.add(parasite_id)
         return True
 
     def _reclassify(self, result: Any, selection: Any, kind: str) -> bool:
@@ -1480,6 +1557,7 @@ class ReviewState:
         self._manual_kind_ids.discard(object_id)
         self._explicit_owner_ids.discard(object_id)
         self._moved_parasites.discard(object_id)
+        self._moved_parasite_origins.pop(object_id, None)
         self._pre_discard_count_state.pop(object_id, None)
         self.created_parasites.discard(object_id)
         return True
@@ -2063,6 +2141,7 @@ class ReviewState:
             if (
                 pid in self._explicit_owner_ids
                 or pid in self.locked_parasites
+                or pid in self.discarded_parasites
                 or int(owner) in self.locked_nuclei
                 or (bool(parasite.manual) and pid not in self._unassigned_ids)
             ):
@@ -2348,21 +2427,20 @@ class ReviewState:
         kept_parasites = [
             copy.deepcopy(p) for p in result.parasites if int(p.id) in protected_ids
         ]
-        dedup_targets = [
-            (
-                float(kp.x),
-                float(kp.y),
-                min(
-                    16.0,
-                    max(
-                        float(new_cfg.parasite_split_min_distance),
-                        math.sqrt(max(float(kp.core_area), 1.0) / math.pi) + 2.0,
-                        6.0,
-                    ),
+        dedup_targets: list[tuple[float, float, float]] = []
+        for kp in kept_parasites:
+            radius = min(
+                16.0,
+                max(
+                    float(new_cfg.parasite_split_min_distance),
+                    math.sqrt(max(float(kp.core_area), 1.0) / math.pi) + 2.0,
+                    6.0,
                 ),
             )
-            for kp in kept_parasites
-        ]
+            dedup_targets.append((float(kp.x), float(kp.y), radius))
+            origin = self._moved_parasite_origins.get(int(kp.id))
+            if origin is not None:
+                dedup_targets.append((float(origin[0]), float(origin[1]), radius))
         next_pid = max(
             int(self._next_parasite_id),
             max((int(p.id) for p in result.parasites if int(p.id) > 0), default=0) + 1,

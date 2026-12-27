@@ -110,7 +110,9 @@ class ExcelExportWorker(QThread):
             for result in self.results:
                 state = result.review_state
                 if state is not None and state.pending_edits:
-                    state.recalculate(result, self.config)
+                    state.recalculate(
+                        result, result.applied_config or state.config or self.config
+                    )
             out = export_to_excel(self.results, self.output_path, embed_images=self.embed_images)
             self.finished_export.emit(str(out))
         except Exception as exc:
@@ -858,9 +860,16 @@ class CruziMainWindow(QMainWindow):
         prev_window_cfg = self.config
         prev_session_cfg = self.session.config if self.session else None
         prev_editor_cfg = self.editor.config
+
+        def rollback_configs() -> None:
+            self.config = prev_window_cfg
+            if self.session is not None and prev_session_cfg is not None:
+                self.session.config = prev_session_cfg
+            self.editor.config = prev_editor_cfg
+
         self._apply_widget_config()
         try:
-            self.editor.apply_redetection(
+            applied = self.editor.apply_redetection(
                 fresh_nuclei=stages.nuclei if stages is not None else None,
                 fresh_border_nuclei=stages.border_nuclei if stages is not None else None,
                 fresh_nuclei_labels=stages.nuclei_labels if stages is not None else None,
@@ -869,11 +878,11 @@ class CruziMainWindow(QMainWindow):
                 prefix="Re-detected",
             )
         except Exception as exc:
-            self.config = prev_window_cfg
-            if self.session is not None and prev_session_cfg is not None:
-                self.session.config = prev_session_cfg
-            self.editor.config = prev_editor_cfg
+            rollback_configs()
             QMessageBox.critical(self, "Re-detect Error", str(exc))
+            return
+        if not applied:
+            rollback_configs()
             return
 
         if ch1_changed or ch2_changed or assoc_changed:
