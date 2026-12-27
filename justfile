@@ -34,18 +34,8 @@ sync:
         subprocess.run([str(pip), "install", "-e", ".[dev]"], check=True)
 
 # Launch the Cruzi Counter desktop GUI
-run *args:
-    #!{{py}}
-    import os
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    venv_py = Path(".venv") / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-    python_exe = str(venv_py) if venv_py.exists() else sys.executable
-    env = os.environ.copy()
-    env["PYTHONPATH"] = "src"
-    raise SystemExit(subprocess.run([python_exe, "launcher.py", *sys.argv[1:]], env=env).returncode)
+run dir="":
+    uv run cruzi-counter {{ if dir != "" { quote(dir) } else { "" } }}
 
 # Run the automated test suite (offscreen Qt)
 test *args:
