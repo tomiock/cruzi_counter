@@ -11,10 +11,16 @@ import time
 import numpy as np
 from PIL import Image
 import pytest
-from PySide6.QtCore import QSettings, Qt, QThread
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtCore import QPointF, QSettings, Qt, QThread
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+)
 
-from cruzi_counter.associate import associate_parasites_to_cells
 from cruzi_counter.config import DetectionConfig
 from cruzi_counter.gui import (
     BatchWorker,
@@ -51,9 +57,43 @@ def _make_window(tmp_path: Path, qapp) -> CruziMainWindow:
 @pytest.fixture
 def window(tmp_path: Path, qapp):
     win = _make_window(tmp_path, qapp)
+    win.resize(1600, 1000)
+    win.show()
+    win.raise_()
+    win.activateWindow()
+    qapp.processEvents()
     yield win
     win._dirty = False
+    win.editor.stop()
     win.close()
+    qapp.processEvents()
+
+
+def _review_button(win: CruziMainWindow, name: str) -> QPushButton:
+    button = win.findChild(QPushButton, name)
+    assert button is not None, f"missing review button {name!r}"
+    return button
+
+
+def _canvas_click(win: CruziMainWindow, x: float, y: float, qapp, button=Qt.LeftButton) -> None:
+    canvas = win.editor.canvas
+    pos = canvas.mapFromScene(QPointF(float(x), float(y)))
+    QTest.mouseClick(canvas.viewport(), button, Qt.NoModifier, pos)
+    qapp.processEvents()
+
+
+def _canvas_drag(
+    win: CruziMainWindow, x1: float, y1: float, x2: float, y2: float, qapp
+) -> None:
+    canvas = win.editor.canvas
+    viewport = canvas.viewport()
+    start = canvas.mapFromScene(QPointF(float(x1), float(y1)))
+    end = canvas.mapFromScene(QPointF(float(x2), float(y2)))
+    QTest.mousePress(viewport, Qt.LeftButton, Qt.NoModifier, start)
+    qapp.processEvents()
+    QTest.mouseMove(viewport, end)
+    qapp.processEvents()
+    QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, end)
     qapp.processEvents()
 
 
@@ -105,7 +145,8 @@ def _make_result(
 ) -> ImageAnalysisResult:
     candidate = tmp_path / f"{name}_CH1.tif"
     if not candidate.exists():
-        Image.fromarray(np.zeros((80, 80, 3), dtype=np.uint8)).save(candidate)
+        height, width = image_shape or (80, 80)
+        Image.fromarray(np.zeros((height, width, 3), dtype=np.uint8)).save(candidate)
     res = ImageAnalysisResult(
         sample_id=name,
         condition="cond",
@@ -189,7 +230,7 @@ def test_autosave_named_session_writes_sidecar_not_named_file(window, tmp_path: 
     assert saved == target
     assert named.read_text(encoding="utf-8") == "SENTINEL-ORIGINAL"
     payload = json.loads(target.read_text(encoding="utf-8"))
-    assert payload["version"] == 1
+    assert payload["version"] == pipeline_module.SESSION_VERSION
     assert len(payload["results"]) == 1
 
 
@@ -276,19 +317,28 @@ def test_undo_marks_dirty_and_restores_border_and_reviewed(window, tmp_path: Pat
     )
     sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
     window._load_session_object(sess, dirty=False)
-    window.current_index = 0
-    window._push_undo()
-    res.nuclei = []
-    res.border_nuclei = []
-    res.reviewed = False
-    window._dirty = False
+    assert window._dirty is False
 
-    window._on_undo()
+    fresh = _make_result(
+        tmp_path,
+        nuclei=[_nuc(2, 50, 50)],
+        parasites=[],
+        border_nuclei=[],
+        reviewed=False,
+    )
+    window.editor.replace_current_detection(fresh)
+    assert window._dirty is True
+    assert res.reviewed is False
+    assert res.border_nuclei == []
+    assert [n.id for n in res.nuclei] == [2]
+
+    window.editor.undo()
 
     assert window._dirty is True
     assert res.reviewed is True
     assert [b.id for b in res.border_nuclei] == [-1]
     assert [n.id for n in res.nuclei] == [1]
+    assert [p.id for p in res.parasites] == [1]
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +417,7 @@ def test_open_folder_dirty_cancel_does_not_start_batch(
     assert window._worker is None
 
 
-def test_load_empty_session_resets_current_index_caches_undo_and_stats(
+def test_load_empty_session_resets_current_index_undo_and_stats(
     window, tmp_path: Path
 ):
     res = _make_result(
@@ -377,18 +427,17 @@ def test_load_empty_session_resets_current_index_caches_undo_and_stats(
     )
     sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
     window._load_session_object(sess, dirty=True)
-    window.list_images.setCurrentRow(0)
-    window._undo_stack.append(([], []))
-    window._ch1_cache = np.full((5, 5, 3), 7, dtype=np.uint8)
+    window.editor.replace_current_detection(_make_result(tmp_path, name="edited"))
+    assert window.editor.undo() is True
 
     empty = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[])
     window._load_session_object(empty, dirty=False)
 
     assert window.current_index == -1
-    assert window._undo_stack == []
-    assert window._ch1_cache is None
-    assert window._ch2_cache is None
-    assert window._ch4_cache is None
+    assert window.current_result() is None
+    assert window.editor.current_index == -1
+    assert window.editor.current_result() is None
+    assert window.editor.undo() is False
     assert window.list_images.count() == 0
     assert window.lbl_amas.text() == "0"
     assert window.lbl_cel_tot.text() == "0"
@@ -396,25 +445,26 @@ def test_load_empty_session_resets_current_index_caches_undo_and_stats(
     assert window.lbl_load.text() == "0.00"
 
 
-def test_load_second_session_clears_undo_and_stale_caches(window, tmp_path: Path):
+def test_load_second_session_clears_undo_and_stale_channels(window, tmp_path: Path):
     first = _make_result(tmp_path, name="first")
     sess1 = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[first])
     window._load_session_object(sess1, dirty=False)
-    window.list_images.setCurrentRow(0)
-    sentinel_cache = np.full((5, 5, 3), 9, dtype=np.uint8)
-    window._ch1_cache = sentinel_cache
-    window._undo_stack.append(([], []))
+    window.editor.replace_current_detection(_make_result(tmp_path, name="edited"))
+    assert window.editor.undo() is True
+    window.editor.replace_current_detection(_make_result(tmp_path, name="edited2"))
+    old_ch1 = window.editor._channels["CH1"]
 
     second = _make_result(tmp_path, name="second")
     sess2 = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[second])
     window._load_session_object(sess2, dirty=False)
 
     assert window.current_index == 0
-    assert window._undo_stack == []
+    assert window.current_result() is second
+    assert window.editor.undo() is False
     assert window.list_images.count() == 1
-    assert window._ch1_cache is not sentinel_cache
-    assert window._ch1_cache is not None
-    assert window._ch1_cache.shape == (80, 80, 3)
+    assert window.editor._channels["CH1"] is not old_ch1
+    assert window.editor._channels["CH1"] is not None
+    assert window.editor._channels["CH1"].shape == (80, 80, 3)
 
 
 # ---------------------------------------------------------------------------
@@ -433,56 +483,71 @@ def test_relink_preserves_manual_links_and_avoids_noop_undo(window, tmp_path: Pa
     assert auto.assigned_cell_id == 1 and auto.manual is False
     sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
     window._load_session_object(sess, dirty=False)
-    window.current_index = 0
-    window._undo_stack.clear()
 
-    window._on_relink_current()
-    assert manual.assigned_cell_id == 2
-    assert manual.manual is True
-    assert auto.assigned_cell_id == 2
-    assert auto.manual is False
-    assert len(window._undo_stack) == 1
+    def assigned_by_id():
+        return {int(p.id): p for p in res.parasites}
 
-    window._on_relink_current()
-    assert len(window._undo_stack) == 1
+    assert window.editor.relink_current() is True
+    by_id = assigned_by_id()
+    assert by_id[1].assigned_cell_id == 2 and by_id[1].manual is True
+    assert by_id[2].assigned_cell_id == 2 and by_id[2].manual is False
+
+    assert window.editor.relink_current() is True
+    by_id = assigned_by_id()
+    assert by_id[1].assigned_cell_id == 2 and by_id[1].manual is True
+    assert by_id[2].assigned_cell_id == 2 and by_id[2].manual is False
+    assert window.editor.undo() is True
+    by_id = assigned_by_id()
+    assert by_id[1].assigned_cell_id == 2 and by_id[1].manual is True
+    assert by_id[2].assigned_cell_id == 1 and by_id[2].manual is False
+    assert window.editor.undo() is False
 
 
 # ---------------------------------------------------------------------------
-# Ticket 09: resize recomputes association and coalesces undo
+# Ticket 09: contour edit recomputes association and coalesces undo
 # ---------------------------------------------------------------------------
 
 
-def test_resize_nucleus_recomputes_association_and_coalesces_undo(
-    window, tmp_path: Path
+def test_contour_edit_recomputes_association_and_coalesces_undo(
+    window, tmp_path: Path, qapp
 ):
-    cfg = DetectionConfig(max_cytoplasm_distance_px=20.0)
+    _review_button(window, "review_auto").setChecked(False)
+    cfg = DetectionConfig(max_cytoplasm_distance_px=10.0)
     n = _nuc(1, 100, 100, radius=40.0)
-    p = _ama(1, 100, 155, assigned=1, manual=False)
-    res = _make_result(tmp_path, nuclei=[n], parasites=[p])
+    p = _ama(1, 147, 100, assigned=1, manual=False)
+    res = _make_result(tmp_path, nuclei=[n], parasites=[p], image_shape=(200, 200))
     res.recompute_association(cfg)
     assert p.kind == "amastigote" and p.assigned_cell_id == 1
     sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
     window._load_session_object(sess, dirty=False)
-    window.current_index = 0
-    window._undo_stack.clear()
     window._dirty = False
+    canvas = window.editor.canvas
+    canvas.setFocus()
+    QTest.keyClick(canvas, Qt.Key_N)
+    qapp.processEvents()
+    _canvas_click(window, 100, 100, qapp)
+    assert canvas.selection == ("nucleus", 1)
+    contour = canvas._contours[1]
+    vx, vy = max(contour, key=lambda point: point[0])
+    _canvas_drag(window, vx, vy, 100.0, 100.0, qapp)
 
-    assert window.resize_nucleus(1, -5.0) is True
-    # Shrinking the nucleus scales the cytoplasmic reach (35 px radius -> 17.5 px);
-    # the parasite sits 20 px beyond the border, so it is now outside.
-    assert p.kind == "extracellular" and p.assigned_cell_id is None
-    assert window.resize_nucleus(1, -5.0) is True
-    assert p.kind == "extracellular" and p.assigned_cell_id is None
+    assert res.review_state is not None and res.review_state.pending_edits == 1
+    assert window.editor.recalculate() is True
+    # Moving the rightmost contour vertex shrinks the effective nucleus radius,
+    # so the parasite at distance 47 px leaves the scaled cytoplasmic reach.
+    assert res.parasites[0].kind == "extracellular"
+    assert res.parasites[0].assigned_cell_id is None
     assert res.stats.n_amas == 0 and res.stats.n_extracellular == 1
     assert window.lbl_amas.text() == "0"
     assert window.lbl_extra.text() == "1"
-    assert len(window._undo_stack) == 1
+    assert res.review_state.pending_edits == 0
 
-    window._on_undo()
+    assert window.editor.undo() is True
     assert res.nuclei[0].equiv_radius == 40.0
-    assert res.parasites[0].kind == "amastigote" and res.parasites[0].assigned_cell_id == 1
+    assert res.parasites[0].kind == "amastigote"
+    assert res.parasites[0].assigned_cell_id == 1
     assert window._dirty is True
-    assert window._undo_stack == []
+    assert window.editor.undo() is False
 
 
 # ---------------------------------------------------------------------------
@@ -520,12 +585,8 @@ def test_select_image_partial_load_failure_preserves_previous_state(
     sess = SessionData(root_dir=str(folder), config=DetectionConfig(), results=results)
     window._load_session_object(sess, dirty=False)
     window.list_images.setCurrentRow(0)
-    original_ch1 = window._ch1_cache
-    original_ch2 = window._ch2_cache
-    original_ch4 = window._ch4_cache
-    original_undo = [(copy_nuclei := [], copy_parasites := [])]
-    window._undo_stack.clear()
-    window._undo_stack.append((copy_nuclei, copy_parasites))
+    original_result = window.current_result()
+    original_channels = dict(window.editor._channels)
     warnings: list[str] = []
     monkeypatch.setattr(
         QMessageBox, "warning", lambda *_a, **_k: warnings.append(_a[2])
@@ -533,13 +594,26 @@ def test_select_image_partial_load_failure_preserves_previous_state(
 
     window.list_images.setCurrentRow(1)
 
-    assert warnings, "load failure must show QMessageBox.warning"
-    assert window.current_index == 0
-    assert window.list_images.currentRow() == 0
-    assert window._ch1_cache is original_ch1
-    assert window._ch2_cache is original_ch2
-    assert window._ch4_cache is original_ch4
-    assert window._undo_stack == original_undo
+    if corrupt_channel == "CH2":
+        assert warnings, "load failure must show QMessageBox.warning"
+        assert window.current_index == 0
+        assert window.current_result() is original_result
+        assert window.list_images.currentRow() == 0
+        assert window.editor._channels["CH1"] is original_channels["CH1"]
+        assert window.editor._channels["CH2"] is original_channels["CH2"]
+        assert window.editor._channels["CH4"] is original_channels["CH4"]
+        assert window.editor.undo() is False
+    else:
+        # CH4 is optional display data; a corrupt CH4 falls back to a merged
+        # CH1/CH2 image while CH1 and CH2 are still loaded atomically.
+        assert not warnings
+        assert window.current_index == 1
+        assert window.current_result() is sess.results[1]
+        assert window.list_images.currentRow() == 1
+        assert window.editor._channels["CH1"].shape == (60, 60, 3)
+        assert window.editor._channels["CH2"].shape == (60, 60, 3)
+        assert window.editor._channels["CH4"].shape == (60, 60, 3)
+        assert window.editor.undo() is False
 
 
 # ---------------------------------------------------------------------------
@@ -556,15 +630,12 @@ def test_redetect_error_shows_dialog_and_changes_nothing(
         parasites=[_ama(1, 45, 40, assigned=1, manual=True)],
         reviewed=True,
     )
+    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    window._load_session_object(sess, dirty=False)
     res.ch1_path = tmp_path / "missing_CH1.tif"
     res.ch2_path = tmp_path / "missing_CH2.tif"
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
-    window.session = sess
-    window.config = sess.config
-    window.current_index = 0
-    window._populate_image_list()
-    window._undo_stack.clear()
-    window._dirty = False
+    original_min_area = sess.config.nuclei_min_area
+    window.sp_nuc_min_area.setValue(350)
     errors: list[str] = []
     monkeypatch.setattr(
         QMessageBox, "critical", lambda *_a, **_k: errors.append(_a[2])
@@ -573,10 +644,12 @@ def test_redetect_error_shows_dialog_and_changes_nothing(
     window._on_redetect_current()
 
     assert errors
-    assert window._undo_stack == []
+    assert window.editor.undo() is False
     assert window._dirty is False
     assert res.reviewed is True
     assert [n.id for n in res.nuclei] == [1]
+    assert window.config is sess.config
+    assert sess.config.nuclei_min_area == original_min_area
 
 
 def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
@@ -606,25 +679,24 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
     sess = SessionData(
         root_dir=str(folder), config=DetectionConfig(), results=[res]
     )
-    window.session = sess
-    window.config = sess.config
-    window.current_index = 0
-    window._populate_image_list()
-    window._undo_stack.clear()
-    window._dirty = False
+    window._load_session_object(sess, dirty=False)
     window.sp_nuc_min_area.setValue(500)
 
     window._on_redetect_current()
 
     fresh = analyze_image_set(img_set, window._active_config())
     assert window._dirty is True
-    assert len(window._undo_stack) == 1
+    assert window.editor.current_result() is res
     assert res.reviewed is False
     assert [n.id for n in res.nuclei] == [n.id for n in fresh.nuclei]
     assert len(res.border_nuclei) == len(fresh.border_nuclei)
     assert res.stats.n_cells_total == fresh.stats.n_cells_total
     assert sess.config.nuclei_min_area == 500
     assert window.list_images.item(0).text().startswith("○")
+    assert window.editor.undo() is True
+    assert res.reviewed is True
+    assert [n.id for n in res.nuclei] == [99]
+    assert window.editor.undo() is False
 
 
 # ---------------------------------------------------------------------------
@@ -632,7 +704,7 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
 # ---------------------------------------------------------------------------
 
 
-def test_widget_config_is_pure_until_explicitly_applied(window, tmp_path: Path):
+def test_widget_config_is_pure_until_explicitly_applied(window, tmp_path: Path, qapp):
     cfg = DetectionConfig(nuclei_min_area=100, max_cytoplasm_distance_px=95.0)
     res = _make_result(
         tmp_path,
@@ -642,7 +714,6 @@ def test_widget_config_is_pure_until_explicitly_applied(window, tmp_path: Path):
     res.recompute_association(cfg)
     sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
     window._load_session_object(sess, dirty=True)
-    window.current_index = 0
 
     window.sp_nuc_min_area.setValue(275)
     window.sp_cyto_dist.setValue(12.0)
@@ -651,7 +722,11 @@ def test_widget_config_is_pure_until_explicitly_applied(window, tmp_path: Path):
     assert window.session.config.nuclei_min_area == 100
 
     window._on_relink_current()
-    window._on_canvas_left_click(10.0, 10.0)
+    canvas = window.editor.canvas
+    canvas.setFocus()
+    QTest.keyClick(canvas, Qt.Key_4)
+    qapp.processEvents()
+    _canvas_click(window, 10.0, 10.0, qapp)
     window._on_autosave()
     assert cfg.nuclei_min_area == 100
     assert cfg.max_cytoplasm_distance_px == 95.0
@@ -683,18 +758,20 @@ def test_canvas_draw_detections_uses_palette_and_dashed_uncertain_ring(
     monkeypatch.setattr(palette, "LABEL_INFECTED_COLOR", (4, 5, 6))
     monkeypatch.setattr(palette, "NUCLEUS_INFECTED_2PLUS_COLOR", (7, 8, 9))
 
-    canvas = window.canvas
+    canvas = window.editor.canvas
     canvas.draw_detections(res, show_overlays=True, show_links=True, show_numbers=True)
     items = canvas._overlay_items
+
+    polygons = [it for it in items if hasattr(it, "polygon") and hasattr(it, "pen")]
+    assert any(
+        tuple(it.pen().color().getRgb()[:3]) == (7, 8, 9) for it in polygons
+    )
 
     texts = [it for it in items if hasattr(it, "text") and callable(it.text)]
     assert any(t.text() == palette.format_nucleus_label(7, 3) for t in texts)
     assert any(tuple(t.brush().color().getRgb()[:3]) == (4, 5, 6) for t in texts)
 
     ellipses = [it for it in items if hasattr(it, "rect") and hasattr(it, "pen")]
-    assert any(
-        tuple(it.pen().color().getRgb()[:3]) == (7, 8, 9) for it in ellipses
-    )
     rings = [
         it
         for it in ellipses
@@ -860,9 +937,7 @@ def test_export_uses_deep_snapshot_and_cleans_up_worker(
     )
     res.recompute_association(DetectionConfig())
     sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
-    window.session = sess
-    window.config = sess.config
-    window.current_index = 0
+    window._load_session_object(sess, dirty=False)
 
     window._on_export_excel()
     assert started.wait(3.0)
@@ -915,63 +990,98 @@ def test_close_during_active_batch_cancels_and_waits(
 # ---------------------------------------------------------------------------
 
 
-def test_gui_added_amastigote_without_cells_becomes_extracellular(
-    window, tmp_path: Path
+def test_gui_added_amastigote_without_cells_stays_unassigned_manual(
+    window, tmp_path: Path, qapp
 ):
     res = _make_result(tmp_path, nuclei=[], parasites=[])
     sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
     window._load_session_object(sess, dirty=False)
-    window.tool_buttons["add_ama"].setChecked(True)
+    canvas = window.editor.canvas
+    canvas.setFocus()
+    QTest.keyClick(canvas, Qt.Key_4)
+    qapp.processEvents()
 
-    window._on_canvas_left_click(40.0, 40.0)
+    _canvas_click(window, 40.0, 40.0, qapp)
 
     assert len(res.parasites) == 1
     p = res.parasites[0]
-    assert p.kind == "extracellular"
+    assert p.kind == "amastigote"
+    assert p.manual is True
     assert p.assigned_cell_id is None
+    assert p.count_state == "unassigned_manual"
+    assert res.stats.n_cells_total == 0
     assert res.stats.n_amas == 0
-    assert res.stats.n_extracellular == 1
+    assert res.stats.n_extracellular == 0
 
 
-def test_gui_delete_nucleus_demotes_manual_orphan_amastigote(
-    window, tmp_path: Path
+def test_gui_discard_imported_nucleus_suspends_legacy_manual_link_and_undo_restores(
+    window, tmp_path: Path, qapp
 ):
     res = _make_result(
         tmp_path,
         nuclei=[_nuc(1, 50, 50)],
-        parasites=[_ama(1, 300, 100, assigned=1, manual=True)],
+        parasites=[_ama(1, 74, 50, assigned=1, manual=True)],
+        image_shape=(200, 200),
     )
     res.recompute_association(DetectionConfig())
+    assert res.parasites[0].assigned_cell_id == 1
+    assert res.stats.n_amas == 1
     assert res.parasites[0].kind == "amastigote"
     sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
     window._load_session_object(sess, dirty=False)
+    canvas = window.editor.canvas
+    canvas.setFocus()
+    QTest.keyClick(canvas, Qt.Key_1)
+    QTest.keyClick(canvas, Qt.Key_R, Qt.ShiftModifier)
+    qapp.processEvents()
+    _canvas_click(window, 50.0, 50.0, qapp)
+    assert canvas.selection == ("nucleus", 1)
 
-    window._on_canvas_right_click(50.0, 50.0)
+    QTest.keyClick(canvas, Qt.Key_D)
+    qapp.processEvents()
 
-    assert res.nuclei == []
-    assert res.parasites[0].kind == "extracellular"
-    assert res.parasites[0].assigned_cell_id is None
+    assert res.review_state is not None
+    assert res.review_state.discarded_nuclei == {1}
+    assert res.stats.n_cells_total == 0
+    assert res.parasites[0].kind == "amastigote"
+    assert res.parasites[0].assigned_cell_id == 1
+    assert res.parasites[0].count_state == "unassigned_manual"
     assert res.stats.n_amas == 0
-    assert res.stats.n_extracellular == 1
+    assert res.stats.n_extracellular == 0
+    assert window.editor.recalculate() is True
+    assert res.parasites[0].assigned_cell_id == 1
+    assert res.stats.n_amas == 0
 
-    window._on_undo()
+    assert window.editor.undo() is True
+    assert res.review_state is None or res.review_state.discarded_nuclei == set()
     assert [n.id for n in res.nuclei] == [1]
     assert res.parasites[0].kind == "amastigote"
     assert res.parasites[0].assigned_cell_id == 1
+    assert res.stats.n_amas == 1
 
 
 def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
-    window, tmp_path: Path
+    window, tmp_path: Path, qapp
 ):
+    Image.fromarray(np.zeros((200, 200, 3), dtype=np.uint8)).save(
+        tmp_path / "sample_CH1.tif"
+    )
     border = _nuc(-1, 5, 100, radius=20)
     border.touches_border = True
     interior = _nuc(1, 100, 100, radius=20)
     p = _ama(1, 25, 100, assigned=None, manual=False)
-    res = _make_result(tmp_path, nuclei=[interior], parasites=[p], border_nuclei=[border])
+    res = _make_result(
+        tmp_path,
+        nuclei=[interior],
+        parasites=[p],
+        border_nuclei=[border],
+        image_shape=(200, 200),
+    )
     res.recompute_association(DetectionConfig())
-    assert p.kind == "amastigote"
-    assert p.assigned_cell_id == -1
-    assert p.count_state == "excluded_border"
+    assert p.kind == "extracellular"
+    assert p.assigned_cell_id is None
+    assert p.count_state is None
+    assert res.stats.n_extracellular == 1
 
     sess_path = tmp_path / "border_session.json"
     SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res]).save(
@@ -983,19 +1093,36 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     assert lres.border_nuclei[0].id == -1
     assert lres.border_nuclei[0].touches_border is True
     lres.recompute_association(DetectionConfig())
-    assert lres.parasites[0].kind == "amastigote"
-    assert lres.parasites[0].assigned_cell_id == -1
-    assert lres.parasites[0].count_state == "excluded_border"
+    assert lres.parasites[0].kind == "extracellular"
+    assert lres.parasites[0].assigned_cell_id is None
+    assert lres.parasites[0].count_state is None
+    assert lres.stats.n_extracellular == 1
+    assert lres.nuclei_labels is not None
+    assert np.any(lres.nuclei_labels == -1)
 
     window._load_session_object(loaded, dirty=False)
-    window._push_undo()
-    lres.border_nuclei = []
-    window._on_undo()
+    canvas = window.editor.canvas
+    canvas.setFocus()
+    QTest.keyClick(canvas, Qt.Key_R)
+    qapp.processEvents()
+    _canvas_click(window, 5.0, 100.0, qapp)
+    assert canvas.selection == ("nucleus", -1)
+    QTest.keyClick(canvas, Qt.Key_D)
+    qapp.processEvents()
+    assert lres.review_state is not None
+    assert lres.review_state.discarded_nuclei == {-1}
+    assert window.editor.undo() is True
+    assert lres.review_state is None or lres.review_state.discarded_nuclei == set()
     assert [b.id for b in lres.border_nuclei] == [-1]
+    assert lres.border_nuclei[0].touches_border is True
     window._on_relink_current()
-    assert lres.parasites[0].kind == "amastigote"
-    assert lres.parasites[0].assigned_cell_id == -1
-    assert lres.parasites[0].count_state == "excluded_border"
+    lp = lres.parasites[0]
+    assert lp.kind == "extracellular"
+    assert lp.assigned_cell_id is None
+    assert lp.count_state is None
+    assert lres.stats.n_extracellular == 1
+    assert lres.nuclei_labels is not None
+    assert np.any(lres.nuclei_labels == -1)
 
 
 # ---------------------------------------------------------------------------
@@ -1039,7 +1166,6 @@ def test_relink_auto_assignment_clears_manual_flag(window, tmp_path: Path):
     res.recompute_stats_only()
     sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
     window._load_session_object(sess, dirty=False)
-    window.current_index = 0
 
     window._on_relink_current()
 
@@ -1107,16 +1233,6 @@ def test_start_batch_folder_preserves_existing_session_config(
 # ---------------------------------------------------------------------------
 
 
-def _circle_contour(
-    cx: float, cy: float, radius: float, points: int = 24
-) -> list[tuple[float, float]]:
-    angles = np.linspace(0.0, 2.0 * np.pi, points, endpoint=False)
-    return [
-        (float(cx + radius * np.cos(a)), float(cy + radius * np.sin(a)))
-        for a in angles
-    ]
-
-
 def _assert_labels_match_geometry(
     res: ImageAnalysisResult, cfg: DetectionConfig
 ) -> None:
@@ -1135,196 +1251,78 @@ def _assert_labels_match_geometry(
     assert np.array_equal(res.nuclei_labels, expected)
 
 
-def test_gui_resize_nucleus_updates_labels_before_association_and_save(
-    window, tmp_path: Path
+def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
+    window, tmp_path: Path, qapp
 ):
-    cfg = DetectionConfig()
+    Image.fromarray(np.zeros((300, 300, 3), dtype=np.uint8)).save(
+        tmp_path / "sample_CH1.tif"
+    )
+    cfg = DetectionConfig(max_cytoplasm_distance_px=10.0)
     shape = (300, 300)
-    nucleus = _nuc(1, 150, 150, radius=10.0)
-    parasite = _ama(1, 240, 150)
-    res = _make_result(
-        tmp_path, nuclei=[nucleus], parasites=[parasite], image_shape=shape
-    )
-    res.recompute_association(cfg)
-    assert parasite.kind == "extracellular"
-    assert res.stats.n_amas == 0
-    stale_labels = res.nuclei_labels.copy()
-    assert res.nuclei_labels is not None
-
-    sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
-    window._load_session_object(sess, dirty=False)
-    window.current_index = 0
-    window._undo_stack.clear()
-
-    assert window.resize_nucleus(1, 20.0) is True
-    assert nucleus.equiv_radius == pytest.approx(30.0)
-    assert parasite.kind == "amastigote" and parasite.assigned_cell_id == 1
-    assert res.stats.n_amas == 1 and res.stats.n_cells_infected == 1
-    _assert_labels_match_geometry(res, cfg)
-
-    # With the new radius but the old cached disk labels, this geometry would
-    # still be out of range; proves the label refresh is what drives the fix.
-    resized_nucleus = _nuc(1, 150, 150, radius=30.0)
-    stale_parasite = _ama(99, 240, 150)
-    stale_stats = associate_parasites_to_cells(
-        [resized_nucleus],
-        [stale_parasite],
-        cfg,
-        nuclei_labels=stale_labels,
-        border_nuclei=res.border_nuclei,
-        image_shape=shape,
-    )
-    assert stale_stats.n_amas == 0
-    assert stale_parasite.kind == "extracellular"
-
-    session_path = tmp_path / "resize_roundtrip.json"
-    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
-    loaded = SessionData.load(session_path).results[0]
-    _assert_labels_match_geometry(loaded, cfg)
-    assert np.array_equal(loaded.nuclei_labels, res.nuclei_labels)
-    loaded.recompute_association(cfg)
-    assert loaded.stats.n_amas == 1 and loaded.stats.n_cells_infected == 1
-
-
-def test_gui_move_nucleus_updates_labels_before_association_save_and_undo(
-    window, tmp_path: Path
-):
-    cfg = DetectionConfig()
-    shape = (260, 420)
-    nucleus = _nuc(1, 100, 130, radius=20.0)
-    parasite = _ama(1, 260, 130)
-    res = _make_result(
-        tmp_path, nuclei=[nucleus], parasites=[parasite], image_shape=shape
-    )
-    res.recompute_association(cfg)
-    assert parasite.kind == "extracellular"
-    assert res.stats.n_amas == 0
-    stale_labels = res.nuclei_labels.copy()
-
-    sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
-    window._load_session_object(sess, dirty=False)
-    window.current_index = 0
-    window._undo_stack.clear()
-
-    assert window.move_item("nucleus", 1, 200, 130) is True
-    assert nucleus.x == pytest.approx(200.0)
-    assert parasite.kind == "amastigote" and parasite.assigned_cell_id == 1
-    assert res.stats.n_amas == 1 and res.stats.n_cells_infected == 1
-    _assert_labels_match_geometry(res, cfg)
-    assert res.nuclei_labels[130, 200] == 1
-    assert res.nuclei_labels[130, 100] == 0
-
-    moved_nucleus = _nuc(1, 200, 130, radius=20.0)
-    stale_parasite = _ama(99, 260, 130)
-    stale_stats = associate_parasites_to_cells(
-        [moved_nucleus],
-        [stale_parasite],
-        cfg,
-        nuclei_labels=stale_labels,
-        border_nuclei=res.border_nuclei,
-        image_shape=shape,
-    )
-    assert stale_stats.n_amas == 0
-    assert stale_parasite.kind == "extracellular"
-
-    session_path = tmp_path / "move_roundtrip.json"
-    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
-    loaded = SessionData.load(session_path).results[0]
-    _assert_labels_match_geometry(loaded, cfg)
-    assert np.array_equal(loaded.nuclei_labels, res.nuclei_labels)
-    loaded.recompute_association(cfg)
-    assert loaded.stats.n_amas == 1 and loaded.stats.n_cells_infected == 1
-
-    window._on_undo()
-    assert res.nuclei[0].x == pytest.approx(100.0)
-    assert res.parasites[0].kind == "extracellular"
-    _assert_labels_match_geometry(res, cfg)
-    assert res.nuclei_labels[130, 200] == 0
-    assert res.nuclei_labels[130, 100] == 1
-
-
-def test_gui_add_and_delete_nucleus_refresh_labels_and_session_roundtrip(
-    window, tmp_path: Path
-):
-    cfg = DetectionConfig()
-    shape = (300, 300)
-    existing = _nuc(1, 150, 150, radius=20.0)
-    parasite = _ama(1, 50, 50)
+    existing = _nuc(1, 220, 150, radius=20.0)
+    parasite = _ama(1, 110, 150)
     res = _make_result(
         tmp_path, nuclei=[existing], parasites=[parasite], image_shape=shape
     )
     res.recompute_association(cfg)
     assert parasite.kind == "extracellular"
-    assert res.stats.n_amas == 0
-
+    auto_check = window.findChild(QCheckBox, "review_auto")
+    if auto_check is not None:
+        auto_check.setChecked(False)
     sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
     window._load_session_object(sess, dirty=False)
-    window.current_index = 0
-    window._undo_stack.clear()
 
-    window.tool_buttons["add_nuc"].setChecked(True)
-    window._on_canvas_left_press(60.0, 50.0)
-    window._on_canvas_left_release(60.0, 50.0)
-    assert [n.id for n in res.nuclei] == [1, 2]
-    added = res.nuclei[-1]
-    assert added.x == pytest.approx(60.0) and added.y == pytest.approx(50.0)
+    canvas = window.editor.canvas
+    canvas.setFocus()
+    QTest.keyClick(canvas, Qt.Key_N)
+    qapp.processEvents()
+    for x, y in ((60, 100), (140, 150), (60, 200)):
+        _canvas_click(window, x, y, qapp)
+    _canvas_click(window, 62, 102, qapp)
+    assert not canvas.has_gesture
+
+    drawn = max(res.nuclei, key=lambda nucleus: nucleus.id)
+    assert drawn.id == 2
+    _assert_labels_match_geometry(res, cfg)
+    assert res.nuclei_labels[150, 110] == 2
+    assert res.stats.n_cells_total == 2
+    assert window.editor.recalculate() is True
     assert parasite.kind == "amastigote" and parasite.assigned_cell_id == 2
-    assert res.stats.n_amas == 1 and res.stats.n_cells_infected == 1
+    assert res.stats.n_amas == 1
+
+    QTest.keyClick(canvas, Qt.Key_N)
+    qapp.processEvents()
+    _canvas_click(window, drawn.x, drawn.y, qapp)
+    assert canvas.selection == ("nucleus", drawn.id)
+    contour = [(float(px), float(py)) for px, py in drawn.contour_xy]
+    vx, vy = max(contour, key=lambda point: point[0])
+    _canvas_drag(window, vx, vy, 80.0, 150.0, qapp)
+
+    updated = [(float(px), float(py)) for px, py in drawn.contour_xy]
+    assert updated != contour
+    assert min(
+        (px - 80.0) ** 2 + (py - 150.0) ** 2 for px, py in updated
+    ) <= 4.0
     _assert_labels_match_geometry(res, cfg)
-    assert res.nuclei_labels[50, 60] == 2
-
-    session_path = tmp_path / "add_roundtrip.json"
-    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
-    loaded = SessionData.load(session_path).results[0]
-    _assert_labels_match_geometry(loaded, cfg)
-    assert np.array_equal(loaded.nuclei_labels, res.nuclei_labels)
-    loaded.recompute_association(cfg)
-    assert loaded.stats.n_amas == 1 and loaded.stats.n_cells_infected == 1
-
-    window._on_canvas_right_click(75.0, 65.0)
-    assert [n.id for n in res.nuclei] == [1]
-    assert parasite.kind == "extracellular"
-    assert res.stats.n_amas == 0
-    _assert_labels_match_geometry(res, cfg)
-    assert np.all(res.nuclei_labels != 2)
-
-
-def test_gui_nucleus_contour_helpers_stay_synced_with_labels(
-    window, tmp_path: Path
-):
-    cfg = DetectionConfig()
-    shape = (260, 320)
-    nucleus = _nuc(1, 100, 100, radius=20.0)
-    nucleus.contour_xy = _circle_contour(100.0, 100.0, 20.0)
-    original_contour = list(nucleus.contour_xy)
-    res = _make_result(tmp_path, nuclei=[nucleus], image_shape=shape)
-    res.recompute_association(cfg)
-    window._load_session_object(
-        SessionData(root_dir=str(tmp_path), config=cfg, results=[res]),
-        dirty=False,
-    )
-    window.current_index = 0
-    window._undo_stack.clear()
-
-    assert window.resize_nucleus(1, 10.0) is True
-    for (ox, oy), (nx, ny) in zip(original_contour, nucleus.contour_xy):
-        assert nx == pytest.approx(100.0 + (ox - 100.0) * 1.5)
-        assert ny == pytest.approx(100.0 + (oy - 100.0) * 1.5)
-    _assert_labels_match_geometry(res, cfg)
-
-    resized_contour = list(nucleus.contour_xy)
-    assert window.move_item("nucleus", 1, 130, 110) is True
-    for (ox, oy), (nx, ny) in zip(resized_contour, nucleus.contour_xy):
-        assert nx == pytest.approx(ox + 30.0)
-        assert ny == pytest.approx(oy + 10.0)
-    _assert_labels_match_geometry(res, cfg)
+    assert res.nuclei_labels[150, 110] == 0
+    assert res.nuclei_labels[150, 68] == 2
+    assert window.editor.recalculate() is True
+    assert parasite.kind == "extracellular" and parasite.assigned_cell_id is None
+    assert res.stats.n_amas == 0 and res.stats.n_extracellular == 1
 
     session_path = tmp_path / "contour_roundtrip.json"
     SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
     loaded = SessionData.load(session_path).results[0]
-    assert loaded.nuclei[0].contour_xy is not None
-    assert len(loaded.nuclei[0].contour_xy) == len(nucleus.contour_xy)
     _assert_labels_match_geometry(loaded, cfg)
+    assert loaded.nuclei_labels[150, 110] == 0
+    assert loaded.nuclei_labels[150, 68] == 2
+    assert loaded.nuclei_labels[150, 220] == 1
+    loaded_drawn = next(n for n in loaded.nuclei if n.id == 2)
+    assert loaded_drawn.contour_xy is not None
+    assert len(loaded_drawn.contour_xy) == len(drawn.contour_xy)
+    assert loaded.parasites[0].kind == "extracellular"
+    loaded.recompute_association(cfg)
+    assert loaded.stats.n_amas == 0 and loaded.stats.n_extracellular == 1
 
 
 def test_direct_geometry_mutation_is_detected_and_repairs_labels(

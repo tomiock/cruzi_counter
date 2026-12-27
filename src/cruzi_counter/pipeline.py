@@ -32,6 +32,7 @@ from .nuclei import (
 )
 from .overlay import render_overlay
 from .parasites import ParasiteDetection, detect_parasites
+from .review_state import ReviewState
 
 
 def _put_varint(value: int, out: bytearray) -> None:
@@ -157,6 +158,9 @@ class ImageAnalysisResult:
     border_eval_state: str = ""
     membrane_unknown: bool = False
     border_warning: Optional[str] = None
+    # Lazy: unreviewed and legacy-v1 results keep None. Reviewed results own
+    # the authoritative decisions and derived counts for this field.
+    review_state: Optional[ReviewState] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -292,6 +296,8 @@ class ImageAnalysisResult:
         }
         if self.nuclei_labels is not None:
             payload["label_map"] = pack_label_map(self.nuclei_labels)
+        if self.review_state is not None:
+            payload["review"] = self.review_state.to_dict()
         return payload
 
     @classmethod
@@ -320,6 +326,10 @@ class ImageAnalysisResult:
                 image_height = int(nuclei_labels.shape[0])
             if image_width <= 0:
                 image_width = int(nuclei_labels.shape[1])
+        review_payload = d.get("review")
+        review_state = None
+        if review_payload is not None:
+            review_state = ReviewState.from_dict(review_payload, config)
         res = cls(
             sample_id=d["sample_id"],
             condition=d["condition"],
@@ -342,12 +352,17 @@ class ImageAnalysisResult:
             membrane_unknown=bool(d.get("membrane_unknown", False)),
             border_warning=d.get("border_warning"),
         )
-        res.recompute_stats_only(config)
+        if review_state is not None:
+            review_state.validate_against(res)
+            res.review_state = review_state
+            review_state.update_stats(res)
+        else:
+            res.recompute_stats_only(config)
         return res
 
 
-SESSION_VERSION = 1
-SUPPORTED_SESSION_VERSIONS = (SESSION_VERSION,)
+SESSION_VERSION = 2
+SUPPORTED_SESSION_VERSIONS = (1, SESSION_VERSION)
 
 
 @dataclass

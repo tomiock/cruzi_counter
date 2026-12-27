@@ -11,7 +11,7 @@ It automates the tedious counting step (nuclei, individual amastigotes even in d
 - **Automatic Nuclei Counting (`CH1`):** Corrects microscope lens vignetting (recovering dim corner nuclei), splits touching nuclei, and automatically excludes cells partially cut off at the image borders.
 - **Automatic Parasite Counting & Flagellum Detection (`CH2`):** Separates compact round **amastigotes** from flagellated **trypomastigotes**, splits dense 24 hpi intracellular clusters into individual parasites, and works regardless of fluorophore color (green GFP/FITC or red mCherry/RFP).
 - **Conservative Infection Assignment:** Links amastigotes to their nearest interior host nucleus while avoiding false-positive "over-infections" and flagging borderline parasites with a dashed white ring for quick visual review.
-- **Interactive Verification GUI:** Zoom/pan, toggle `CH1`/`CH2`/`CH4` views, boost channel brightness, click once to flip a parasite's classification, add/delete missed cells or parasites, undo (`Ctrl+Z`), and save/resume work anytime.
+- **Interactive Verification GUI:** Zoom/pan, toggle `CH1`/`CH2`/`CH4` views, boost channel brightness, right-click radial actions to reclassify, exclude, discard, lock or delete marks, undo (`Ctrl+Z`), and save/resume work anytime.
 - **Formatted Excel Export (`.xlsx`):** Produces one sheet per experimental condition (`Nº amas`, `Nº tripos`, `Total`, `Uninfected`, `With 1 ama`, `With 2 or more ama`, `Total Cells`, `% Infected`, `Amas / Inf. Cell`, live Excel formulas, and optional side-by-side `Foto original` + `Conteo` images) plus a cross-condition `Summary` sheet.
 - **Runs on a Standard Windows Laptop:** Pure traditional computer vision on CPU (~1 second per image; no GPU required).
 
@@ -97,7 +97,7 @@ When finished, share the entire **`dist\CruziCounter\`** folder (zipped) with th
 3. Wait for the progress bar to finish (~1–2 seconds per image on a normal CPU laptop).
 
 ### Step 2 — Visually Verify & Correct Infections
-Select any image in the left-hand list to inspect it in the center viewer.
+Select any image in the left-hand list to inspect it in the center viewer. The **Review** and **Counts** panels stay in sync with that field; counts refresh after recalculation.
 
 #### Color Legend on the Image
 | Visual Marker | Meaning |
@@ -110,32 +110,43 @@ Select any image in the left-hand list to inspect it in the center viewer.
 | **Orange circle** | Extracellular / floating parasite, or parasite near a border-excluded cell |
 | **Dashed white ring** | **Borderline parasite** — flagged for quick human verification |
 
-#### Editing Tools & Shortcuts
+#### Radial Actions & Shortcuts
+Right-click a nucleus, parasite, empty image area or overlap to open the radial actions menu. **Left-click** an action to choose it; the chosen action stays **armed** (the cursor shows its icon) until you press **`Esc`** or choose another action. Apply an armed action with a **Left-click** on its target.
+
 | Action | Shortcut / Mouse |
 |---|---|
-| **Verify / Move** *(default tool)* | Press `V`: **Left-Click** a parasite to cycle (`Amastigote` → `Trypomastigote` → `Extracellular`), or **Left-Click & Drag** any parasite or nucleus to move it |
-| **Re-link Parasite to a Different Cell** | Press `L`, then **Click-and-Drag** (or **Click** parasite, then **Click** target nucleus); press `Esc` to cancel |
-| **Resize Any Nucleus Radius** | Hover over the nucleus and use **`Ctrl + Scroll Wheel`** (or press **`[`** to shrink / **`]`** to grow) |
-| **Add missed Nucleus** | Press `N`, then **Click-and-Drag** outward to draw its exact radius (or single-click for default size) |
-| **Add missed Amastigote** | Press `A`, then **Left-Click** on the parasite |
-| **Add missed Trypomastigote** | Press `T`, then **Left-Click** on the parasite |
-| **Delete** any false-positive parasite or nucleus | **Right-Click** on it (or press `X` and Left-Click) |
-| **Undo last edit** | `Ctrl + Z` |
-| **Zoom in / out** | Mouse scroll wheel |
-| **Pan image** | Hold `Shift` + Left-Drag (or Middle-Click Drag) |
-| **Fit image to window** | `F` |
-| **Switch channels / boost dim signal** | Use the **View** dropdown (`Merged CH4` / `Nuclei CH1` / `Parasites CH2`) and **CH1 / CH2 Gain** sliders at the bottom |
-| **Mark image Reviewed & jump to next** | `Space` (or use `←` / `→` arrow keys to browse) |
+| **Review / select** *(default mode)* | `Shift+R`; **Left-click** selects a nucleus or parasite and opens its radial actions on **Right-click** |
+| **Nuclei contour tool** | `N`: **Left-click** inside a nucleus to edit its contour, outside to start drawing a new nucleus contour, or on a contour edge to insert a vertex; **drag** a vertex to move it, drag between two nuclei to merge; **Enter** or click the start point closes a contour; **`Esc`** cancels |
+| **Draw estimated territory** | Choose **Territory** from a nucleus radial menu (or draw territory when armed) |
+| **Move a parasite** | Choose **Move** from its radial menu, then **Left-click** its new center (or drag it when the move tool is active) |
+| **Switch parasite class** | Right-click it and choose **Switch to amastigote / trypomastigote / extracellular** |
+| **Add a parasite** | Right-click empty image area and choose **Add amastigote / trypomastigote / extracellular here**, or press `4` / `5` / `6` and click the image |
+| **Assign / unassign amastigote to a nucleus** | In Combined view (`3`), choose **Assign** (`A`) then click the target nucleus, or **Unassign** (`Shift+A`) on the amastigote |
+| **Exclude a nucleus** | Choose **Exclude** (`E`) or press `E` then click the nucleus; repeat to remove the exclusion |
+| **Discard / restore a detection** | Choose **Discard** (`D`) then click the nucleus or parasite; discarded marks stay visible and can be restored by repeating **D** |
+| **Lock / unlock a mark** | Choose **Lock** (`K`); in the CH1 nuclei view `K` locks nucleus geometry, in the combined view it locks the nucleus and its owned parasites |
+| **Delete an added mark** | Choose **Delete** (`Del`) or press `Del` then click a nucleus or parasite you added manually; detector marks are discarded, not deleted |
+| **Undo last edit** | `Ctrl+Z` (or the **Undo** button; undo is per field) |
+| **Recalculate counts** | `R` or the **Recalculate** button; **Auto recalculate** runs after 8 edits or 1.5 s and pauses during gestures/menus |
+| **Zoom in / out** | Mouse scroll wheel (anchored at the cursor) |
+| **Pan image** | Hold **Space** + Left-Drag, or Middle-Click Drag |
+| **Fit image to window / actual size** | `F` fits; `Shift+F` shows 1:1 pixels |
+| **Marks visibility / loupe** | Tap `V` to hide or show overlays; hold `V` for a magnifier lens without marks |
+| **Switch channels** | View dropdown or `1` CH1 nuclei, `2` CH2 parasites, `3` CH4 combined |
+| **Boost dim signal** | **CH1 Gain** and **CH2 Gain** sliders (50–350%, default 100%; display-only, does not alter image data) |
+| **Overlays** | `L` toggles parasite-to-nucleus links; `S` toggles the segmented border of the selected nucleus |
+| **Mark Reviewed & jump to next** | Click **Mark Reviewed & Next** or press `Ctrl+Enter`; use `←` / `→` to browse fields |
+| **Save / Export / Close** | `Ctrl+S` saves the session; `Ctrl+E` exports Excel; `Esc` cancels the active gesture/menu or an active batch; closing prompts for unsaved changes |
 
 > **Tip:** Remember that cells partially cut off by the image borders are automatically excluded (along with their surrounding parasites) so `% Infected` stays unbiased.
 
 ### Step 3 — Auto-Save & Manual Save Anytime
 - **Automatic backup:** The app **auto-saves every 10 minutes** (and on window close) whenever you have unsaved edits—writing a sidecar `<session>.autosave.json` file when working from a named session (never overwriting the named session file), or `cruzi_autosave.json` in your application data folder when no session file is named.
-- Press **`Ctrl + S`** (or click **Save Session**) anytime to save a named `.json` session file containing all counts and manual corrections.
+- Press **`Ctrl + S`** (or click **Save Session**) anytime to save a named `.json` session file containing all counts, manual corrections and review decisions.
 - Later, click **Load Session** to resume exactly where you left off.
 
 ### Step 4 — Export Results to Excel
-1. Press **`Ctrl + E`** (or click **Export Excel (.xlsx)**).
+1. Press **`Ctrl + E`** (or click **Export Excel (.xlsx)**). Pending review edits are resolved before the export snapshot is taken.
 2. Choose a filename (e.g., `experiment_results.xlsx`).
 3. Choose whether to embed side-by-side **Original + Annotated (`Conteo`)** images inside the Excel sheets:
    - **Yes:** Full visual report (larger file, takes ~20–60s for 100+ images).

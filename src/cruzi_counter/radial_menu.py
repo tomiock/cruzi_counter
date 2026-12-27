@@ -1,8 +1,8 @@
-"""Circular radial action menu for the disposable contour prototype.
+"""Circular radial action menu for field review.
 
     RadialMenu(parent, anchor, actions, dismiss, *, center_label=..., targets=(), hint='')
 
-``actions``/``targets`` are ``(object_name, label, callback)`` tuples; menu is a child of ``parent`` (canvas viewport), disc centred on ``anchor`` (parent coords), clamped inside ``parent.rect()``. Delete actions go to an outer orbit below the disc; parasite classes stay adjacent at ring top. Targets are explicit overlap pills above the disc, first = proposed; ``dismiss`` runs once before closing without an action and before any action/target callback so canvas clears menu state first. Plain round QPushButton stylesheet buttons with SVG icons; labels tooltip/accessibility only; NoFocus + WA_ShowWithoutActivating keeps canvas focus. Ring buttons expose ``iconKind`` and lock ``lockState`` ("locked"/"unlocked"); centre/hint QLabels ``prototype_radial_center`` / ``prototype_radial_hint``. Mouse hover uses one in-window label ``prototype_radial_hover_label`` (native QToolTips are swallowed) and ``hover_at(parent_pos)`` / ``activate_at(parent_pos)`` mirror it for forwarded parent-coordinate gestures.
+``actions``/``targets`` are ``(object_name, label, callback)`` tuples; menu is a child of ``parent`` (canvas viewport), disc centred on ``anchor`` (parent coords), clamped inside ``parent.rect()``. Delete actions go to an outer orbit below the disc; parasite classes stay adjacent at ring top. Targets are explicit overlap pills above the disc, first = proposed; ``dismiss`` runs once before closing without an action and before any action/target callback so canvas clears menu state first. Plain round QPushButton stylesheet buttons with SVG icons; labels tooltip/accessibility only; NoFocus + WA_ShowWithoutActivating keeps canvas focus. Ring buttons expose ``iconKind`` and lock ``lockState`` ("locked"/"unlocked"); centre/hint QLabels ``review_radial_center`` / ``review_radial_hint``. Mouse hover uses one in-window label ``review_radial_hover_label`` (native QToolTips are swallowed) and ``hover_at(parent_pos)`` / ``activate_at(parent_pos)`` mirror it for forwarded parent-coordinate gestures.
 """
 
 from __future__ import annotations
@@ -25,19 +25,19 @@ _SECTOR_GAP_DEG = 3.0
 _SECTOR_HALF = math.radians(180.0 / 8.0 - _SECTOR_GAP_DEG / 2.0)
 
 _STYLE = """
-#prototype_radial_menu QPushButton[role="ring"] { background: rgba(27,40,53,238); border: 1px solid rgba(96,136,162,228); border-radius: {R}px; padding: 0px; }
-#prototype_radial_menu QPushButton[role="ring"]:hover, #prototype_radial_menu QPushButton[role="ring"][menuHover="true"] { background: rgba(42,68,88,248); border: 1px solid rgb(112,236,255); }
-#prototype_radial_menu QPushButton[role="ring"]:pressed { background: rgba(64,106,134,252); border: 1px solid rgb(112,236,255); }
-#prototype_radial_menu QPushButton[role="ring"][danger="true"] { background: rgba(46,26,30,236); border: 1px solid rgba(188,96,96,230); }
-#prototype_radial_menu QPushButton[role="ring"][danger="true"]:hover, #prototype_radial_menu QPushButton[role="ring"][danger="true"][menuHover="true"] { background: rgba(72,36,42,246); border: 1px solid rgb(255,158,146); }
-#prototype_radial_menu QPushButton[role="ring"][shape="sector"], #prototype_radial_menu QPushButton[role="ring"][shape="sector"]:hover, #prototype_radial_menu QPushButton[role="ring"][shape="sector"]:pressed { background: transparent; border: none; }
-#prototype_radial_menu QPushButton[role="target"] { background: rgba(26,38,50,246); color: #eaf7ff; border: 1px solid rgba(96,136,162,230); border-radius: 12px; padding: 0px 8px; font-size: 11px; }
-#prototype_radial_menu QPushButton[role="target"]:hover, #prototype_radial_menu QPushButton[role="target"][menuHover="true"] { background: rgba(40,58,74,252); border: 1px solid rgb(112,226,246); }
-#prototype_radial_menu QPushButton[role="target"][proposed="true"] { background: rgba(56,46,30,248); color: #ffde96; border: 1px solid rgb(216,166,74); font-weight: 700; }
-#prototype_radial_menu QPushButton[role="target"][proposed="true"]:hover, #prototype_radial_menu QPushButton[role="target"][proposed="true"][menuHover="true"] { background: rgba(74,60,38,252); border: 1px solid rgb(255,232,168); }
-#prototype_radial_center { color: #ffffff; font-weight: 700; font-size: 12px; background: transparent; }
-#prototype_radial_hint { color: rgba(178,204,220,238); font-size: 9px; background: transparent; }
-#prototype_radial_hover_label { background: rgba(14,20,28,248); color: #eaf7ff; border: 1px solid rgba(120,186,218,220); border-radius: 4px; padding: 2px 6px; font-size: 11px; }
+#review_radial_menu QPushButton[role="ring"] { background: rgba(27,40,53,238); border: 1px solid rgba(96,136,162,228); border-radius: {R}px; padding: 0px; }
+#review_radial_menu QPushButton[role="ring"]:hover, #review_radial_menu QPushButton[role="ring"][menuHover="true"] { background: rgba(42,68,88,248); border: 1px solid rgb(112,236,255); }
+#review_radial_menu QPushButton[role="ring"]:pressed { background: rgba(64,106,134,252); border: 1px solid rgb(112,236,255); }
+#review_radial_menu QPushButton[role="ring"][danger="true"] { background: rgba(46,26,30,236); border: 1px solid rgba(188,96,96,230); }
+#review_radial_menu QPushButton[role="ring"][danger="true"]:hover, #review_radial_menu QPushButton[role="ring"][danger="true"][menuHover="true"] { background: rgba(72,36,42,246); border: 1px solid rgb(255,158,146); }
+#review_radial_menu QPushButton[role="ring"][shape="sector"], #review_radial_menu QPushButton[role="ring"][shape="sector"]:hover, #review_radial_menu QPushButton[role="ring"][shape="sector"]:pressed { background: transparent; border: none; }
+#review_radial_menu QPushButton[role="target"] { background: rgba(26,38,50,246); color: #eaf7ff; border: 1px solid rgba(96,136,162,230); border-radius: 12px; padding: 0px 8px; font-size: 11px; }
+#review_radial_menu QPushButton[role="target"]:hover, #review_radial_menu QPushButton[role="target"][menuHover="true"] { background: rgba(40,58,74,252); border: 1px solid rgb(112,226,246); }
+#review_radial_menu QPushButton[role="target"][proposed="true"] { background: rgba(56,46,30,248); color: #ffde96; border: 1px solid rgb(216,166,74); font-weight: 700; }
+#review_radial_menu QPushButton[role="target"][proposed="true"]:hover, #review_radial_menu QPushButton[role="target"][proposed="true"][menuHover="true"] { background: rgba(74,60,38,252); border: 1px solid rgb(255,232,168); }
+#review_radial_center { color: #ffffff; font-weight: 700; font-size: 12px; background: transparent; }
+#review_radial_hint { color: rgba(178,204,220,238); font-size: 9px; background: transparent; }
+#review_radial_hover_label { background: rgba(14,20,28,248); color: #eaf7ff; border: 1px solid rgba(120,186,218,220); border-radius: 4px; padding: 2px 6px; font-size: 11px; }
 """
 
 _GLYPHS = {
@@ -73,7 +73,7 @@ _BADGES = {
 
 def _icon_spec(name: str, label: str) -> tuple[str, str | None]:
     """Map a stable action identifier to (glyph_kind, optional_badge)."""
-    command = name.removeprefix("prototype_radial_")
+    command = name.removeprefix("review_radial_")
     if command == "delete":
         return ("delete", None)
     if command == "lock":
@@ -146,7 +146,7 @@ _RING_SLOT = {
 
 
 def _ring_slot(name: str) -> int:
-    command = name.removeprefix("prototype_radial_")
+    command = name.removeprefix("review_radial_")
     if command.startswith(("add_", "reclassify_")):
         command = command.rsplit("_", 1)[-1]
     return _RING_SLOT[command]
@@ -233,7 +233,7 @@ class RadialMenu(QWidget):
                  dismiss: Callable[[], None], *, center_label: str,
                  targets: Sequence[Action] = (), hint: str = "") -> None:
         super().__init__(parent)
-        self.setObjectName("prototype_radial_menu")
+        self.setObjectName("review_radial_menu")
         for attribute, value in (
             (Qt.WA_TranslucentBackground, True), (Qt.WA_NoSystemBackground, True),
             (Qt.WA_ShowWithoutActivating, True),
@@ -255,7 +255,7 @@ class RadialMenu(QWidget):
 
         ring, deletes = [], []
         for action in actions:
-            if action[0] == "prototype_radial_delete":
+            if action[0] == "review_radial_delete":
                 deletes.append(action)
             else:
                 ring.append((_ring_slot(action[0]), action))
@@ -317,13 +317,13 @@ class RadialMenu(QWidget):
     def _build_hover_label(self) -> None:
         parent = self.parentWidget() or self
         label = QLabel(parent)
-        label.setObjectName("prototype_radial_hover_label")
+        label.setObjectName("review_radial_hover_label")
         label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         label.setAttribute(Qt.WA_ShowWithoutActivating, True)
         label.setFocusPolicy(Qt.NoFocus)
         label.setAlignment(Qt.AlignCenter)
         label.setStyleSheet(
-            "#prototype_radial_hover_label { background: rgba(14,20,28,248); "
+            "#review_radial_hover_label { background: rgba(14,20,28,248); "
             "color: #eaf7ff; border: 1px solid rgba(120,186,218,220); "
             "border-radius: 4px; padding: 2px 6px; font-size: 11px; }"
         )
@@ -485,7 +485,7 @@ class RadialMenu(QWidget):
 
         center_size = max(38, int(round(self._center_r * 2.0 - 4.0)))
         center = QLabel(self._center_text, self)
-        center.setObjectName("prototype_radial_center")
+        center.setObjectName("review_radial_center")
         center.setAlignment(Qt.AlignCenter)
         center.setFocusPolicy(Qt.NoFocus)
         center.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -500,7 +500,7 @@ class RadialMenu(QWidget):
             hint_w = max(44, int(round(min(2.0 * clear_r - 14.0, 136.0))))
             hint_h = max(20, int(round(min(36.0, self._ring_r - btn_r - 24.0))))
             hint = QLabel(self._hint_text, self)
-            hint.setObjectName("prototype_radial_hint")
+            hint.setObjectName("review_radial_hint")
             hint.setAlignment(Qt.AlignCenter)
             hint.setWordWrap(True)
             hint.setFocusPolicy(Qt.NoFocus)

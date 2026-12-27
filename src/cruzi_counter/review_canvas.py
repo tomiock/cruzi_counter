@@ -1,4 +1,4 @@
-"""Disposable contour-editing canvas prototype (no persistence, no production state)."""
+"""Zoomable review canvas with contour editing, overlays and radial actions."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QColor,
     QCursor,
     QFont,
+    QImage,
     QPainter,
     QPainterPath,
     QPen,
@@ -26,15 +27,16 @@ from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsPathItem,
+    QGraphicsPixmapItem,
     QGraphicsPolygonItem,
+    QGraphicsScene,
     QGraphicsView,
     QWidget,
 )
 
 from . import palette
-from .gui import ImageCanvasView
-from .prototype_nuclear_review import compact_polygon
-from .prototype_radial import RadialMenu, _make_icon
+from .nuclear_review import compact_polygon
+from .radial_menu import RadialMenu, _make_icon
 
 _DRAG_THRESHOLD_PX = 4.0
 _HANDLE_RADIUS_PX = 5.0
@@ -333,8 +335,8 @@ class _DragState:
     active: bool = False
 
 
-class ContourCanvas(ImageCanvasView):
-    """ImageCanvasView variant with compact contour selection, editing and radial actions.
+class ContourCanvas(QGraphicsView):
+    """Zoomable, pannable review canvas with compact contour selection, editing and radial actions.
 
     Review hits use the exact segmented raster label for interiors (with a small
     screen-pixel halo at visible contours); a parasite within 9 view pixels wins,
@@ -353,6 +355,18 @@ class ContourCanvas(ImageCanvasView):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self.setObjectName("review_canvas")
+        self.setScene(QGraphicsScene(self))
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setBackgroundBrush(QBrush(QColor(18, 20, 24)))
+        self.setMouseTracking(True)
+        self._pixmap_item: Optional[QGraphicsPixmapItem] = None
+        self._overlay_items: list[QGraphicsItem] = []
+        self._preview_items: list[QGraphicsItem] = []
+        self._panning = False
+        self._pan_start = QPointF()
+        self._img_w = 0
+        self._img_h = 0
         self.setFocusPolicy(Qt.StrongFocus)
         self.viewport().setMouseTracking(True)
         # NoAnchor keeps the camera explicit: wheel re-centers around the cursor,
@@ -431,6 +445,45 @@ class ContourCanvas(ImageCanvasView):
         self._merge_cursor: Optional[QCursor] = None
         self._magnifier_cursor: Optional[QCursor] = None
         self._mode_cursors: dict[tuple[str, Optional[str], bool], QCursor] = {}
+
+    def fit_to_window(self) -> None:
+        if self._pixmap_item is not None:
+            self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
+
+    def clear_image(self) -> None:
+        self.clear_overlays()
+        self.clear_preview()
+        if self._pixmap_item is not None:
+            self.scene().removeItem(self._pixmap_item)
+            self._pixmap_item = None
+        self._img_w = 0
+        self._img_h = 0
+
+    def clear_overlays(self) -> None:
+        for item in self._overlay_items:
+            self.scene().removeItem(item)
+        self._overlay_items.clear()
+
+    def clear_preview(self) -> None:
+        for item in self._preview_items:
+            self.scene().removeItem(item)
+        self._preview_items.clear()
+
+    def set_preview_circle(self, cx: float, cy: float, radius: float) -> None:
+        self.clear_preview()
+        pen = QPen(QColor(80, 230, 255, 230), 2.0, Qt.DashLine)
+        ell = self.scene().addEllipse(
+            cx - radius, cy - radius, 2 * radius, 2 * radius, pen
+        )
+        ell.setZValue(30)
+        self._preview_items.append(ell)
+
+    def set_preview_line(self, x1: float, y1: float, x2: float, y2: float) -> None:
+        self.clear_preview()
+        pen = QPen(QColor(80, 240, 255, 235), 2.2, Qt.DashLine)
+        line = self.scene().addLine(x1, y1, x2, y2, pen)
+        line.setZValue(30)
+        self._preview_items.append(line)
 
     # ----- public contract -------------------------------------------------
 
@@ -1761,7 +1814,7 @@ class ContourCanvas(ImageCanvasView):
             return
         targets_ui: list[tuple[str, str, Callable[[], None]]] = []
         for t in choices_targets:
-            name = f"prototype_radial_choose_{t[0]}"
+            name = f"review_radial_choose_{t[0]}"
             label = self._radial_target_label(t)
 
             def callback(t=t) -> None:
@@ -1875,12 +1928,12 @@ class ContourCanvas(ImageCanvasView):
             if self._scope_allows("nucleus") and inside_image:
                 actions.append(
                     (
-                        "prototype_radial_draw_nucleus",
+                        "review_radial_draw_nucleus",
                         "Draw nucleus here",
                         lambda: emit_tool("edit", True),
                     )
                 )
-            actions.append(("prototype_radial_fit", "Fit", self.fit_to_window))
+            actions.append(("review_radial_fit", "Fit", self.fit_to_window))
         elif target[0] == "nucleus":
             nid = int(target[1])
             full_locked = nid in self._locked_nuclei
@@ -1903,21 +1956,21 @@ class ContourCanvas(ImageCanvasView):
             # Undo/recalculate remain on the toolbar and keyboard (legacy signals
             # stay available), not duplicated here; this keeps button targets large.
             actions = [
-                ("prototype_radial_contour", "Contour", lambda: emit_tool("edit")),
-                ("prototype_radial_exclude", exclude_label, lambda: arm_review_command("exclude")),
-                ("prototype_radial_discard", discard_label, lambda: arm_review_command("discard")),
-                ("prototype_radial_lock", lock_label, lambda: arm_review_command("lock")),
+                ("review_radial_contour", "Contour", lambda: emit_tool("edit")),
+                ("review_radial_exclude", exclude_label, lambda: arm_review_command("exclude")),
+                ("review_radial_discard", discard_label, lambda: arm_review_command("discard")),
+                ("review_radial_lock", lock_label, lambda: arm_review_command("lock")),
             ]
             if nid > 0:
                 actions.insert(
                     1,
                     (
-                        "prototype_radial_draw_territory",
+                        "review_radial_draw_territory",
                         "Territory",
                         lambda: emit_tool("draw_territory", True),
                     ),
                 )
-            # Delete is destructive only for marks added in this prototype; the
+            # Delete is destructive only for marks added in this review; the
             # model also rejects it for detector/imported marks as a backstop.
             if (
                 nid in self._created_nuclei
@@ -1925,7 +1978,7 @@ class ContourCanvas(ImageCanvasView):
                 and nid not in self._geometry_locked_nuclei
             ):
                 actions.append(
-                    ("prototype_radial_delete", "Delete", lambda: arm_review_command("delete"))
+                    ("review_radial_delete", "Delete", lambda: arm_review_command("delete"))
                 )
         else:
             pid = int(target[1])
@@ -1941,7 +1994,7 @@ class ContourCanvas(ImageCanvasView):
             parasite_kind = parasite.kind if parasite is not None else None
             actions = [
                 (
-                    "prototype_radial_move_parasite",
+                    "review_radial_move_parasite",
                     "Move",
                     lambda: emit_tool("move_parasite"),
                 ),
@@ -1949,9 +2002,9 @@ class ContourCanvas(ImageCanvasView):
             if parasite_kind == "amastigote" and self._scope == "CH4":
                 actions.extend(
                     (
-                        ("prototype_radial_assign", "Assign", lambda: emit_tool("assign")),
+                        ("review_radial_assign", "Assign", lambda: emit_tool("assign")),
                         (
-                            "prototype_radial_unassign",
+                            "review_radial_unassign",
                             "Unassign",
                             lambda: arm_review_command("unassign"),
                         ),
@@ -1960,12 +2013,12 @@ class ContourCanvas(ImageCanvasView):
             actions.extend(
                 [
                     (
-                        "prototype_radial_lock",
+                        "review_radial_lock",
                         "Unlock" if locked else "Lock",
                         lambda: arm_review_command("lock"),
                     ),
                     (
-                        "prototype_radial_discard",
+                        "review_radial_discard",
                         discard_label,
                         lambda: arm_review_command("discard"),
                     ),
@@ -1973,7 +2026,7 @@ class ContourCanvas(ImageCanvasView):
             )
             if pid in self._created_parasites and not locked:
                 actions.append(
-                    ("prototype_radial_delete", "Delete", lambda: arm_review_command("delete"))
+                    ("review_radial_delete", "Delete", lambda: arm_review_command("delete"))
                 )
 
         can_add_parasite = self._scope_allows("parasite") and inside_image and "parasite" not in kinds
@@ -1987,7 +2040,7 @@ class ContourCanvas(ImageCanvasView):
                     if kind_key != parasite_kind:
                         actions.append(
                             (
-                                f"prototype_radial_reclassify_{kind_key}",
+                                f"review_radial_reclassify_{kind_key}",
                                 f"Switch to {text}",
                                 lambda k=kind_key: arm_parasite_kind(k),
                             )
@@ -1995,7 +2048,7 @@ class ContourCanvas(ImageCanvasView):
                 else:
                     actions.append(
                         (
-                            f"prototype_radial_add_{kind_key}",
+                            f"review_radial_add_{kind_key}",
                             f"Add {text} here",
                             lambda k=kind_key: arm_parasite_kind(k),
                         )
@@ -2012,7 +2065,7 @@ class ContourCanvas(ImageCanvasView):
 
             targets_ui.append(
                 (
-                    "prototype_radial_next_target",
+                    "review_radial_next_target",
                     f"Switch: {self._radial_target_label(next_target)}",
                     choose_next,
                 )
@@ -2421,7 +2474,18 @@ class ContourCanvas(ImageCanvasView):
         h, w = int(rgb.shape[0]), int(rgb.shape[1])
         same_dims = self._img_w == w and self._img_h == h and self._img_w > 0
         prev_center = self._scene_view_center() if (same_dims and not fit) else None
-        super().set_base_image(rgb, fit)
+        self._img_w, self._img_h = w, h
+        rgb_c = np.ascontiguousarray(rgb)
+        qimg = QImage(rgb_c.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+        pix = QPixmap.fromImage(qimg)
+        if self._pixmap_item is None:
+            self._pixmap_item = self.scene().addPixmap(pix)
+            self._pixmap_item.setZValue(0)
+        else:
+            self._pixmap_item.setPixmap(pix)
+        self.setSceneRect(0, 0, w, h)
+        if fit:
+            self.fit_to_window()
         if fit:
             self._apply_scene_padding(keep_center=self._image_center())
         elif same_dims and prev_center is not None:
@@ -2982,9 +3046,6 @@ class ContourCanvas(ImageCanvasView):
             self._update_draft_preview(pos)
         self._update_hover_tooltip(pos)
         self._update_cursor(pos)
-        scene_pt = self._scene_pos(pos)
-        if 0 <= scene_pt.x() < self._img_w and 0 <= scene_pt.y() < self._img_h:
-            self.cursor_moved.emit(scene_pt.x(), scene_pt.y())
         event.accept()
 
     def _set_hover_tooltip(self, text: str) -> None:
@@ -3202,3 +3263,13 @@ class ContourCanvas(ImageCanvasView):
         self.cancel_gesture()
         self._reset_held_keys()
         super().hideEvent(event)
+
+    def stop(self) -> None:
+        """Cancel active gestures/timers and detach filters for accepted close."""
+        self.cancel_gesture()
+        self._reset_held_keys()
+        self._v_timer.stop()
+        if self._watched_window is not None:
+            self._watched_window.removeEventFilter(self)
+            self._watched_window = None
+        self.viewport().removeEventFilter(self)

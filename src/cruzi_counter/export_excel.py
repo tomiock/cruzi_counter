@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import copy
 from io import BytesIO
 import math
 from pathlib import Path
@@ -62,6 +63,31 @@ _MAX_SHEET_NAME_LEN = 31
 _IMAGE_ROW_HEIGHT_PT = 15.0
 _IMAGE_ROW_PX = _IMAGE_ROW_HEIGHT_PT * 96.0 / 72.0
 _IMAGE_GAP_ROWS = 2
+
+
+def _overlay_inputs(item):
+    """Filter reviewed detections so the exported overlay cannot overstate counts."""
+    state = getattr(item, "review_state", None)
+    if state is None:
+        return item.nuclei, item.parasites
+    discarded_nuclei = {int(v) for v in state.discarded_nuclei}
+    discarded_parasites = {int(v) for v in state.discarded_parasites}
+    unavailable_hosts = discarded_nuclei | {int(v) for v in state.excluded_nuclei}
+    nuclei = [n for n in item.nuclei if int(n.id) not in discarded_nuclei]
+    parasites = []
+    for parasite in item.parasites:
+        if int(parasite.id) in discarded_parasites:
+            continue
+        non_counted = parasite.count_state is not None
+        unavailable_host = (
+            parasite.assigned_cell_id is not None
+            and int(parasite.assigned_cell_id) in unavailable_hosts
+        )
+        if parasite.kind == "amastigote" and (non_counted or unavailable_host):
+            parasite = copy.copy(parasite)
+            parasite.assigned_cell_id = None
+        parasites.append(parasite)
+    return nuclei, parasites
 
 
 def _write_text_cell(cell, value: str) -> None:
@@ -298,7 +324,10 @@ def export_to_excel(
                 ch1 = load_rgb_image(item.ch1_path)
                 ch2 = load_rgb_image(item.ch2_path)
                 ch4 = load_rgb_image(item.ch4_path) if item.ch4_path else make_merged_rgb(ch1, ch2)
-                overlay = render_overlay(ch4, item.nuclei, item.parasites, item.stats)
+                overlay_nuclei, overlay_parasites = _overlay_inputs(item)
+                overlay = render_overlay(
+                    ch4, overlay_nuclei, overlay_parasites, item.stats
+                )
 
                 xl_orig = _rgb_to_xl_image(ch4, width=image_width_px)
                 xl_overlay = _rgb_to_xl_image(overlay, width=image_width_px)

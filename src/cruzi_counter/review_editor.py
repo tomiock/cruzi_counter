@@ -1,50 +1,44 @@
-"""Disposable prototype: radial contour editing and review window.
+"""Embedded radial contour review editor.
 
-Run with existing processed fields:
-    python -m cruzi_counter.prototype_contour --data <processed_root>
-
-Right-click is the only action surface. A chosen action stays armed (Esc
-returns to Review); the cursor carries its icon, including add/swap while
-marking parasites. No save, export, redetection or writes to project data.
-Review state lives in memory and is independent of the production session.
+The editor owns the canvas, review toolbar, display gains, inspector and the
+per-field review edit commands.  Workspace loading/saving, the image queue,
+autosave, export, workers and detection parameters belong to the surrounding
+application window.
 """
 
 from __future__ import annotations
 
-import argparse
 import copy
 import math
 from pathlib import Path
-import sys
-import tempfile
 from typing import Any, Optional
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QHBoxLayout,
     QLabel,
-    QMainWindow,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QSplitter,
     QStatusBar,
-    QToolBar,
     QVBoxLayout,
     QWidget,
 )
 from skimage.measure import regionprops
 
 from .config import DetectionConfig
-from .io_utils import discover_image_sets, load_rgb_image, make_merged_rgb
+from .io_utils import load_rgb_image, make_merged_rgb
+from .nuclear_review import review_nuclei
 from .nuclei import NucleusDetection
-from .pipeline import ImageAnalysisResult, SessionData, analyze_image_set
-from .prototype_contour_canvas import ContourCanvas
-from .prototype_nuclear_review import review_nuclei
-from .prototype_review import ReviewState
+from .pipeline import ImageAnalysisResult, SessionData
+from .review_canvas import ContourCanvas
+from .review_state import ReviewState
 
 
 TOOLS = {
@@ -82,12 +76,10 @@ ARMED_LABELS = {
 CHANNEL_KEYS = (("1", "CH1"), ("2", "CH2"), ("3", "CH4"))
 CHANNEL_LABELS = {"CH1": "Nuclei", "CH2": "Parasites", "CH4": "Combined"}
 
-SAMPLE_FIELD_IDS = ("MOI10/New/4hpi_2", "MOI20/New/24hpi_1")
 AUTO_RECALC_DELAY_MS = 1500
 AUTO_RECALC_EDIT_THRESHOLD = 8
 AUTO_RECALC_RETRY_MS = 250
 UNDO_LIMIT = 40
-ONE_TO_ONE = "1:1"
 
 PROVENANCE_TEXT = "CH1 shows the nucleus. The drawn cell territory is a separate estimate."
 
@@ -185,60 +177,26 @@ def _same_closed_polygons(
     return _matches(second) or _matches(list(reversed(second)))
 
 
-class ContourPrototypeWindow(QMainWindow):
-    """Disposable host window for radial contour editing and review."""
+class ReviewEditor(QWidget):
+    """Embedded radial contour and review editor for one session."""
 
-    def __init__(
-        self,
-        data_dir: Any = None,
-        settings: Optional[QSettings] = None,
-        autosave_dir: Optional[Path] = None,
-    ):
-        super().__init__()
+    field_edited = Signal()
 
-        # Also tolerate the parent-facing positional form
-        # ContourPrototypeWindow(settings, autosave_dir).
-        if isinstance(data_dir, QSettings):
-            qsettings = data_dir
-            original_second = settings
-            settings = qsettings
-            autosave_dir = (
-                original_second
-                if isinstance(original_second, (str, Path))
-                else None
-            )
-            data_dir = None
-
-        self._temp_dir: Optional[tempfile.TemporaryDirectory] = None
-        if settings is None:
-            self._temp_dir = tempfile.TemporaryDirectory(
-                prefix="cruzi_contour_proto_"
-            )
-            settings = QSettings(
-                str(Path(self._temp_dir.name) / "prototype.ini"),
-                QSettings.IniFormat,
-            )
-        self._settings = settings
-        # Accepted for signature compatibility with the product window, but this
-        # prototype deliberately has no autosave and never writes here.
-        self._autosave_dir = Path(autosave_dir) if autosave_dir else None
-
+    def __init__(self, status: QStatusBar, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.status = status
         self.config = DetectionConfig()
         self.results: list[ImageAnalysisResult] = []
-        self._review: list[ReviewState] = []
         self._channels: dict[str, np.ndarray] = {}
         self._nucleus_review: dict[int, dict[int, str]] = {}
         self.current_index = -1
         self._undo_stacks: dict[int, list[dict[str, Any]]] = {}
-        self._pending: dict[int, int] = {}
         self._auto_enabled = True
         self._tool = "review"
         self._scope = "CH4"
         self._switching_field = False
         self._last_selected_text = ""
-
-        self.setWindowTitle("Cruzi Counter · review prototype (no save)")
-        self.resize(1365, 768)
+        self._stopped = False
 
         self._build_ui()
         self._connect_canvas()
@@ -249,12 +207,6 @@ class ContourPrototypeWindow(QMainWindow):
         self._auto_timer.timeout.connect(self._on_auto_timeout)
 
         self._update_inspector()
-
-        if data_dir is not None:
-            if isinstance(data_dir, (str, Path)):
-                self.load_real_samples(data_dir)
-            else:
-                self._load_session_object(data_dir)
 
     # ------------------------------------------------------------------ UI
 
@@ -277,47 +229,33 @@ class ContourPrototypeWindow(QMainWindow):
         return button
 
     def _build_ui(self) -> None:
-        self.setStyleSheet(
-            """
-            QMainWindow, QWidget { background-color: #1b1e24; color: #e4e8ef; font-size: 12px; }
-            QToolBar { background-color: #232830; border-bottom: 1px solid #323946; spacing: 4px; padding: 3px; }
-            QPushButton { background-color: #2c3442; color: #e4e8ef; border: 1px solid #3f4b5e; border-radius: 4px; padding: 3px 8px; }
-            QPushButton:hover { background-color: #394456; }
-            QPushButton:checked { background-color: #1f6feb; color: #ffffff; border-color: #58a6ff; }
-            QComboBox { background-color: #14171c; color: #e4e8ef; border: 1px solid #3f4b5e; border-radius: 3px; padding: 3px 5px; }
-            QComboBox QAbstractItemView { background-color: #14171c; color: #e4e8ef; selection-background-color: #1f6feb; }
-            QStatusBar { background-color: #232830; border-top: 1px solid #323946; }
-            QSplitter::handle { background-color: #323946; width: 3px; }
-            """
-        )
-
         self.act_fit = QAction("F̲it view", self)
-        self.act_fit.setObjectName("prototype_action_fit")
+        self.act_fit.setObjectName("review_action_fit")
         self.act_fit.setShortcut(QKeySequence("F"))
         self.act_fit.setShortcutContext(Qt.WindowShortcut)
 
         self.act_fit_actual = QAction("Actual size 1:1", self)
-        self.act_fit_actual.setObjectName("prototype_action_one_to_one")
+        self.act_fit_actual.setObjectName("review_action_one_to_one")
         self.act_fit_actual.setShortcut(QKeySequence("Shift+F"))
         self.act_fit_actual.setShortcutContext(Qt.WindowShortcut)
 
         self.act_review = QAction("Review mode", self)
-        self.act_review.setObjectName("prototype_action_review")
+        self.act_review.setObjectName("review_action_review")
         self.act_review.setShortcut(QKeySequence("Shift+R"))
         self.act_review.setShortcutContext(Qt.WindowShortcut)
 
         self.act_contour = QAction("N̲uclei", self)
-        self.act_contour.setObjectName("prototype_action_contour")
+        self.act_contour.setObjectName("review_action_contour")
         self.act_contour.setShortcut(QKeySequence("N"))
         self.act_contour.setShortcutContext(Qt.WindowShortcut)
 
         self.act_recalculate = QAction("R̲ecalculate", self)
-        self.act_recalculate.setObjectName("prototype_action_recalculate")
+        self.act_recalculate.setObjectName("review_action_recalculate")
         self.act_recalculate.setShortcut(QKeySequence("R"))
         self.act_recalculate.setShortcutContext(Qt.WindowShortcut)
 
         self.act_undo = QAction("Undo", self)
-        self.act_undo.setObjectName("prototype_action_undo")
+        self.act_undo.setObjectName("review_action_undo")
         self.act_undo.setShortcut(QKeySequence("Ctrl+Z"))
         self.act_undo.setShortcutContext(Qt.WindowShortcut)
 
@@ -331,55 +269,58 @@ class ContourPrototypeWindow(QMainWindow):
         ):
             self.addAction(action)
 
-        toolbar = QToolBar("Prototype", self)
-        toolbar.setMovable(False)
-        toolbar.setFloatable(False)
-        toolbar.setFocusPolicy(Qt.NoFocus)
-        self.addToolBar(Qt.TopToolBarArea, toolbar)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        title = QLabel("PROTOTYPE")
-        title.setToolTip(HINT_DETAILS)
-        title.setStyleSheet(
-            "font-weight: bold; color: #ffb86b; padding: 0 6px 0 2px;"
-        )
-        toolbar.addWidget(title)
-        toolbar.addSeparator()
-
-        toolbar.addWidget(QLabel("Field:"))
-        self.cmb_field = QComboBox(self)
-        self.cmb_field.setObjectName("prototype_field")
-        self.cmb_field.setFocusPolicy(Qt.NoFocus)
-        self.cmb_field.setMinimumWidth(190)
-        self.cmb_field.setToolTip("Prototype field picker (two real fields)")
-        toolbar.addWidget(self.cmb_field)
-        toolbar.addSeparator()
-
+        display_bar = QHBoxLayout()
+        display_bar.setContentsMargins(4, 3, 4, 3)
+        display_bar.setSpacing(6)
+        display_bar.addWidget(QLabel("View:", self))
         self.cmb_channel = QComboBox(self)
-        self.cmb_channel.setObjectName("prototype_channel")
+        self.cmb_channel.setObjectName("review_channel")
         for label in ("CH4", "CH1", "CH2"):
             self.cmb_channel.addItem(label)
         self.cmb_channel.setToolTip("1 · CH1: nuclei | 2 · CH2: parasites | 3 · CH4: combined")
-        toolbar.addWidget(self.cmb_channel)
-        self.addToolBarBreak(Qt.TopToolBarArea)
-        annotation_toolbar = QToolBar("Review", self)
-        annotation_toolbar.setMovable(False)
-        annotation_toolbar.setFloatable(False)
-        self.addToolBar(Qt.TopToolBarArea, annotation_toolbar)
-        toolbar = annotation_toolbar
+        display_bar.addWidget(self.cmb_channel)
+
+        display_bar.addWidget(QLabel("CH1 Gain:", self))
+        self.sld_ch1 = QSlider(Qt.Horizontal, self)
+        self.sld_ch1.setObjectName("review_gain_ch1")
+        self.sld_ch1.setRange(50, 350)
+        self.sld_ch1.setValue(100)
+        self.sld_ch1.setFixedWidth(100)
+        self.sld_ch1.setToolTip("CH1 display gain (does not alter image data)")
+        display_bar.addWidget(self.sld_ch1)
+
+        display_bar.addWidget(QLabel("CH2 Gain:", self))
+        self.sld_ch2 = QSlider(Qt.Horizontal, self)
+        self.sld_ch2.setObjectName("review_gain_ch2")
+        self.sld_ch2.setRange(50, 350)
+        self.sld_ch2.setValue(100)
+        self.sld_ch2.setFixedWidth(100)
+        self.sld_ch2.setToolTip("CH2 display gain (does not alter image data)")
+        display_bar.addWidget(self.sld_ch2)
+        display_bar.addStretch(1)
+        root.addLayout(display_bar)
+
+        review_bar = QHBoxLayout()
+        review_bar.setContentsMargins(4, 0, 4, 3)
+        review_bar.setSpacing(6)
 
         self.btn_recalculate = self._make_button(
-            "R̲ecalculate",
-            "prototype_recalculate",
+            "R\u0332ecalculate",
+            "review_recalculate",
             tooltip="Recalculate associations/statistics for the current field (R)",
         )
         self.btn_undo = self._make_button(
             "Undo (Ctrl+Z)",
-            "prototype_undo",
+            "review_undo",
             tooltip="Undoes the last change in this field (Ctrl+Z)",
         )
         self.btn_auto = self._make_button(
             "Auto recalculate",
-            "prototype_auto",
+            "review_auto",
             checkable=True,
             checked=True,
             tooltip=(
@@ -387,62 +328,75 @@ class ContourPrototypeWindow(QMainWindow):
                 "menus/modals, and inactive fields"
             ),
         )
-        toolbar.addWidget(self.btn_recalculate)
-        toolbar.addWidget(self.btn_undo)
-        toolbar.addWidget(self.btn_auto)
-        toolbar.addSeparator()
+        review_bar.addWidget(self.btn_recalculate)
+        review_bar.addWidget(self.btn_undo)
+        review_bar.addWidget(self.btn_auto)
+        review_bar.addSpacing(8)
 
         self.btn_fit = self._make_button(
-            "F̲it (F)", "prototype_fit", tooltip="Fit the field to the view (F)"
+            "F\u0332it (F)", "review_fit", tooltip="Fit the field to the view (F)"
         )
         self.btn_one_to_one = self._make_button(
             "Size 1:1 (Shift+F)",
-            "prototype_one_to_one",
+            "review_one_to_one",
             tooltip="Actual pixel size 1:1 (Shift+F)",
         )
         self.btn_inspector = self._make_button(
             "Info",
-            "prototype_inspector",
+            "review_inspector",
             checkable=True,
             checked=False,
             tooltip="Collapse or show the compact inspector",
         )
-        toolbar.addWidget(self.btn_fit)
-        toolbar.addWidget(self.btn_one_to_one)
-        toolbar.addWidget(self.btn_inspector)
         self.btn_links = self._make_button(
-            "L̲inks", "prototype_links", checkable=True,
+            "L\u0332inks",
+            "review_links",
+            checkable=True,
             tooltip="Show parasite-to-nucleus links (L)",
         )
-        toolbar.addWidget(self.btn_links)
+        self.btn_mask = self._make_button(
+            "S\u0332egmented border",
+            "review_mask",
+            checkable=True,
+            tooltip="Show the segmented mask boundary of the selected nucleus (S)",
+        )
+        review_bar.addWidget(self.btn_fit)
+        review_bar.addWidget(self.btn_one_to_one)
+        review_bar.addWidget(self.btn_inspector)
+        review_bar.addWidget(self.btn_links)
+        review_bar.addWidget(self.btn_mask)
+
         self.act_links = QAction(self)
-        self.act_links.setObjectName("prototype_action_links")
+        self.act_links.setObjectName("review_action_links")
         self.act_links.setShortcut(QKeySequence("L"))
         self.act_links.setShortcutContext(Qt.WindowShortcut)
         self.act_links.triggered.connect(
             lambda: self.btn_links.toggle() if self.btn_links.isEnabled() else None
         )
         self.addAction(self.act_links)
-        self.btn_mask = self._make_button(
-            "S̲egmented border", "prototype_mask", checkable=True,
-            tooltip="Show the segmented mask boundary of the selected nucleus (S)",
-        )
-        mask_shortcut = QAction(self)
-        mask_shortcut.setShortcut(QKeySequence("S"))
-        mask_shortcut.setShortcutContext(Qt.WindowShortcut)
-        mask_shortcut.triggered.connect(
+        self.act_mask = QAction(self)
+        self.act_mask.setObjectName("review_action_mask")
+        self.act_mask.setShortcut(QKeySequence("S"))
+        self.act_mask.setShortcutContext(Qt.WindowShortcut)
+        self.act_mask.triggered.connect(
             lambda: self.btn_mask.toggle() if self.btn_mask.isEnabled() else None
         )
-        self.addAction(mask_shortcut)
-        toolbar.addWidget(self.btn_mask)
+        self.addAction(self.act_mask)
 
-        spacer = QWidget(self)
-        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        toolbar.addWidget(spacer)
+        review_bar.addStretch(1)
+        root.addLayout(review_bar)
+
+        self.lbl_tool_target = QLabel(self)
+        self.lbl_tool_target.setTextFormat(Qt.PlainText)
+        # A longer action hint must not move the image under an armed cursor.
+        self.lbl_tool_target.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.lbl_tool_target.setObjectName("review_tool_target")
+        self.lbl_tool_target.setStyleSheet("padding: 3px 8px;")
+        root.addWidget(self.lbl_tool_target)
 
         self.splitter = QSplitter(Qt.Horizontal, self)
         self.canvas = ContourCanvas(self)
-        self.canvas.setObjectName("prototype_canvas")
+        self.canvas.setObjectName("review_canvas")
         self.canvas.setFocusPolicy(Qt.StrongFocus)
         self.canvas.setMinimumWidth(420)
         self.splitter.addWidget(self.canvas)
@@ -456,12 +410,10 @@ class ContourPrototypeWindow(QMainWindow):
         self.splitter.setCollapsible(0, False)
         self.splitter.setCollapsible(1, True)
         self.splitter.setSizes([1125, 220])
-        central = QWidget(self)
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        root.addWidget(self.splitter, 1)
+
         self.hint_label = QLabel(HINT_TEXT, self.canvas.viewport())
-        self.hint_label.setObjectName("prototype_hint")
+        self.hint_label.setObjectName("review_hint")
         self.hint_label.setWordWrap(True)
         self.hint_label.setTextFormat(Qt.RichText)
         self.hint_label.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
@@ -470,29 +422,14 @@ class ContourPrototypeWindow(QMainWindow):
         self.hint_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.hint_label.setToolTip(HINT_DETAILS)
         self.hint_label.setStyleSheet(
-            "QLabel#prototype_hint {"
+            "QLabel#review_hint {"
             " background-color: rgba(0, 0, 0, 150); color: #f0f3f8;"
             " border-radius: 4px; padding: 3px 9px;"
             "}"
         )
         self.canvas.viewport().installEventFilter(self)
         self.hint_label.installEventFilter(self)
-        self.lbl_tool_target = QLabel()
-        self.lbl_tool_target.setTextFormat(Qt.PlainText)
-        # A longer action hint must not move the image under an armed cursor.
-        self.lbl_tool_target.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.lbl_tool_target.setObjectName("prototype_tool_target")
-        self.lbl_tool_target.setStyleSheet("color: #e4e8ef; padding: 4px 8px;")
-        layout.addWidget(self.lbl_tool_target)
-        layout.addWidget(self.splitter, 1)
-        self.setCentralWidget(central)
         self.inspector.hide()
-
-        self.status = QStatusBar(self)
-        self.setStatusBar(self.status)
-        self.lbl_summary = QLabel()
-        self.status.addPermanentWidget(self.lbl_summary)
-        self.status.showMessage("In-memory prototype. No changes are saved.")
         self._reposition_hint()
 
     def _reposition_hint(self) -> None:
@@ -508,7 +445,11 @@ class ContourPrototypeWindow(QMainWindow):
         label.setWordWrap(True)
         label.setMaximumWidth(available)
         width = min(max(natural_width, 1), available)
-        height = label.heightForWidth(width) if label.hasHeightForWidth() else label.sizeHint().height()
+        height = (
+            label.heightForWidth(width)
+            if label.hasHeightForWidth()
+            else label.sizeHint().height()
+        )
         if height <= 0:
             height = label.sizeHint().height()
         height = max(height, 1)
@@ -528,7 +469,10 @@ class ContourPrototypeWindow(QMainWindow):
     def eventFilter(self, watched, event) -> bool:
         label = getattr(self, "hint_label", None)
         if label is not None:
-            if watched is label.parentWidget() and event.type() in (QEvent.Resize, QEvent.Show):
+            if watched is label.parentWidget() and event.type() in (
+                QEvent.Resize,
+                QEvent.Show,
+            ):
                 self._reposition_hint()
             elif watched is label and event.type() == QEvent.Move:
                 # QGraphicsView scrolls its viewport's children with the image.
@@ -537,67 +481,64 @@ class ContourPrototypeWindow(QMainWindow):
 
     def _build_inspector(self) -> QWidget:
         panel = QWidget(self)
-        panel.setObjectName("prototype_inspector_panel")
+        panel.setObjectName("review_inspector_panel")
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
 
-        heading = QLabel("Inspector")
-        heading.setStyleSheet(
-            "font-weight: bold; color: #9db4d0; padding-bottom: 2px;"
-        )
+        heading = QLabel("Inspector", panel)
+        heading.setStyleSheet("font-weight: bold; padding-bottom: 2px;")
         layout.addWidget(heading)
 
-        self.lbl_field = QLabel("Field: none loaded")
-        self.lbl_field.setObjectName("prototype_field_info")
+        self.lbl_field = QLabel("Field: none loaded", panel)
+        self.lbl_field.setObjectName("review_field_info")
         self.lbl_field.setWordWrap(True)
         layout.addWidget(self.lbl_field)
 
-        selected_heading = QLabel("Selection")
-        selected_heading.setStyleSheet("font-weight: bold; color: #9db4d0;")
+        selected_heading = QLabel("Selection", panel)
+        selected_heading.setStyleSheet("font-weight: bold;")
         layout.addWidget(selected_heading)
 
-        self.lbl_selection = QLabel("No selection")
-        self.lbl_selection.setObjectName("prototype_selected")
+        self.lbl_selection = QLabel("No selection", panel)
+        self.lbl_selection.setObjectName("review_selected")
         self.lbl_selection.setWordWrap(True)
         layout.addWidget(self.lbl_selection)
 
-        provenance_heading = QLabel("Geometry")
-        provenance_heading.setStyleSheet("font-weight: bold; color: #9db4d0;")
+        provenance_heading = QLabel("Geometry", panel)
+        provenance_heading.setStyleSheet("font-weight: bold;")
         layout.addWidget(provenance_heading)
 
-        self.lbl_provenance = QLabel(PROVENANCE_TEXT)
-        self.lbl_provenance.setObjectName("prototype_provenance")
+        self.lbl_provenance = QLabel(PROVENANCE_TEXT, panel)
+        self.lbl_provenance.setObjectName("review_provenance")
         self.lbl_provenance.setWordWrap(True)
-        self.lbl_provenance.setStyleSheet("color: #c9d1d9;")
         layout.addWidget(self.lbl_provenance)
 
-        pending_heading = QLabel("Recalculation state")
-        pending_heading.setStyleSheet("font-weight: bold; color: #9db4d0;")
+        pending_heading = QLabel("Recalculation state", panel)
+        pending_heading.setStyleSheet("font-weight: bold;")
         layout.addWidget(pending_heading)
 
-        self.lbl_pending = QLabel("Pending: —")
-        self.lbl_pending.setObjectName("prototype_pending")
+        self.lbl_pending = QLabel("Pending: —", panel)
+        self.lbl_pending.setObjectName("review_pending")
         self.lbl_pending.setWordWrap(True)
         layout.addWidget(self.lbl_pending)
 
-        stats_heading = QLabel("Counts")
-        stats_heading.setStyleSheet("font-weight: bold; color: #9db4d0;")
+        stats_heading = QLabel("Counts", panel)
+        stats_heading.setStyleSheet("font-weight: bold;")
         layout.addWidget(stats_heading)
 
-        self.lbl_stats = QLabel("Last calculated statistics: no field loaded")
-        self.lbl_stats.setObjectName("prototype_stats")
+        self.lbl_stats = QLabel("Last calculated statistics: no field loaded", panel)
+        self.lbl_stats.setObjectName("review_stats")
         self.lbl_stats.setWordWrap(True)
         layout.addWidget(self.lbl_stats)
 
         note = QLabel(
-            "Edits are in memory only. Auto recalc fires after 8 edits or a 1.5 s "
-            "timer, and pauses during gestures, open menus/modals, and inactive "
-            "fields."
+            "Auto recalc fires after 8 edits or a 1.5 s timer, and pauses during "
+            "gestures, open menus/modals, and inactive fields.",
+            panel,
         )
-        note.setObjectName("prototype_note")
+        note.setObjectName("review_note")
         note.setWordWrap(True)
-        note.setStyleSheet("color: #8b949e; font-size: 11px; padding-top: 4px;")
+        note.setStyleSheet("font-size: 11px; padding-top: 4px;")
         layout.addWidget(note)
         layout.addStretch()
         return panel
@@ -636,8 +577,9 @@ class ContourPrototypeWindow(QMainWindow):
         self.btn_inspector.toggled.connect(self.inspector.setVisible)
         self.btn_links.toggled.connect(self._refresh_overlays)
         self.btn_mask.toggled.connect(self.canvas.set_show_exact_boundary)
-        self.cmb_field.currentIndexChanged.connect(self._on_field_combo_changed)
-        self.cmb_channel.currentTextChanged.connect(self._show_channel)
+        self.cmb_channel.currentTextChanged.connect(self._on_channel_changed)
+        self.sld_ch1.valueChanged.connect(self._on_gain_changed)
+        self.sld_ch2.valueChanged.connect(self._on_gain_changed)
         for key, channel in CHANNEL_KEYS:
             action = QAction(f"{CHANNEL_LABELS[channel]} ({channel})", self)
             action.setShortcut(QKeySequence(key))
@@ -667,101 +609,34 @@ class ContourPrototypeWindow(QMainWindow):
         self._sync_selection_label()
         if self._switching_field:
             return
-        if self._auto_enabled and self._pending.get(self.current_index, 0) > 0:
+        result = self.current_result()
+        if (
+            self._auto_enabled
+            and result is not None
+            and self._pending(result) > 0
+        ):
             self._schedule_auto(AUTO_RECALC_DELAY_MS)
-
-    def _on_field_combo_changed(self, row: int) -> None:
-        if self._switching_field or row == self.current_index:
-            return
-        self.select_field(row, fit=True)
-        self.canvas.setFocus(Qt.OtherFocusReason)
 
     # -------------------------------------------------------------- loading
 
-    def load_real_samples(self, data_dir: str | Path) -> None:
-        root = Path(data_dir)
-        if not root.exists():
-            raise FileNotFoundError(f"Processed data root does not exist: {root}")
-        image_sets = discover_image_sets(root)
-        by_id = {img_set.sample_id: img_set for img_set in image_sets}
-        chosen = [
-            by_id[sample_id]
-            for sample_id in SAMPLE_FIELD_IDS
-            if sample_id in by_id
-        ]
-        if len(chosen) < len(SAMPLE_FIELD_IDS):
-            for img_set in image_sets:
-                if img_set not in chosen:
-                    chosen.append(img_set)
-                if len(chosen) >= len(SAMPLE_FIELD_IDS):
-                    break
-        if not chosen:
-            raise RuntimeError(f"No CH1/CH2 image sets found under {root}")
-        results = [analyze_image_set(img_set, self.config) for img_set in chosen]
-        self._load_session_object(results)
+    def _state_for(self, result: ImageAnalysisResult) -> ReviewState:
+        """Return the field's review state, creating it only for a real edit."""
+        state = result.review_state
+        if state is None:
+            state = ReviewState.from_unreviewed(self.config, result.parasites)
+            result.review_state = state
+        return state
 
-    def _load_session_object(
-        self,
-        session_or_results: Any,
-        session_path: Optional[Path] = None,
-        dirty: bool = False,
-    ) -> None:
-        if isinstance(session_or_results, SessionData):
-            results = list(session_or_results.results)
-            self.config = copy.deepcopy(session_or_results.config)
-        elif isinstance(session_or_results, dict) and "results" in session_or_results:
-            results = list(session_or_results["results"])
-            config = session_or_results.get("config")
-            if isinstance(config, DetectionConfig):
-                self.config = copy.deepcopy(config)
-        elif isinstance(session_or_results, ImageAnalysisResult):
-            results = [session_or_results]
-        elif isinstance(session_or_results, (list, tuple)):
-            results = list(session_or_results)
-        else:
-            raise TypeError(
-                "Expected SessionData, list[ImageAnalysisResult], or "
-                "ImageAnalysisResult"
-            )
+    @staticmethod
+    def _pending(result: ImageAnalysisResult) -> int:
+        state = result.review_state
+        return int(state.pending_edits) if state is not None else 0
 
-        self._auto_timer.stop()
-        self._switching_field = True
-        try:
-            self.canvas.cancel_gesture()
-        finally:
-            self._switching_field = False
-        self.results = results
-        self._review = [ReviewState(self.config) for _ in results]
-        self._channels.clear()
-        self._nucleus_review.clear()
-        self.current_index = -1
-        self._undo_stacks.clear()
-        self._pending.clear()
-        self._populate_field_combo()
-        self.canvas.clear_image()
-        if self.results:
-            self.select_field(0, fit=True)
-        else:
-            self._update_inspector()
+    def load_session(self, session: SessionData) -> None:
+        """Bind a session, reset field state, and leave selection to the shell."""
+        if not isinstance(session, SessionData):
+            raise TypeError("ReviewEditor.load_session expects SessionData")
 
-    def _populate_field_combo(self) -> None:
-        self.cmb_field.blockSignals(True)
-        self.cmb_field.clear()
-        for result in self.results:
-            self.cmb_field.addItem(
-                f"{result.sample_id}  [{result.field_label}]", result.sample_id
-            )
-        self.cmb_field.setCurrentIndex(self.current_index)
-        self.cmb_field.blockSignals(False)
-
-    def current_result(self) -> Optional[ImageAnalysisResult]:
-        if 0 <= self.current_index < len(self.results):
-            return self.results[self.current_index]
-        return None
-
-    def select_field(self, index: int, *, fit: bool = True) -> None:
-        if not (0 <= index < len(self.results)):
-            return
         self._auto_timer.stop()
         self._switching_field = True
         try:
@@ -772,34 +647,101 @@ class ContourPrototypeWindow(QMainWindow):
         finally:
             self._switching_field = False
 
+        self.config = session.config if isinstance(session.config, DetectionConfig) else DetectionConfig()
+        self.results = session.results
+        for result in self.results:
+            state = result.review_state
+            if state is not None:
+                state.config = copy.deepcopy(self.config)
+                if bool(result.reviewed):
+                    state.update_stats(result)
+
+        self._channels.clear()
+        self._nucleus_review.clear()
+        self.current_index = -1
+        self._undo_stacks.clear()
+        self._tool = "review"
+        self.canvas.clear_image()
+        self.canvas.clear_overlays()
+        self._update_inspector()
+
+    def current_result(self) -> Optional[ImageAnalysisResult]:
+        if 0 <= self.current_index < len(self.results):
+            return self.results[self.current_index]
+        return None
+
+    def select_field(self, index: int, *, fit: bool = True) -> None:
+        """Switch to field index atomically, loading all display channels first."""
+        if not isinstance(index, int) or not (0 <= index < len(self.results)):
+            raise IndexError(f"Field index out of range: {index!r}")
+        result = self.results[index]
+
+        ch1 = load_rgb_image(result.ch1_path)
+        ch2 = load_rgb_image(result.ch2_path)
+        ch4 = None
+        if result.ch4_path is not None:
+            try:
+                if Path(result.ch4_path).exists():
+                    ch4 = load_rgb_image(result.ch4_path)
+            except Exception:
+                ch4 = None
+        if ch4 is None:
+            ch4 = make_merged_rgb(ch1, ch2)
+
+        # All display data is ready; now mutate editor state.
+        self._auto_timer.stop()
+        self._switching_field = True
+        try:
+            try:
+                self.canvas.cancel_gesture()
+            except Exception:
+                pass
+        finally:
+            self._switching_field = False
+
+        self._channels = {"CH1": ch1, "CH2": ch2, "CH4": ch4}
         self.current_index = index
         self._set_tool("review")
-        self.cmb_field.blockSignals(True)
-        self.cmb_field.setCurrentIndex(index)
-        self.cmb_field.blockSignals(False)
-
-        result = self.results[index]
-        try:
-            ch1 = load_rgb_image(result.ch1_path)
-            ch2 = load_rgb_image(result.ch2_path)
-            ch4 = (
-                load_rgb_image(result.ch4_path)
-                if result.ch4_path is not None and Path(result.ch4_path).exists()
-                else make_merged_rgb(ch1, ch2)
-            )
-            self._channels = {"CH1": ch1, "CH2": ch2, "CH4": ch4}
-            self._show_channel(self.cmb_channel.currentText(), fit=fit)
-        except Exception as exc:
-            self._channels.clear()
-            self.canvas.clear_image()
-            self.status.showMessage(
-                f"Could not load display image for {result.sample_id}: {exc}"
-            )
-
+        self._show_channel(self.cmb_channel.currentText(), fit=fit)
         self._update_inspector()
         self.canvas.setFocus(Qt.OtherFocusReason)
-        if self._pending.get(index, 0) > 0 and self._auto_enabled:
+        if self._pending(result) > 0 and self._auto_enabled:
             self._schedule_auto(AUTO_RECALC_DELAY_MS)
+
+    def _display_image(self, channel: str) -> Optional[np.ndarray]:
+        if "CH1" not in self._channels or "CH2" not in self._channels:
+            return None
+        ch1 = self._channels["CH1"]
+        ch2 = self._channels["CH2"]
+        g1 = self.sld_ch1.value() / 100.0
+        g2 = self.sld_ch2.value() / 100.0
+        if channel == "CH1":
+            if abs(g1 - 1.0) < 0.01:
+                return ch1
+            return np.clip(ch1.astype(np.float32) * g1, 0, 255).astype(np.uint8)
+        if channel == "CH2":
+            if abs(g2 - 1.0) < 0.01:
+                return ch2
+            return np.clip(ch2.astype(np.float32) * g2, 0, 255).astype(np.uint8)
+        if (
+            abs(g1 - 1.0) < 0.01
+            and abs(g2 - 1.0) < 0.01
+            and "CH4" in self._channels
+        ):
+            return self._channels["CH4"]
+        c1 = np.clip(ch1.astype(np.float32) * g1, 0, 255)
+        c2 = np.clip(ch2.astype(np.float32) * g2, 0, 255)
+        return np.maximum(c1, c2).astype(np.uint8)
+
+    def _on_gain_changed(self, _value: int) -> None:
+        if self.current_index < 0:
+            return
+        image = self._display_image(self._scope)
+        if image is not None:
+            self.canvas.set_base_image(image, fit=False)
+
+    def _on_channel_changed(self, channel: str) -> None:
+        self._show_channel(channel, fit=False)
 
     def _show_channel(self, channel: str, *, fit: bool = False) -> None:
         self._scope = channel
@@ -813,7 +755,9 @@ class ContourPrototypeWindow(QMainWindow):
         self.btn_mask.setEnabled(channel != "CH2")
         if channel in self._channels:
             self.canvas.cancel_gesture()
-            self.canvas.set_base_image(self._channels[channel], fit=fit)
+            image = self._display_image(channel)
+            if image is not None:
+                self.canvas.set_base_image(image, fit=fit)
             self._refresh_overlays()
         self._sync_selection_label(force=True)
 
@@ -824,7 +768,11 @@ class ContourPrototypeWindow(QMainWindow):
             return
         labels = result.ensure_nuclei_labels(self.config)
         index = self.current_index
-        if index not in self._nucleus_review and labels is not None and "CH1" in self._channels:
+        if (
+            index not in self._nucleus_review
+            and labels is not None
+            and "CH1" in self._channels
+        ):
             self._nucleus_review[index] = review_nuclei(self._channels["CH1"], labels)
         reasons = self._nucleus_review.get(index, {})
         self.canvas.set_nucleus_review(
@@ -835,16 +783,22 @@ class ContourPrototypeWindow(QMainWindow):
             },
             redraw=False,
         )
-        state = self._review[self.current_index]
-        self.canvas.set_review_marks(
-            state.excluded_nuclei, state.discarded_nuclei,
-            state.discarded_parasites, state.territories, redraw=False,
-            locked_nuclei=state.locked_nuclei,
-            locked_parasites=state.locked_parasites,
-            geometry_locked_nuclei=state.geometry_locked_nuclei,
-            created_nuclei=state.created_nuclei,
-            created_parasites=state.created_parasites,
-        )
+        state = result.review_state
+        if state is None:
+            self.canvas.set_review_marks((), (), (), (), redraw=False)
+        else:
+            self.canvas.set_review_marks(
+                state.excluded_nuclei,
+                state.discarded_nuclei,
+                state.discarded_parasites,
+                state.territories,
+                redraw=False,
+                locked_nuclei=state.locked_nuclei,
+                locked_parasites=state.locked_parasites,
+                geometry_locked_nuclei=state.geometry_locked_nuclei,
+                created_nuclei=state.created_nuclei,
+                created_parasites=state.created_parasites,
+            )
         self.canvas.draw_detections(
             result,
             show_overlays=True,
@@ -911,7 +865,8 @@ class ContourPrototypeWindow(QMainWindow):
             )
         else:
             self.status.showMessage("Auto recalc ON — 8 edits or 1.5 s timer")
-            if self.current_index >= 0 and self._pending.get(self.current_index, 0) > 0:
+            result = self.current_result()
+            if result is not None and self._pending(result) > 0:
                 self._schedule_auto(AUTO_RECALC_DELAY_MS)
 
     # --------------------------------------------------------------- edits
@@ -932,50 +887,73 @@ class ContourPrototypeWindow(QMainWindow):
         selection = self.canvas.selection
         expected = "nucleus" if self._scope == "CH1" else "parasite"
         if not _channel_allows(self._scope, command) or (
-            self._scope != "CH4" and selection is not None and selection[0] != expected
+            self._scope != "CH4"
+            and selection is not None
+            and selection[0] != expected
         ):
-            self.status.showMessage("Action unavailable in this channel. Use 1, 2 or 3 to switch.")
+            self.status.showMessage(
+                "Action unavailable in this channel. Use 1, 2 or 3 to switch."
+            )
             return
         if command == "lock" and self._scope == "CH1":
             command = "lock_geometry"
         index = self.current_index
-        state = self._review[index]
         snapshot = self._snapshot(result, index)
+        created_state = result.review_state is None
+        state = self._state_for(result)
         try:
             if not state.apply(result, command, selection, payload):
+                if created_state:
+                    result.review_state = None
                 return
             state.update_stats(result)
-        except ValueError as exc:
+        except Exception as exc:
             self._restore_snapshot(result, snapshot)
             self._refresh_overlays()
+            self._update_inspector()
             self.status.showMessage(str(exc))
             return
         self._record_edit(result, snapshot, index)
 
-    def _record_edit(self, result: ImageAnalysisResult, snapshot: dict[str, Any], index: int) -> None:
+    def _record_edit(
+        self,
+        result: ImageAnalysisResult,
+        snapshot: dict[str, Any],
+        index: int,
+    ) -> None:
+        state = self._state_for(result)
+        state.pending_edits = int(state.pending_edits) + 1
+        result.reviewed = False
+        self._nucleus_review.pop(index, None)
         stack = self._undo_stacks.setdefault(index, [])
         stack.append(snapshot)
         if len(stack) > UNDO_LIMIT:
             stack.pop(0)
-        self._pending[index] = self._pending.get(index, 0) + 1
         self._refresh_overlays()
         self._update_inspector()
-        self.status.showMessage(f"{result.sample_id}: {self._pending[index]} pending change(s) awaiting reassociation.")
+        self.status.showMessage(
+            f"{result.sample_id}: {state.pending_edits} pending change(s) awaiting reassociation."
+        )
+        self.field_edited.emit()
         self._after_edit(index)
 
     def _on_geometry_committed(self, nucleus_id: int, contour: Any) -> None:
         result = self.current_result()
         if result is None or self._scope == "CH2" or self.canvas.annotations_hidden:
             return
-        state = self._review[self.current_index]
-        if (
+        state = result.review_state
+        if state is not None and (
             nucleus_id in state.discarded_nuclei
             or state.is_geometry_locked(("nucleus", nucleus_id), result)
         ):
             self.status.showMessage("Restore or unlock the nucleus before editing its contour.")
             return
         nucleus = next(
-            (item for item in (*result.nuclei, *result.border_nuclei) if item.id == nucleus_id),
+            (
+                item
+                for item in (*result.nuclei, *result.border_nuclei)
+                if item.id == nucleus_id
+            ),
             None,
         )
         if nucleus is None:
@@ -1003,6 +981,7 @@ class ContourPrototypeWindow(QMainWindow):
         except Exception as exc:
             self._restore_snapshot(result, snapshot)
             self._refresh_overlays()
+            self._update_inspector()
             self.status.showMessage(
                 f"Contour edit for nucleus #{nucleus.id} failed: {exc}"
             )
@@ -1054,7 +1033,9 @@ class ContourPrototypeWindow(QMainWindow):
                 or solidity < self.config.nuclei_min_solidity
                 or cv2.connectedComponents(binary, connectivity=8)[0] != 2
             ):
-                raise ValueError("Border contour must keep a single valid component; use Discard if it is not a nucleus.")
+                raise ValueError(
+                    "Border contour must keep a single valid component; use Discard if it is not a nucleus."
+                )
             # The production association resolves touching negative labels as one component.
             adjacent = cv2.dilate(binary, np.ones((3, 3), dtype=np.uint8))
             if np.any((adjacent != 0) & (labels < 0) & (labels != nucleus.id)):
@@ -1078,10 +1059,10 @@ class ContourPrototypeWindow(QMainWindow):
     # ------------------------------------------------------------- timer
 
     def _schedule_auto(self, delay_ms: int) -> None:
-        if not self._auto_enabled:
+        if not self._auto_enabled or self._stopped:
             return
-        index = self.current_index
-        if index < 0 or self._pending.get(index, 0) <= 0:
+        result = self.current_result()
+        if result is None or self._pending(result) <= 0:
             return
         delay_ms = int(delay_ms)
         if not self._auto_timer.isActive():
@@ -1092,7 +1073,10 @@ class ContourPrototypeWindow(QMainWindow):
     def _after_edit(self, index: int) -> None:
         if not self._auto_enabled:
             return
-        if self._pending.get(index, 0) >= AUTO_RECALC_EDIT_THRESHOLD:
+        result = self.current_result()
+        if result is None:
+            return
+        if self._pending(result) >= AUTO_RECALC_EDIT_THRESHOLD:
             if not self._is_interaction_blocked():
                 self.recalculate(automatic=True)
             else:
@@ -1103,8 +1087,8 @@ class ContourPrototypeWindow(QMainWindow):
     def _on_auto_timeout(self) -> None:
         if not self._auto_enabled:
             return
-        index = self.current_index
-        if index < 0 or self._pending.get(index, 0) <= 0:
+        result = self.current_result()
+        if result is None or self._pending(result) <= 0:
             return
         if self._is_interaction_blocked():
             self._auto_timer.start(AUTO_RECALC_RETRY_MS)
@@ -1113,7 +1097,8 @@ class ContourPrototypeWindow(QMainWindow):
 
     def _is_interaction_blocked(self) -> bool:
         return (
-            QApplication.activeModalWidget() is not None
+            self._stopped
+            or QApplication.activeModalWidget() is not None
             or QApplication.activePopupWidget() is not None
             or self.canvas.has_gesture
         )
@@ -1126,11 +1111,41 @@ class ContourPrototypeWindow(QMainWindow):
         *,
         from_canvas: bool = False,
     ) -> bool:
+        prefix = "Auto-recalculated" if automatic else "Recalculated"
+        return self._recalculate_impl(
+            automatic=automatic,
+            from_canvas=from_canvas,
+            undo_on_change=False,
+            prefix=prefix,
+        )
+
+    def relink_current(self) -> bool:
+        """Recompute automatic links while preserving manual links, undoable."""
+        if self._is_interaction_blocked():
+            self.status.showMessage(
+                "Finish or cancel the current canvas gesture/menu before relinking"
+            )
+            return False
+        return self._recalculate_impl(
+            automatic=False,
+            from_canvas=False,
+            undo_on_change=True,
+            prefix="Re-linked",
+        )
+
+    def _recalculate_impl(
+        self,
+        *,
+        automatic: bool,
+        from_canvas: bool,
+        undo_on_change: bool,
+        prefix: str,
+    ) -> bool:
         result = self.current_result()
         if result is None:
             return False
         index = self.current_index
-        pending = self._pending.get(index, 0)
+        pending = self._pending(result)
         if automatic:
             if not self._auto_enabled or pending <= 0:
                 return False
@@ -1145,23 +1160,43 @@ class ContourPrototypeWindow(QMainWindow):
 
         self._auto_timer.stop()
         snapshot = self._snapshot(result, index)
+        created_state = snapshot["review_state"] is None
+        state = self._state_for(result)
         try:
-            self._review[index].recalculate(result)
+            state.recalculate(result, self.config)
         except Exception as exc:
             self._restore_snapshot(result, snapshot)
             self._refresh_overlays()
+            self._update_inspector()
             self.status.showMessage(f"Recalculation failed: {exc}")
             return False
 
-        self._pending[index] = 0
+        state.pending_edits = 0
+        if (
+            created_state
+            and state == ReviewState(copy.deepcopy(self.config))
+            and not self._result_differs(snapshot, result)
+        ):
+            result.review_state = None
+        changed = self._snapshot_differs(snapshot, result, result.review_state)
+        if changed:
+            if result.reviewed:
+                result.reviewed = False
+            self._nucleus_review.pop(index, None)
+            if undo_on_change:
+                stack = self._undo_stacks.setdefault(index, [])
+                stack.append(snapshot)
+                if len(stack) > UNDO_LIMIT:
+                    stack.pop(0)
         self._refresh_overlays()
         self._update_inspector()
-        prefix = "Auto-recalculated" if automatic else "Recalculated"
         self.status.showMessage(
             f"{prefix} {result.sample_id}: {result.stats.n_cells_total} cells, "
             f"{result.stats.n_amas} amas, {result.stats.n_tripos} tripos, "
             f"{result.stats.pct_infected:.1f}% infected"
         )
+        if changed:
+            self.field_edited.emit()
         return True
 
     def undo(self, *, from_canvas: bool = False) -> bool:
@@ -1192,15 +1227,48 @@ class ContourPrototypeWindow(QMainWindow):
 
         snapshot = stack.pop()
         self._restore_snapshot(result, snapshot)
-        self._pending[index] = int(snapshot.get("pending", 0))
+        self._nucleus_review.pop(index, None)
         self._refresh_overlays()
         self._update_inspector()
         self.status.showMessage(
             f"Undo restored geometry and associated state for {result.sample_id}"
         )
-        if self._auto_enabled and self._pending.get(index, 0) > 0:
+        if self._auto_enabled and self._pending(result) > 0:
             self._schedule_auto(AUTO_RECALC_DELAY_MS)
+        self.field_edited.emit()
         return True
+
+    def replace_current_detection(self, fresh: ImageAnalysisResult) -> None:
+        """Replace the current field with fresh detections and a clean review state."""
+        result = self.current_result()
+        if result is None:
+            return
+        index = self.current_index
+        snapshot = self._snapshot(result, index)
+        result.nuclei = fresh.nuclei
+        result.parasites = fresh.parasites
+        result.border_nuclei = fresh.border_nuclei
+        result.stats = fresh.stats
+        result.r_mem_px = fresh.r_mem_px
+        result.reference_info = copy.deepcopy(fresh.reference_info)
+        result.border_eval_state = fresh.border_eval_state
+        result.membrane_unknown = fresh.membrane_unknown
+        result.border_warning = fresh.border_warning
+        result.image_width = fresh.image_width
+        result.image_height = fresh.image_height
+        result.nuclei_labels = fresh.nuclei_labels
+        result.review_state = ReviewState(copy.deepcopy(self.config))
+        result.reviewed = False
+        self._nucleus_review.pop(index, None)
+        self._auto_timer.stop()
+        stack = self._undo_stacks.setdefault(index, [])
+        stack.append(snapshot)
+        if len(stack) > UNDO_LIMIT:
+            stack.pop(0)
+        self._refresh_overlays()
+        self._update_inspector()
+        self.status.showMessage(f"Re-run auto-detect completed for {result.sample_id}")
+        self.field_edited.emit()
 
     # ---------------------------------------------------------- snapshots
 
@@ -1221,8 +1289,7 @@ class ContourPrototypeWindow(QMainWindow):
             "border_warning": result.border_warning,
             "image_width": int(result.image_width),
             "image_height": int(result.image_height),
-            "pending": int(self._pending.get(index, 0)),
-            "review_state": copy.deepcopy(self._review[index]),
+            "review_state": copy.deepcopy(result.review_state),
         }
 
     def _restore_snapshot(
@@ -1241,14 +1308,54 @@ class ContourPrototypeWindow(QMainWindow):
         result.border_warning = snapshot["border_warning"]
         result.image_width = snapshot["image_width"]
         result.image_height = snapshot["image_height"]
-        self._review[self.current_index] = snapshot["review_state"]
+        state = snapshot["review_state"]
+        if state is not None:
+            state.config = copy.deepcopy(self.config)
+        result.review_state = state
+        self._nucleus_review.pop(self.current_index, None)
+
+    def _result_differs(
+        self,
+        snapshot: dict[str, Any],
+        result: ImageAnalysisResult,
+    ) -> bool:
+        if result.nuclei_labels is not snapshot["nuclei_labels"]:
+            return True
+        return any(
+            (
+                result.nuclei != snapshot["nuclei"],
+                result.border_nuclei != snapshot["border_nuclei"],
+                result.parasites != snapshot["parasites"],
+                result.stats != snapshot["stats"],
+                float(result.r_mem_px) != snapshot["r_mem_px"],
+                result.reference_info != snapshot["reference_info"],
+                str(result.border_eval_state) != snapshot["border_eval_state"],
+                bool(result.membrane_unknown) != snapshot["membrane_unknown"],
+                result.border_warning != snapshot["border_warning"],
+                int(result.image_width) != snapshot["image_width"],
+                int(result.image_height) != snapshot["image_height"],
+            )
+        )
+
+    def _snapshot_differs(
+        self,
+        snapshot: dict[str, Any],
+        result: ImageAnalysisResult,
+        state: Optional[ReviewState],
+    ) -> bool:
+        previous_state = snapshot["review_state"]
+        if previous_state is None:
+            if state is not None:
+                return True
+        elif state != previous_state:
+            return True
+        return self._result_differs(snapshot, result)
 
     # ------------------------------------------------------------ inspector
 
     def _update_inspector(self) -> None:
         result = self.current_result()
         if result is None:
-            self.lbl_summary.clear()
             self.lbl_field.setText("Field: none loaded")
             self.lbl_stats.setText("Last calculated statistics: no field loaded")
             self.lbl_pending.setText("Pending: —")
@@ -1264,7 +1371,7 @@ class ContourPrototypeWindow(QMainWindow):
             f"Field: {result.sample_id}\n"
             f"Condition: {result.condition} · {result.field_label} · {result.timepoint}"
         )
-        pending = int(self._pending.get(self.current_index, 0))
+        pending = self._pending(result)
         if pending > 0:
             self.lbl_pending.setText(
                 f"Pending reassociation: {pending}. Press R or wait for auto recalculate."
@@ -1281,11 +1388,6 @@ class ContourPrototypeWindow(QMainWindow):
             )
 
         stats = result.stats
-        suffix = f" · Pending reassociation: {pending}" if pending else ""
-        self.lbl_summary.setText(
-            f"Cells: {stats.n_cells_total} · Amas: {stats.n_amas} · "
-            f"Tripos: {stats.n_tripos}{suffix}"
-        )
         self.lbl_stats.setText(
             f"Cells: {stats.n_cells_total} · "
             f"{stats.n_cells_uninfected} uninfected · "
@@ -1304,30 +1406,76 @@ class ContourPrototypeWindow(QMainWindow):
         text = "No selection"
         if result is not None and selection is not None:
             kind, target = selection
-            state = self._review[self.current_index]
-            flags = ["locked"] if state.is_locked(selection, result) else []
+            state = result.review_state
+            flags = (
+                ["locked"]
+                if state is not None and state.is_locked(selection, result)
+                else []
+            )
             # A full lock already protects the contour as well as membership.
-            if not flags and kind == "nucleus" and target in state.geometry_locked_nuclei:
+            if (
+                state is not None
+                and not flags
+                and kind == "nucleus"
+                and target in state.geometry_locked_nuclei
+            ):
                 flags.append("contour locked")
             if kind == "nucleus":
-                nucleus = next((n for n in (*result.nuclei, *result.border_nuclei) if n.id == target), None)
+                nucleus = next(
+                    (
+                        n
+                        for n in (*result.nuclei, *result.border_nuclei)
+                        if n.id == target
+                    ),
+                    None,
+                )
                 if nucleus is not None:
-                    flags += ["discarded"] if target in state.discarded_nuclei else []
-                    flags += ["manually excluded"] if target in state.excluded_nuclei else []
+                    if state is not None:
+                        flags += (
+                            ["discarded"] if target in state.discarded_nuclei else []
+                        )
+                        flags += (
+                            ["manually excluded"]
+                            if target in state.excluded_nuclei
+                            else []
+                        )
+                        flags += (
+                            ["estimated territory"]
+                            if target in state.territories
+                            else []
+                        )
                     flags += ["outside border"] if nucleus.border_state == "out" else []
-                    flags += ["estimated territory"] if target in state.territories else []
-                    origin = "manual contour" if nucleus.contour_xy is not None else "CH1 detection"
+                    origin = (
+                        "manual contour"
+                        if nucleus.contour_xy is not None
+                        else "CH1 detection"
+                    )
                     text = f"Nucleus #{target} · {origin} · {nucleus.area} px²"
                     if not nucleus.manual:
-                        reason = self._nucleus_review.get(self.current_index, {}).get(target)
+                        reason = self._nucleus_review.get(self.current_index, {}).get(
+                            target
+                        )
                         if reason:
                             flags.append(f"Review CH1: {reason}")
             else:
-                parasite = next((p for p in result.parasites if p.id == target), None)
+                parasite = next(
+                    (p for p in result.parasites if p.id == target), None
+                )
                 if parasite is not None:
-                    flags += ["discarded"] if target in state.discarded_parasites else []
-                    flags += ["excluded from count"] if parasite.count_state else []
-                    owner = f"nucleus #{parasite.assigned_cell_id}" if parasite.assigned_cell_id is not None else "unowned"
+                    if state is not None:
+                        flags += (
+                            ["discarded"]
+                            if target in state.discarded_parasites
+                            else []
+                        )
+                    flags += (
+                        ["excluded from count"] if parasite.count_state else []
+                    )
+                    owner = (
+                        f"nucleus #{parasite.assigned_cell_id}"
+                        if parasite.assigned_cell_id is not None
+                        else "unowned"
+                    )
                     text = f"Parasite #{target} · {parasite.kind} · {owner}"
             if flags:
                 text += "\n" + " · ".join(flags)
@@ -1341,7 +1489,7 @@ class ContourPrototypeWindow(QMainWindow):
                 tool, hint = TOOLS.get(self._tool, (self._tool, ""))
             target_text = text.replace("\n", " · ")
             tool_target = (
-                f"{CHANNEL_LABELS[self._scope]} · {tool} · {target_text}"
+                f"{CHANNEL_LABELS.get(self._scope, self._scope)} · {tool} · {target_text}"
                 + (f"  |  {hint}" if hint else "")
             )
             self.lbl_tool_target.setText(tool_target)
@@ -1349,55 +1497,29 @@ class ContourPrototypeWindow(QMainWindow):
 
     # ---------------------------------------------------------------- close
 
-    def closeEvent(self, event) -> None:
+    def stop(self) -> None:
+        """Stop timers, cancel any gesture and detach event filters safely."""
+        if self._stopped:
+            return
+        self._stopped = True
         self._switching_field = True
         self._auto_timer.stop()
         try:
             self.canvas.cancel_gesture()
         except Exception:
             pass
-        # Detach the canvas' window/viewport event filters before Qt tears down
-        # scene items, avoiding callbacks against already-deleted graphics items.
+        finally:
+            self._switching_field = False
+        # Detach event filters before Qt tears down scene items/children.
         try:
             self.removeEventFilter(self.canvas)
             self.canvas.viewport().removeEventFilter(self.canvas)
             self.canvas.viewport().removeEventFilter(self)
+            self.hint_label.removeEventFilter(self)
+            self.hint_label.removeEventFilter(self.hint_label)
         except Exception:
             pass
-        if self._temp_dir is not None:
-            try:
-                self._settings.sync()
-            except Exception:
-                pass
-            try:
-                self._temp_dir.cleanup()
-            except Exception:
-                pass
+
+    def closeEvent(self, event) -> None:
+        self.stop()
         super().closeEvent(event)
-
-
-def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Disposable PySide6 radial contour-editing prototype. Loads two real "
-            "processed fields; writes nothing outside a temporary settings folder."
-        )
-    )
-    parser.add_argument(
-        "--data",
-        type=Path,
-        required=True,
-        help="Processed dataset root containing CH1/CH2 TIFF fields",
-    )
-    args = parser.parse_args(argv)
-
-    app = QApplication.instance()
-    if app is None:
-        app = QApplication(sys.argv)
-    window = ContourPrototypeWindow(data_dir=args.data)
-    window.show()
-    return int(app.exec())
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -1,7 +1,7 @@
-"""End-to-end Qt regression tests for the disposable prototype review editor.
+"""End-to-end Qt regression tests for the production review editor.
 
-Drives the real ``ContourPrototypeWindow`` through its stable toolbar controls,
-real mouse/keyboard canvas gestures and radial menu widgets. Assertions read the
+Drives the real ``CruziMainWindow`` shell through its editor controls, real
+mouse/keyboard canvas gestures and radial menu widgets. Assertions read the
 per-field analysis results (nuclei/parasites/stats) rather than private state.
 """
 
@@ -20,15 +20,26 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
 from PySide6.QtGui import QCursor, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QWidget,
+)
 
 from cruzi_counter.associate import compute_stats
+from cruzi_counter.config import DetectionConfig
 from cruzi_counter.nuclei import NucleusDetection
 from cruzi_counter.parasites import ParasiteDetection
-from cruzi_counter.pipeline import ImageAnalysisResult
-from cruzi_counter.prototype_contour import ContourPrototypeWindow
-from cruzi_counter.prototype_contour_canvas import ContourCanvas
-from cruzi_counter.prototype_radial import RadialMenu
+from cruzi_counter.pipeline import ImageAnalysisResult, SessionData
+from cruzi_counter.gui import CruziMainWindow
+from cruzi_counter.review_canvas import ContourCanvas
+from cruzi_counter.review_editor import ReviewEditor
+from cruzi_counter.radial_menu import RadialMenu
+from cruzi_counter.review_state import ReviewState
 
 
 WIDTH = 520
@@ -121,46 +132,67 @@ def _make_field(tmp_path: Path, sample_id: str, background: int = 30) -> ImageAn
         reviewed=False,
         image_width=WIDTH,
         image_height=HEIGHT,
+        review_state=ReviewState(),
     )
     result.stats = compute_stats(result.nuclei, result.parasites)
     return result
 
 
-def _make_window(tmp_path: Path, qapp) -> ContourPrototypeWindow:
+def _make_session(tmp_path: Path) -> SessionData:
+    return SessionData(
+        root_dir=str(tmp_path),
+        config=DetectionConfig(),
+        results=[
+            _make_field(tmp_path, "field-A", 30),
+            _make_field(tmp_path, "field-B", 45),
+        ],
+    )
+
+
+def _make_window(
+    tmp_path: Path,
+    qapp,
+    *,
+    session: SessionData | None = None,
+) -> CruziMainWindow:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
-    win = ContourPrototypeWindow(
+    win = CruziMainWindow(
         settings=settings,
         autosave_dir=tmp_path / "autosave",
     )
-    win.resize(1280, 820)
+    # The production shell adds a queue and inspector panel around the editor;
+    # keep enough viewport area for edge/lens and cursor hit-testing coverage.
+    win.resize(1600, 1000)
     win.show()
     qapp.processEvents()
     win._load_session_object(
-        [_make_field(tmp_path, "field-A", 30), _make_field(tmp_path, "field-B", 45)]
+        session if session is not None else _make_session(tmp_path),
+        dirty=False,
     )
     qapp.processEvents()
-    win.fit_view()
+    win.editor.fit_view()
     qapp.processEvents()
-    auto = _button(win, "prototype_auto")
+    auto = _button(win, "review_auto")
     if auto.isChecked():
         QTest.mouseClick(auto, Qt.LeftButton)
         qapp.processEvents()
     return win
 
 
-def _close_window(win: ContourPrototypeWindow, qapp) -> None:
-    win._auto_timer.stop()
+def _close_window(win: CruziMainWindow, qapp) -> None:
+    win._autosave_timer.stop()
+    win.editor.stop()
     win.close()
     qapp.processEvents()
 
 
-def _combo(win: ContourPrototypeWindow, name: str) -> QComboBox:
+def _combo(win: CruziMainWindow, name: str) -> QComboBox:
     combo = win.findChild(QComboBox, name)
     assert combo is not None, f"missing host control {name!r}"
     return combo
 
 
-def _button(win: ContourPrototypeWindow, name: str) -> QPushButton:
+def _button(win: CruziMainWindow, name: str) -> QPushButton:
     button = win.findChild(QPushButton, name)
     assert button is not None, f"missing host control {name!r}"
     return button
@@ -183,8 +215,8 @@ _ACTION_KEYS = {
 }
 
 
-def _tool_target_text(win: ContourPrototypeWindow) -> str:
-    return _visible_text(win, "prototype_tool_target")
+def _tool_target_text(win: CruziMainWindow) -> str:
+    return _visible_text(win, "review_tool_target")
 
 
 def _open_radial_for_selection(win, canvas, qapp, target_kind: str) -> None:
@@ -200,22 +232,22 @@ def _open_radial_for_selection(win, canvas, qapp, target_kind: str) -> None:
         item = next((p for p in result.parasites if p.id == selection[1]), None)
     assert item is not None, f"selected {selection!r} is not in the current result"
     _scene_click(canvas, item.x, item.y, qapp, button=Qt.RightButton)
-    chooser = _visible_widgets(win, QPushButton, f"prototype_radial_choose_{target_kind}")
+    chooser = _visible_widgets(win, QPushButton, f"review_radial_choose_{target_kind}")
     if chooser:
         QTest.mouseClick(chooser[0], Qt.LeftButton)
         qapp.processEvents()
 
 
-def _tool(win: ContourPrototypeWindow, tool: str, qapp) -> None:
+def _tool(win: CruziMainWindow, tool: str, qapp) -> None:
     canvas = _canvas(win)
     if tool in {"move_parasite", "draw_territory"}:
         target_kind = "parasite" if tool == "move_parasite" else "nucleus"
         _open_radial_for_selection(win, canvas, qapp, target_kind)
         _click_radial(
             win,
-            "prototype_radial_move_parasite"
+            "review_radial_move_parasite"
             if tool == "move_parasite"
-            else "prototype_radial_draw_territory",
+            else "review_radial_draw_territory",
             qapp,
         )
         return
@@ -225,11 +257,11 @@ def _tool(win: ContourPrototypeWindow, tool: str, qapp) -> None:
     qapp.processEvents()
 
 
-def _apply_action(win: ContourPrototypeWindow, action: str, qapp) -> None:
+def _apply_action(win: CruziMainWindow, action: str, qapp) -> None:
     canvas = _canvas(win)
     if action.startswith("reclassify_"):
         _open_radial_for_selection(win, canvas, qapp, "parasite")
-        _click_radial(win, f"prototype_radial_{action}", qapp)
+        _click_radial(win, f"review_radial_{action}", qapp)
         return
     key, modifier = _ACTION_KEYS[action]
     canvas.setFocus()
@@ -281,44 +313,46 @@ def _assert_scene_anchor(canvas, view_pos: QPointF, scene_pt: QPointF, tol: floa
     assert drift <= tol, f"wheel zoom drifted scene anchor by {drift:.2f} viewport px"
 
 
-def _select_field(win: ContourPrototypeWindow, index: int, qapp) -> None:
-    combo = _combo(win, "prototype_field")
-    assert 0 <= index < combo.count()
-    combo.setCurrentIndex(index)
+def _select_field(win: CruziMainWindow, index: int, qapp) -> None:
+    assert 0 <= index < win.list_images.count()
+    win.list_images.setCurrentRow(index)
     qapp.processEvents()
-    win.fit_view()
-    qapp.processEvents()
-
-
-def _recalculate(win: ContourPrototypeWindow, qapp) -> None:
-    QTest.mouseClick(_button(win, "prototype_recalculate"), Qt.LeftButton)
+    win.editor.fit_view()
     qapp.processEvents()
 
 
-def _undo(win: ContourPrototypeWindow, qapp) -> None:
-    QTest.mouseClick(_button(win, "prototype_undo"), Qt.LeftButton)
+def _recalculate(win: CruziMainWindow, qapp) -> None:
+    QTest.mouseClick(_button(win, "review_recalculate"), Qt.LeftButton)
     qapp.processEvents()
 
 
-def _canvas(win: ContourPrototypeWindow) -> ContourCanvas:
-    canvas = win.findChild(ContourCanvas, "prototype_canvas")
-    assert canvas is not None, "missing host canvas 'prototype_canvas'"
+def _undo(win: CruziMainWindow, qapp) -> None:
+    QTest.mouseClick(_button(win, "review_undo"), Qt.LeftButton)
+    qapp.processEvents()
+
+
+def _canvas(win: CruziMainWindow) -> ContourCanvas:
+    editor = win.editor
+    assert isinstance(editor, ReviewEditor), f"editor seam is {type(editor)!r}"
+    canvas = editor.canvas
+    assert isinstance(canvas, ContourCanvas)
+    assert canvas.objectName() == "review_canvas"
     return canvas
 
 
-def _select_parasite(win: ContourPrototypeWindow, pid: int, qapp) -> None:
+def _select_parasite(win: CruziMainWindow, pid: int, qapp) -> None:
     _tool(win, "review", qapp)
     canvas = _canvas(win)
     parasite = next(p for p in win.current_result().parasites if p.id == pid)
     _scene_click(canvas, parasite.x, parasite.y, qapp)
-    chooser = _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
+    chooser = _visible_widgets(win, QPushButton, "review_radial_choose_parasite")
     if chooser:
         QTest.mouseClick(chooser[0], Qt.LeftButton)
         qapp.processEvents()
     assert canvas.selection == ("parasite", pid), f"expected parasite #{pid}, got {canvas.selection!r}"
 
 
-def _select_nucleus(win: ContourPrototypeWindow, nid: int, qapp) -> None:
+def _select_nucleus(win: CruziMainWindow, nid: int, qapp) -> None:
     _tool(win, "review", qapp)
     canvas = _canvas(win)
     nucleus = next(n for n in win.current_result().nuclei if n.id == nid)
@@ -329,7 +363,7 @@ def _select_nucleus(win: ContourPrototypeWindow, nid: int, qapp) -> None:
 def test_field_isolation_discard_and_undo_are_per_field(tmp_path: Path, qapp):
     win = _make_window(tmp_path, qapp)
     try:
-        field_a, field_b = win.results[0], win.results[1]
+        field_a, field_b = win.session.results[0], win.session.results[1]
         assert field_a.stats.n_tripos == 1
         assert field_b.stats.n_tripos == 1
         assert field_b.stats.n_extracellular == 1
@@ -799,7 +833,7 @@ def test_delete_only_removes_added_marks_and_discard_survives_recalculation(tmp_
         _close_window(win, qapp)
 
 
-def _click_radial(win: ContourPrototypeWindow, name: str, qapp) -> None:
+def _click_radial(win: CruziMainWindow, name: str, qapp) -> None:
     candidates = [b for b in win.findChildren(QPushButton, name) if b.isVisible()]
     assert candidates, f"visible radial button {name!r} not found"
     QTest.mouseClick(candidates[0], Qt.LeftButton)
@@ -817,7 +851,7 @@ def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
 
         # Radial reclassify on p4 acts through the shared review command path.
         _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
-        _click_radial(win, "prototype_radial_reclassify_trypomastigote", qapp)
+        _click_radial(win, "review_radial_reclassify_trypomastigote", qapp)
         assert p4.kind == "trypomastigote"
         assert result.stats.n_tripos == 2
         assert result.stats.n_extracellular == 0
@@ -844,7 +878,7 @@ def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
         # Radial discard on a parasite follows the same reversible discard contract.
         p3 = next(p for p in result.parasites if p.id == 3)
         _scene_click(canvas, p3.x, p3.y, qapp, button=Qt.RightButton)
-        _click_radial(win, "prototype_radial_discard", qapp)
+        _click_radial(win, "review_radial_discard", qapp)
         assert p3.count_state == "excluded_manual"
         assert p3.kind == "trypomastigote"
         assert result.stats.n_tripos == 0
@@ -855,7 +889,7 @@ def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
         # Empty-area radial "draw nucleus" arms the unified edit tool; RMB
         # pops only the last draft vertex and never opens the radial.
         _scene_click(canvas, 350, 160, qapp, button=Qt.RightButton)
-        _click_radial(win, "prototype_radial_draw_nucleus", qapp)
+        _click_radial(win, "review_radial_draw_nucleus", qapp)
         assert "nuclei (n)" in _tool_target_text(win).lower()
         # First vertex is seeded from the menu-opening point (350, 160).
         for x, y in ((400, 160), (400, 200)):
@@ -863,13 +897,13 @@ def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
         assert canvas.has_gesture
         _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
         assert canvas.has_gesture
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_fit")
+        assert not _visible_widgets(win, QPushButton, "review_radial_fit")
         _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
         assert canvas.has_gesture
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_fit")
+        assert not _visible_widgets(win, QPushButton, "review_radial_fit")
         _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
         assert not canvas.has_gesture
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_fit")
+        assert not _visible_widgets(win, QPushButton, "review_radial_fit")
         QTest.keyClick(canvas, Qt.Key_Return)
         qapp.processEvents()
         assert len(result.nuclei) == initial_nuclei
@@ -893,7 +927,7 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
     try:
         canvas = _canvas(win)
         viewport = canvas.viewport()
-        legend, = _visible_widgets(win, QLabel, "prototype_hint")
+        legend, = _visible_widgets(win, QLabel, "review_hint")
         for width, height in ((1280, 820), (1000, 720)):
             win.resize(width, height)
             qapp.processEvents()
@@ -904,19 +938,17 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
             assert viewport.childAt(legend.geometry().center()) is not legend
 
         for button_name, label in (
-            ("prototype_links", "L\u0332inks"),
-            ("prototype_mask", "S\u0332egmented border"),
-            ("prototype_recalculate", "R\u0332ecalculate"),
+            ("review_links", "L\u0332inks"),
+            ("review_mask", "S\u0332egmented border"),
+            ("review_recalculate", "R\u0332ecalculate"),
         ):
             text = _button(win, button_name).text()
             assert text == label and "&" not in text
-        assert {c.objectName() for c in win.findChildren(QComboBox)} == {
-            "prototype_field",
-            "prototype_channel",
-        }
-        assert win.findChild(QWidget, "prototype_apply_action") is None
-        assert win.findChild(QWidget, "prototype_direct") is None
-        assert win.findChild(QWidget, "prototype_radial") is None
+        assert {c.objectName() for c in win.findChildren(QComboBox)} == {"review_channel"}
+        assert win.list_images.count() == 2
+        assert win.findChild(QWidget, "review_apply_action") is None
+        assert win.findChild(QWidget, "review_direct") is None
+        assert win.findChild(QWidget, "review_radial") is None
 
         result = win.current_result()
         state = _review_state(win)
@@ -925,8 +957,8 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
         assert canvas.selection == ("nucleus", nucleus.id)
         canvas.setFocus()
         for button_name, key in (
-            ("prototype_links", Qt.Key_L),
-            ("prototype_mask", Qt.Key_S),
+            ("review_links", Qt.Key_L),
+            ("review_mask", Qt.Key_S),
         ):
             button = _button(win, button_name)
             before = button.isChecked()
@@ -981,8 +1013,8 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
 
         if qapp.platformName() != "offscreen":
             for key in (Qt.Key_L, Qt.Key_S, Qt.Key_E, Qt.Key_K, Qt.Key_R):
-                links = _button(win, "prototype_links").isChecked()
-                mask = _button(win, "prototype_mask").isChecked()
+                links = _button(win, "review_links").isChecked()
+                mask = _button(win, "review_mask").isChecked()
                 excluded = set(state.excluded_nuclei)
                 locks = (
                     set(state.locked_nuclei),
@@ -992,8 +1024,8 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
                 stats = result.stats.to_dict()
                 QTest.keyClick(canvas, key, Qt.AltModifier)
                 QTest.qWait(130)
-                assert _button(win, "prototype_links").isChecked() == links
-                assert _button(win, "prototype_mask").isChecked() == mask
+                assert _button(win, "review_links").isChecked() == links
+                assert _button(win, "review_mask").isChecked() == mask
                 assert set(state.excluded_nuclei) == excluded
                 assert (
                     set(state.locked_nuclei),
@@ -1059,7 +1091,7 @@ def test_radial_sector_hit_regions_and_round_delete(qapp):
     parent.show()
     chosen = []
     actions = [
-        (f"prototype_radial_{name}", label, lambda name=name: chosen.append(name))
+        (f"review_radial_{name}", label, lambda name=name: chosen.append(name))
         for name, label in (
             ("add_amastigote", "Add amastigote"),
             ("add_trypomastigote", "Add trypomastigote"),
@@ -1076,8 +1108,8 @@ def test_radial_sector_hit_regions_and_round_delete(qapp):
     try:
         menu = open_menu()
         center = menu.center_label_widget.geometry().center()
-        add = menu.buttons["prototype_radial_add_amastigote"]
-        delete = menu.buttons["prototype_radial_delete"]
+        add = menu.buttons["review_radial_add_amastigote"]
+        delete = menu.buttons["review_radial_delete"]
         radius = center.y() - add.geometry().center().y()
 
         def on_ring(angle):
@@ -1094,7 +1126,7 @@ def test_radial_sector_hit_regions_and_round_delete(qapp):
         assert chosen == ["add_amastigote"]
 
         menu = open_menu()
-        delete = menu.buttons["prototype_radial_delete"]
+        delete = menu.buttons["review_radial_delete"]
         assert menu.activate_at(menu.mapToParent(delete.geometry().center()))
         assert chosen == ["add_amastigote", "delete"]
     finally:
@@ -1110,28 +1142,28 @@ def test_radial_class_slots_stay_fixed_when_adding_then_reclassifying(tmp_path: 
         x, y = 350.0, 24.0  # Near the top, both action menus must clamp identically.
         ids = {p.id for p in result.parasites}
         _scene_click(canvas, x, y, qapp, button=Qt.RightButton)
-        center = _widget_center(_visible_widgets(win, QLabel, "prototype_radial_center")[0], win)
+        center = _widget_center(_visible_widgets(win, QLabel, "review_radial_center")[0], win)
         positions = {}
         for name, angle in _CLASS_SLOT_ANGLES.items():
-            action = _visible_widgets(win, QPushButton, f"prototype_radial_add_{name}")[0]
+            action = _visible_widgets(win, QPushButton, f"review_radial_add_{name}")[0]
             pos = positions[name] = _widget_center(action, win)
             delta = pos - center
             assert math.degrees(math.atan2(-delta.y(), delta.x())) == pytest.approx(angle, abs=2)
         canvas.scale(1.5, 1.5)
         qapp.processEvents()
         assert {p.id for p in result.parasites} == ids
-        _click_radial(win, f"prototype_radial_add_{kind}", qapp)
+        _click_radial(win, f"review_radial_add_{kind}", qapp)
         added, = [p for p in result.parasites if p.id not in ids]
         assert added.kind == kind
         assert (added.x, added.y) == pytest.approx((x, y), abs=1.0)
 
-        win.fit_view()
+        win.editor.fit_view()
         qapp.processEvents()
         _scene_click(canvas, x, y, qapp, button=Qt.RightButton)
         alternatives = _CLASS_SLOT_ANGLES.keys() - {kind}
         for name in _CLASS_SLOT_ANGLES:
-            assert not _visible_widgets(win, QPushButton, f"prototype_radial_add_{name}")
-            buttons = _visible_widgets(win, QPushButton, f"prototype_radial_reclassify_{name}")
+            assert not _visible_widgets(win, QPushButton, f"review_radial_add_{name}")
+            buttons = _visible_widgets(win, QPushButton, f"review_radial_reclassify_{name}")
             if name in alternatives:
                 button, = buttons
                 assert _widget_center(button, win) == positions[name]
@@ -1139,7 +1171,7 @@ def test_radial_class_slots_stay_fixed_when_adding_then_reclassifying(tmp_path: 
                 assert not buttons
         alternative = "extracellular" if kind != "extracellular" else "amastigote"
         xy = added.x, added.y
-        _click_radial(win, f"prototype_radial_reclassify_{alternative}", qapp)
+        _click_radial(win, f"review_radial_reclassify_{alternative}", qapp)
         assert {p.id for p in result.parasites} == ids | {added.id}
         assert added.kind == alternative and (added.x, added.y) == xy
         _undo(win, qapp)
@@ -1169,7 +1201,7 @@ def test_default_launch_right_click_selects_under_cursor_and_opens_radial(
             f"right-click over parasite #4 left selection {canvas.selection!r}"
         )
         discard = [
-            b for b in win.findChildren(QPushButton, "prototype_radial_discard") if b.isVisible()
+            b for b in win.findChildren(QPushButton, "review_radial_discard") if b.isVisible()
         ]
         assert discard, "right-click over a parasite did not open a visible contextual radial"
 
@@ -1180,7 +1212,7 @@ def test_default_launch_right_click_selects_under_cursor_and_opens_radial(
             f"right-click over nucleus #2 left selection {canvas.selection!r}"
         )
         lock = [
-            b for b in win.findChildren(QPushButton, "prototype_radial_lock") if b.isVisible()
+            b for b in win.findChildren(QPushButton, "review_radial_lock") if b.isVisible()
         ]
         assert lock, "right-click over a nucleus did not open a visible contextual radial"
     finally:
@@ -1212,18 +1244,18 @@ def test_overlap_chooser_proposes_parasite_then_explicit_target_actions(tmp_path
         p1 = next(p for p in result.parasites if p.id == 1)
         p2 = next(p for p in result.parasites if p.id == 2)
         initial_stats = result.stats.to_dict()
-        assert _combo(win, "prototype_channel").currentText() == "CH4"
+        assert _combo(win, "review_channel").currentText() == "CH4"
         assert canvas.scope == "CH4"
 
         # Mixed left-click asks first: no immediate selection, mutation or actions.
         _scene_click(canvas, p1.x, p1.y, qapp)
         assert canvas.selection is None
         assert result.stats.to_dict() == initial_stats
-        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_delete")
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_lock")
-        proposed = _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
-        nucleus_pill = _visible_widgets(win, QPushButton, "prototype_radial_choose_nucleus")
+        assert _visible_widgets(win, QWidget, "review_radial_menu")
+        assert not _visible_widgets(win, QPushButton, "review_radial_delete")
+        assert not _visible_widgets(win, QPushButton, "review_radial_lock")
+        proposed = _visible_widgets(win, QPushButton, "review_radial_choose_parasite")
+        nucleus_pill = _visible_widgets(win, QPushButton, "review_radial_choose_nucleus")
         assert len(proposed) == 1 and len(nucleus_pill) == 1
         assert proposed[0].property("proposed") is True
         assert nucleus_pill[0].property("proposed") is False
@@ -1231,8 +1263,8 @@ def test_overlap_chooser_proposes_parasite_then_explicit_target_actions(tmp_path
         assert "nucleus #1" in nucleus_pill[0].text().lower()
         assert "proposed" in proposed[0].toolTip().lower()
         assert "proposed" not in nucleus_pill[0].toolTip().lower()
-        center = _visible_text(win, "prototype_radial_center")
-        hint = _visible_text(win, "prototype_radial_hint")
+        center = _visible_text(win, "review_radial_center")
+        hint = _visible_text(win, "review_radial_hint")
         assert "?" in center
         assert "overlap" in hint and "nucl" in hint and "parasite" in hint
 
@@ -1240,28 +1272,28 @@ def test_overlap_chooser_proposes_parasite_then_explicit_target_actions(tmp_path
         QTest.mouseClick(nucleus_pill[0], Qt.LeftButton)
         qapp.processEvents()
         assert canvas.selection == ("nucleus", 1)
-        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert not _visible_widgets(win, QWidget, "review_radial_menu")
         assert result.stats.to_dict() == initial_stats
 
         # Right-click overlap: choosing parasite rebuilds its action menu.
         _scene_click(canvas, p1.x, p1.y, qapp, button=Qt.RightButton)
-        _click_radial(win, "prototype_radial_choose_parasite", qapp)
+        _click_radial(win, "review_radial_choose_parasite", qapp)
         assert canvas.selection == ("parasite", 1)
-        assert _visible_widgets(win, QPushButton, "prototype_radial_move_parasite")
-        assert not [b for b in win.findChildren(QPushButton) if b.isVisible() and b.objectName().startswith("prototype_radial_add_")]
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_delete")
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_exclude")
+        assert _visible_widgets(win, QPushButton, "review_radial_move_parasite")
+        assert not [b for b in win.findChildren(QPushButton) if b.isVisible() and b.objectName().startswith("review_radial_add_")]
+        assert not _visible_widgets(win, QPushButton, "review_radial_delete")
+        assert not _visible_widgets(win, QPushButton, "review_radial_exclude")
         assert result.stats.to_dict() == initial_stats
         _dismiss_radial(canvas, qapp)
 
         # Right-click overlap again: choose nucleus, hover reveals label, exclude acts.
         _scene_click(canvas, p1.x, p1.y, qapp, button=Qt.RightButton)
-        _click_radial(win, "prototype_radial_choose_nucleus", qapp)
+        _click_radial(win, "review_radial_choose_nucleus", qapp)
         assert canvas.selection == ("nucleus", 1)
-        assert _visible_widgets(win, QPushButton, "prototype_radial_exclude")
-        assert not [b for b in win.findChildren(QPushButton) if b.isVisible() and b.objectName().startswith("prototype_radial_add_")]
+        assert _visible_widgets(win, QPushButton, "review_radial_exclude")
+        assert not [b for b in win.findChildren(QPushButton) if b.isVisible() and b.objectName().startswith("review_radial_add_")]
         assert result.stats.to_dict() == initial_stats
-        lock = _visible_widgets(win, QPushButton, "prototype_radial_lock")[0]
+        lock = _visible_widgets(win, QPushButton, "review_radial_lock")[0]
         ring_buttons = [
             b for b in win.findChildren(QPushButton) if b.isVisible() and b.property("role") == "ring"
         ]
@@ -1270,7 +1302,7 @@ def test_overlap_chooser_proposes_parasite_then_explicit_target_actions(tmp_path
         )
         assert all(b.toolTip().strip() for b in ring_buttons)
         assert lock.toolTip().lower() == "lock"
-        _click_radial(win, "prototype_radial_exclude", qapp)
+        _click_radial(win, "review_radial_exclude", qapp)
         assert result.stats.n_cells_total == 2
         assert result.stats.n_amas == 0
         assert result.stats.n_cells_infected == 0
@@ -1328,18 +1360,18 @@ def test_right_hold_drag_previews_labels_and_releases_once(tmp_path: Path, qapp)
 
         QTest.mousePress(viewport, Qt.RightButton, Qt.NoModifier, start)
         qapp.processEvents()
-        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert _visible_widgets(win, QWidget, "review_radial_menu")
         assert canvas.selection is None, "right press must defer target selection until release"
         assert result.stats.to_dict() == before
 
-        menu = _visible_widgets(win, QWidget, "prototype_radial_menu")[0]
-        exclude = _visible_widgets(win, QPushButton, "prototype_radial_exclude")[0]
-        lock = _visible_widgets(win, QPushButton, "prototype_radial_lock")[0]
+        menu = _visible_widgets(win, QWidget, "review_radial_menu")[0]
+        exclude = _visible_widgets(win, QPushButton, "review_radial_exclude")[0]
+        lock = _visible_widgets(win, QPushButton, "review_radial_lock")[0]
         exclude_pt = exclude.mapTo(viewport, exclude.rect().center())
         lock_pt = lock.mapTo(viewport, lock.rect().center())
 
         _drag_right_move(viewport, exclude_pt, qapp)
-        hover = _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        hover = _visible_widgets(win, QLabel, "review_radial_hover_label")
         assert len(hover) == 1, "hovered action did not show its label"
         assert hover[0].text() == exclude.property("label")
         assert hover[0].text().casefold() == "exclude"
@@ -1347,18 +1379,18 @@ def test_right_hold_drag_previews_labels_and_releases_once(tmp_path: Path, qapp)
         assert canvas.selection is None
 
         _drag_right_move(viewport, lock_pt, qapp)
-        hover = _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        hover = _visible_widgets(win, QLabel, "review_radial_hover_label")
         assert len(hover) == 1 and hover[0].text() == lock.property("label")
         assert hover[0].text().casefold() != "exclude"
         assert commands == [] and result.stats.to_dict() == before
 
         outside = _outside_menu_point(viewport, menu, start)
         _drag_right_move(viewport, outside, qapp)
-        assert not _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        assert not _visible_widgets(win, QLabel, "review_radial_hover_label")
         assert commands == [] and result.stats.to_dict() == before
 
         _drag_right_move(viewport, exclude_pt, qapp)
-        hover = _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        hover = _visible_widgets(win, QLabel, "review_radial_hover_label")
         assert len(hover) == 1 and hover[0].text().casefold() == "exclude"
         QTest.mouseRelease(viewport, Qt.RightButton, Qt.NoModifier, exclude_pt)
         qapp.processEvents()
@@ -1367,8 +1399,8 @@ def test_right_hold_drag_previews_labels_and_releases_once(tmp_path: Path, qapp)
         assert result.stats.n_amas == 2 and result.stats.n_extracellular == 1
         assert result.stats.to_dict() != before
         assert canvas.selection == ("nucleus", 2)
-        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
-        assert not _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        assert not _visible_widgets(win, QWidget, "review_radial_menu")
+        assert not _visible_widgets(win, QLabel, "review_radial_hover_label")
 
         # Releasing a meaningful drag outside cancels without mutating or reselecting.
         after_exclude = result.stats.to_dict()
@@ -1376,18 +1408,18 @@ def test_right_hold_drag_previews_labels_and_releases_once(tmp_path: Path, qapp)
         start3 = _view_pos(canvas, n3.x, n3.y)
         QTest.mousePress(viewport, Qt.RightButton, Qt.NoModifier, start3)
         qapp.processEvents()
-        menu3 = _visible_widgets(win, QWidget, "prototype_radial_menu")[0]
+        menu3 = _visible_widgets(win, QWidget, "review_radial_menu")[0]
         outside3 = _outside_menu_point(viewport, menu3, start3)
         _drag_right_move(viewport, outside3, qapp)
-        assert not _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        assert not _visible_widgets(win, QLabel, "review_radial_hover_label")
         commands.clear()
         QTest.mouseRelease(viewport, Qt.RightButton, Qt.NoModifier, outside3)
         qapp.processEvents()
         assert commands == []
         assert result.stats.to_dict() == after_exclude
         assert canvas.selection == ("nucleus", 2)
-        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
-        assert not _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        assert not _visible_widgets(win, QWidget, "review_radial_menu")
+        assert not _visible_widgets(win, QLabel, "review_radial_hover_label")
     finally:
         _close_window(win, qapp)
 
@@ -1406,51 +1438,51 @@ def test_stationary_right_click_esc_and_left_release_action(tmp_path: Path, qapp
 
         QTest.mousePress(viewport, Qt.RightButton, Qt.NoModifier, start)
         qapp.processEvents()
-        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert _visible_widgets(win, QWidget, "review_radial_menu")
         assert canvas.selection is None and result.stats.to_dict() == before
         QTest.mouseRelease(viewport, Qt.RightButton, Qt.NoModifier, start)
         qapp.processEvents()
-        assert _visible_widgets(win, QWidget, "prototype_radial_menu"), (
+        assert _visible_widgets(win, QWidget, "review_radial_menu"), (
             "stationary right click must leave the radial open for a left click"
         )
         assert canvas.selection == ("nucleus", 2)
         assert commands == [] and result.stats.to_dict() == before
 
-        exclude = _visible_widgets(win, QPushButton, "prototype_radial_exclude")[0]
+        exclude = _visible_widgets(win, QPushButton, "review_radial_exclude")[0]
         QTest.mousePress(exclude, Qt.LeftButton)
         qapp.processEvents()
         assert result.stats.to_dict() == before, "button press alone must not run the action"
         assert commands == []
-        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert _visible_widgets(win, QWidget, "review_radial_menu")
         QTest.mouseRelease(exclude, Qt.LeftButton)
         qapp.processEvents()
         assert commands == ["exclude"]
         assert result.stats.n_cells_total == 2
         assert result.stats.to_dict() != before
-        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert not _visible_widgets(win, QWidget, "review_radial_menu")
 
         # Esc closes a stationary-opened radial without mutating or dispatching.
         n3 = next(n for n in result.nuclei if n.id == 3)
         after_exclude = result.stats.to_dict()
         _scene_click(canvas, n3.x, n3.y, qapp, button=Qt.RightButton)
-        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert _visible_widgets(win, QWidget, "review_radial_menu")
         assert canvas.selection == ("nucleus", 3)
         commands.clear()
         QTest.keyClick(canvas, Qt.Key_Escape)
         qapp.processEvents()
-        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert not _visible_widgets(win, QWidget, "review_radial_menu")
         assert commands == []
         assert result.stats.to_dict() == after_exclude
 
         # The mixed-overlap chooser remains usable after the mark gesture changes.
         p1 = next(p for p in result.parasites if p.id == 1)
         _scene_click(canvas, p1.x, p1.y, qapp, button=Qt.RightButton)
-        assert _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
-        assert _visible_widgets(win, QPushButton, "prototype_radial_choose_nucleus")
+        assert _visible_widgets(win, QPushButton, "review_radial_choose_parasite")
+        assert _visible_widgets(win, QPushButton, "review_radial_choose_nucleus")
         assert result.stats.to_dict() == after_exclude
-        _click_radial(win, "prototype_radial_choose_nucleus", qapp)
+        _click_radial(win, "review_radial_choose_nucleus", qapp)
         assert canvas.selection == ("nucleus", 1)
-        assert _visible_widgets(win, QPushButton, "prototype_radial_exclude")
+        assert _visible_widgets(win, QPushButton, "review_radial_exclude")
         assert result.stats.to_dict() == after_exclude
     finally:
         _close_window(win, qapp)
@@ -1465,7 +1497,7 @@ def test_idle_rmb_with_armed_placement_tool_opens_radial(tmp_path: Path, qapp):
         _tool(win, "add_amastigote", qapp)
 
         _scene_click(canvas, 350, 160, qapp, button=Qt.RightButton)
-        assert _visible_widgets(win, QPushButton, "prototype_radial_fit"), (
+        assert _visible_widgets(win, QPushButton, "review_radial_fit"), (
             "idle right-click with armed placement tool did not open the radial"
         )
         assert len(result.parasites) == parasites_before
@@ -1476,11 +1508,11 @@ def test_idle_rmb_with_armed_placement_tool_opens_radial(tmp_path: Path, qapp):
         assert canvas.selection is None, (
             f"armed-tool right-click over mixed overlap selected {canvas.selection!r}"
         )
-        assert _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_move_parasite")
-        _click_radial(win, "prototype_radial_choose_parasite", qapp)
+        assert _visible_widgets(win, QPushButton, "review_radial_choose_parasite")
+        assert not _visible_widgets(win, QPushButton, "review_radial_move_parasite")
+        _click_radial(win, "review_radial_choose_parasite", qapp)
         assert canvas.selection == ("parasite", 1)
-        assert _visible_widgets(win, QPushButton, "prototype_radial_move_parasite")
+        assert _visible_widgets(win, QPushButton, "review_radial_move_parasite")
         assert len(result.parasites) == parasites_before
     finally:
         _close_window(win, qapp)
@@ -1531,11 +1563,11 @@ def test_default_window_shows_quick_legend_and_tool_target(tmp_path: Path, qapp)
     try:
         result = win.current_result()
         canvas = _canvas(win)
-        hint = _visible_text(win, "prototype_hint")
+        hint = _visible_text(win, "review_hint")
         assert "right-click" in hint and "space+drag" in hint, (
             f"quick legend not visible with expected controls: {hint!r}"
         )
-        assert _visible_widgets(win, QWidget, "prototype_tool_target"), (
+        assert _visible_widgets(win, QWidget, "review_tool_target"), (
             "active mode/target indicator is not visible"
         )
         assert [n.id for n in result.nuclei] == [1, 2, 3]
@@ -1555,14 +1587,16 @@ def test_default_window_shows_quick_legend_and_tool_target(tmp_path: Path, qapp)
 
         p4 = next(p for p in result.parasites if p.id == 4)
         _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
-        picked = _visible_text(win, "prototype_tool_target")
+        picked = _visible_text(win, "review_tool_target")
         assert "4" in picked, f"picked target not reported: {picked!r}"
     finally:
         _close_window(win, qapp)
 
 
-def _review_state(win: ContourPrototypeWindow):
-    return win._review[win.current_index]
+def _review_state(win: CruziMainWindow) -> ReviewState:
+    state = win.current_result().review_state
+    assert state is not None, "active field review state was not initialized"
+    return state
 
 
 def _visible_scene_items(canvas: ContourCanvas):
@@ -1617,14 +1651,14 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
 
         _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
         assert canvas.selection == ("parasite", added.id)
-        menu = _visible_widgets(win, QWidget, "prototype_radial_menu")[0]
-        move = _visible_widgets(win, QPushButton, "prototype_radial_move_parasite")[0]
-        lock = _visible_widgets(win, QPushButton, "prototype_radial_lock")[0]
-        delete = _visible_widgets(win, QPushButton, "prototype_radial_delete")[0]
+        menu = _visible_widgets(win, QWidget, "review_radial_menu")[0]
+        move = _visible_widgets(win, QPushButton, "review_radial_move_parasite")[0]
+        lock = _visible_widgets(win, QPushButton, "review_radial_lock")[0]
+        delete = _visible_widgets(win, QPushButton, "review_radial_delete")[0]
         assert lock.property("lockState") == "unlocked"
         assert lock.property("iconKind") == "lock_open"
         assert delete.property("danger") == "true"
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_assign")
+        assert not _visible_widgets(win, QPushButton, "review_radial_assign")
         menu_center = menu.rect().center()
 
         def dist(button):
@@ -1634,19 +1668,19 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
         assert dist(delete) > dist(move) + 8.0, "delete must sit on the farther outer orbit"
         assert dist(move) > 0.0
 
-        _click_radial(win, "prototype_radial_lock", qapp)
+        _click_radial(win, "review_radial_lock", qapp)
         assert added.id in state.locked_parasites
         assert canvas.armed_command == "lock"
         assert "lock / unlock (k)" in _tool_target_text(win).lower()
         assert result.stats.to_dict() == before_stats
-        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert not _visible_widgets(win, QWidget, "review_radial_menu")
 
         _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
-        lock = _visible_widgets(win, QPushButton, "prototype_radial_lock")[0]
+        lock = _visible_widgets(win, QPushButton, "review_radial_lock")[0]
         assert lock.property("lockState") == "locked"
         assert lock.property("iconKind") == "lock_closed"
         assert lock.toolTip().lower() == "unlock"
-        _click_radial(win, "prototype_radial_lock", qapp)
+        _click_radial(win, "review_radial_lock", qapp)
         assert added.id not in state.locked_parasites
         assert canvas.armed_command == "lock"
 
@@ -1662,8 +1696,8 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
         _scene_click(canvas, added.x, added.y, qapp)
         assert canvas.selection == ("parasite", added.id)
         _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
-        assert _visible_widgets(win, QPushButton, "prototype_radial_lock")
-        _click_radial(win, "prototype_radial_lock", qapp)
+        assert _visible_widgets(win, QPushButton, "review_radial_lock")
+        _click_radial(win, "review_radial_lock", qapp)
         assert added.id in state.locked_parasites
         assert state.geometry_locked_nuclei == set()
         assert state.locked_nuclei == set()
@@ -1679,7 +1713,7 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
         canvas = _canvas(win)
         p3 = next(p for p in result.parasites if p.id == 3)
         n2 = next(n for n in result.nuclei if n.id == 2)
-        channel = _combo(win, "prototype_channel")
+        channel = _combo(win, "review_channel")
         assert channel.currentText() == "CH4"
         assert canvas.scope == "CH4"
 
@@ -1876,7 +1910,7 @@ def test_ch1_geometry_lock_and_parasite_lock_undo_steps(tmp_path: Path, qapp):
 def test_midpoint_insert_adjacent_merge_and_invalid_edits(tmp_path: Path, qapp):
     win = _make_window(tmp_path, qapp)
     try:
-        win.one_to_one()
+        _canvas(win).zoom_1to1()
         qapp.processEvents()
         result = win.current_result()
         canvas = _canvas(win)
@@ -2009,7 +2043,7 @@ def test_edit_press_over_parasite_keeps_nucleus_edit_context(tmp_path: Path, qap
         p4 = next(p for p in result.parasites if p.id == 4)
         _scene_click(canvas, p4.x, p4.y, qapp)
         assert canvas.selection == ("nucleus", nucleus.id)
-        assert not _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
+        assert not _visible_widgets(win, QPushButton, "review_radial_choose_parasite")
         nucleus = next(n for n in result.nuclei if n.id == nucleus.id)
         assert len(nucleus.contour_xy) == before_vertices + 1
         assert commits == [nucleus.id]
@@ -2024,7 +2058,7 @@ def test_v_tap_hides_markup_and_hold_lens_hides_only_inside_white_circle(
 ):
     win = _make_window(tmp_path, qapp)
     try:
-        win.one_to_one()
+        _canvas(win).zoom_1to1()
         qapp.processEvents()
         result = win.current_result()
         canvas = _canvas(win)
@@ -2129,7 +2163,7 @@ def test_radial_sticky_add_cursor_glyphs_and_click_semantics(tmp_path: Path, qap
         assert all(not b.icon().isNull() for b in ring), (
             "radial actions must render custom bitmap icons"
         )
-        _click_radial(win, "prototype_radial_add_amastigote", qapp)
+        _click_radial(win, "review_radial_add_amastigote", qapp)
 
         first_ids = {p.id for p in result.parasites} - original_ids
         assert len(first_ids) == 1, "sticky radial add must apply once immediately"
@@ -2194,12 +2228,37 @@ def test_radial_sticky_add_cursor_glyphs_and_click_semantics(tmp_path: Path, qap
         assert canvas.selection == selection_before_noop
 
         # Clicks on blank canvas outside the image never add a clamped mark.
-        outside = _view_pos(canvas, -20.0, 180.0)
+        # Pick a point in whichever letterbox margin the production shell
+        # viewport actually has around the fitted image.
+        top_left = canvas.mapFromScene(QPointF(0.0, 0.0))
+        bottom_right = canvas.mapFromScene(QPointF(float(WIDTH), float(HEIGHT)))
+        margins = {
+            "left": top_left.x(),
+            "top": top_left.y(),
+            "right": viewport.width() - bottom_right.x(),
+            "bottom": viewport.height() - bottom_right.y(),
+        }
+        side = max(margins, key=margins.get)
+        assert margins[side] >= 4, f"fitted image leaves no blank margin: {margins}"
+        if side == "left":
+            outside = QPoint(1, viewport.height() // 2)
+        elif side == "right":
+            outside = QPoint(viewport.width() - 2, viewport.height() // 2)
+        elif side == "top":
+            outside = QPoint(viewport.width() // 2, 1)
+        else:
+            outside = QPoint(viewport.width() // 2, viewport.height() - 2)
+        outside_scene = canvas.mapToScene(outside)
+        assert not (
+            0.0 <= outside_scene.x() <= float(WIDTH)
+            and 0.0 <= outside_scene.y() <= float(HEIGHT)
+        ), f"expected off-image point, got scene {outside_scene}"
         assert viewport.rect().contains(outside)
         QTest.mouseMove(viewport, outside)
         qapp.processEvents()
         assert canvas.cursor_action_icon == ("amastigote", None, False)
-        _scene_click(canvas, -20.0, 180.0, qapp)
+        QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, outside)
+        qapp.processEvents()
         assert {p.id for p in result.parasites} == after_adds
         assert result.stats.to_dict() == stats_before_noop
 
@@ -2249,7 +2308,7 @@ def test_armed_radial_review_action_persists_until_escape_or_channel_reset(
         canvas = _canvas(win)
         n1 = next(n for n in result.nuclei if n.id == 1)
         _scene_click(canvas, 240, 90, qapp, button=Qt.RightButton)
-        _click_radial(win, "prototype_radial_exclude", qapp)
+        _click_radial(win, "review_radial_exclude", qapp)
         assert result.stats.n_cells_total == 2
         assert canvas.armed_command == "exclude"
         assert "exclude (e)" in _tool_target_text(win).lower()
@@ -2267,7 +2326,7 @@ def test_armed_radial_review_action_persists_until_escape_or_channel_reset(
         # Arm again by restoring nucleus #2 through the radial, then switch to
         # an incompatible channel: armed exclude must clear while stats hold.
         _scene_click(canvas, 240, 90, qapp, button=Qt.RightButton)
-        _click_radial(win, "prototype_radial_exclude", qapp)
+        _click_radial(win, "review_radial_exclude", qapp)
         assert result.stats.n_cells_total == 2
         assert canvas.armed_command == "exclude"
         stats_before_channel = result.stats.to_dict()
@@ -2340,7 +2399,7 @@ def test_native_windows_radial_activates_parasite_cursor(tmp_path, qapp, native_
         native_user32.SetForegroundWindow(hwnd)
         canvas = _canvas(win)
         viewport = canvas.viewport()
-        _combo(win, "prototype_channel").setCurrentText("CH2")
+        _combo(win, "review_channel").setCurrentText("CH2")
         QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 320, 160)))
         QTest.qWait(80)
         QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 350, 160)))
@@ -2353,7 +2412,7 @@ def test_native_windows_radial_activates_parasite_cursor(tmp_path, qapp, native_
         button_event(right_down)
         if not mark_with_rmb:
             button_event(right_up)
-        sectors = _visible_widgets(win, QPushButton, "prototype_radial_add_amastigote")
+        sectors = _visible_widgets(win, QPushButton, "review_radial_add_amastigote")
         assert sectors, "native RMB did not leave the add sector available"
         sector, = sectors
         QCursor.setPos(sector.mapToGlobal(sector.rect().center()))
@@ -2385,3 +2444,122 @@ def test_native_windows_radial_activates_parasite_cursor(tmp_path, qapp, native_
             QTest.qWait(80)
         _close_window(win, qapp)
         QCursor.setPos(saved_pos)
+
+
+def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
+    tmp_path: Path, qapp, monkeypatch
+):
+    def fail_dialog(*_args, **_kwargs):
+        raise AssertionError("unexpected modal dialog during session save/load")
+
+    monkeypatch.setattr(QMessageBox, "critical", fail_dialog)
+    monkeypatch.setattr(QMessageBox, "warning", fail_dialog)
+    session = _make_session(tmp_path)
+    # Legacy/unreviewed fields carry no per-field review state until edited.
+    for result in session.results:
+        result.review_state = None
+    win = _make_window(tmp_path, qapp, session=session)
+    try:
+        _select_field(win, 0, qapp)
+        auto = _button(win, "review_auto")
+        assert not auto.isChecked(), "auto-recalculate must be off for deterministic edits"
+        assert win._dirty is False
+        field_a, field_b = win.session.results
+        assert field_a.review_state is None
+        assert field_b.review_state is None
+        b_stats_before = field_b.stats.to_dict()
+        row_a_before = win.list_images.item(0)
+        row_a_snapshot = (
+            row_a_before.text(),
+            row_a_before.icon().cacheKey(),
+            row_a_before.toolTip(),
+        )
+        row_b_before = win.list_images.item(1)
+        row_b_snapshot = (
+            row_b_before.text(),
+            row_b_before.icon().cacheKey(),
+            row_b_before.toolTip(),
+        )
+
+        # Real reviewer edits on field A only: discard a trypomastigote and
+        # exclude a nucleus through the editor's tested gesture/command surface.
+        _select_parasite(win, 3, qapp)
+        _apply_action(win, "discard", qapp)
+        assert field_a.stats.n_tripos == 0
+        _select_nucleus(win, 2, qapp)
+        _apply_action(win, "exclude", qapp)
+        assert field_a.stats.n_cells_total == 2
+
+        state_a = field_a.review_state
+        assert state_a is not None
+        assert state_a.discarded_parasites == {3}
+        assert state_a.excluded_nuclei == {2}
+        assert state_a.pending_edits > 0
+        pending_saved = state_a.pending_edits
+        assert win._dirty is True
+        # The untouched inactive field gains neither decisions nor dirty state.
+        assert field_b.review_state is None
+        assert field_b.stats.to_dict() == b_stats_before
+        row_a_after = win.list_images.item(0)
+        assert (
+            row_a_after.text(),
+            row_a_after.icon().cacheKey(),
+            row_a_after.toolTip(),
+        ) != row_a_snapshot
+        row_b_after = win.list_images.item(1)
+        assert (
+            row_b_after.text(),
+            row_b_after.icon().cacheKey(),
+            row_b_after.toolTip(),
+        ) == row_b_snapshot
+
+        saved_path = tmp_path / "review-session.json"
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *_args, **_kwargs: (str(saved_path), "JSON Files (*.json)"),
+        )
+        win._on_save_session()
+        qapp.processEvents()
+        assert saved_path.exists()
+        assert win._session_path == saved_path
+        assert win._dirty is False
+        # Named save persists the per-field pending counter and decisions.
+        assert field_a.review_state is state_a
+        assert field_a.review_state.pending_edits == pending_saved
+        assert field_a.review_state.discarded_parasites == {3}
+        assert field_a.review_state.excluded_nuclei == {2}
+
+        # Reload the named session through the production load flow.
+        monkeypatch.setattr(
+            QFileDialog,
+            "getOpenFileName",
+            lambda *_args, **_kwargs: (str(saved_path), "JSON Files (*.json)"),
+        )
+        win._on_load_session()
+        qapp.processEvents()
+        assert win._session_path == saved_path
+        assert win._dirty is False
+        assert len(win.session.results) == 2
+        reloaded_a, reloaded_b = win.session.results
+        assert reloaded_a.review_state is not None
+        assert reloaded_a.review_state.discarded_parasites == {3}
+        assert reloaded_a.review_state.excluded_nuclei == {2}
+        assert reloaded_a.review_state.pending_edits == pending_saved
+        assert reloaded_a.stats.n_tripos == 0
+        assert reloaded_a.stats.n_cells_total == 2
+        # Per-field isolation survives the disk round-trip: B stays untouched.
+        assert reloaded_b.review_state is None
+        assert reloaded_b.stats.to_dict() == b_stats_before
+
+        # Switching fields in the production queue keeps A's decisions intact.
+        _select_field(win, 1, qapp)
+        assert win.editor.canvas.annotations_hidden is False
+        _select_field(win, 0, qapp)
+        current = win.current_result()
+        assert current is reloaded_a
+        assert current.review_state is not None
+        assert current.review_state.discarded_parasites == {3}
+        assert current.review_state.excluded_nuclei == {2}
+    finally:
+        _close_window(win, qapp)

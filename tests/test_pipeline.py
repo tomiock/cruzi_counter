@@ -11,8 +11,9 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QGraphicsPixmapItem, QPushButton
 
 from cruzi_counter.associate import associate_parasites_to_cells
 from cruzi_counter.config import DetectionConfig
@@ -173,90 +174,152 @@ def test_gui_offscreen_smoke(tmp_path: Path):
 
     temp_settings = QSettings(str(tmp_path / "gui_settings.ini"), QSettings.IniFormat)
     win = CruziMainWindow(settings=temp_settings, autosave_dir=tmp_path / "autosave")
+    autosave_target = tmp_path / "autosave_test.json"
+    autosave_sidecar = autosave_target.with_name("autosave_test.autosave.json")
+
+    def click_visible(name: str) -> None:
+        button = next(
+            (b for b in win.findChildren(QPushButton, name) if b.isVisible()), None
+        )
+        assert button is not None, f"visible radial control {name!r} not found"
+        QTest.mouseClick(button, Qt.LeftButton)
+        app.processEvents()
+
+    def scene_click(x: float, y: float, *, button=Qt.LeftButton, modifier=Qt.NoModifier) -> None:
+        canvas = win.editor.canvas
+        pos = canvas.mapFromScene(QPointF(float(x), float(y)))
+        QTest.mouseClick(canvas.viewport(), button, modifier, pos)
+        app.processEvents()
+
     try:
-        win._load_session_object(sess)
+        win.resize(1400, 900)
+        win.show()
+        app.processEvents()
+        win._load_session_object(sess, session_path=autosave_target, dirty=True)
+        app.processEvents()
+
+        editor = win.editor
+        canvas = editor.canvas
         assert win.list_images.count() == 1
+        assert editor.current_result() is res
+        assert res.sample_id in editor.lbl_field.text()
+        assert res.condition in editor.lbl_field.text()
+        assert res.field_label in editor.lbl_field.text()
         assert int(win.lbl_cel_tot.text()) == res.stats.n_cells_total
+        assert win.lbl_queue.text() == "Images (0 / 1 reviewed)"
 
-        # Simulate quick click on first parasite to cycle kind, then undo
-        if res.parasites:
-            p0 = res.parasites[0]
-            old_kind = p0.kind
-            win._on_canvas_left_press(p0.x, p0.y)
-            win._on_canvas_left_release(p0.x, p0.y)
-            assert p0.kind != old_kind
-            win._on_undo()
-            assert win._current_result().parasites[0].kind == old_kind
+        auto_btn = win.findChild(QPushButton, "review_auto")
+        assert auto_btn is not None
+        if auto_btn.isChecked():
+            QTest.mouseClick(auto_btn, Qt.LeftButton)
+            app.processEvents()
 
-            # Simulate left-click drag to move a parasite, then undo
-            p0 = win._current_result().parasites[0]
-            ox, oy = p0.x, p0.y
-            win._on_canvas_left_press(ox, oy)
-            win._on_canvas_left_drag(ox + 20.0, oy + 15.0)
-            win._on_canvas_left_release(ox + 20.0, oy + 15.0)
-            assert abs(p0.x - (ox + 20.0)) < 0.1 and abs(p0.y - (oy + 15.0)) < 0.1
-            win._on_undo()
-            assert abs(win._current_result().parasites[0].x - ox) < 0.1
+        # Displayed channels are real pixmaps and switching channels updates them.
+        px_items = [
+            item
+            for item in canvas.scene().items()
+            if isinstance(item, QGraphicsPixmapItem) and item.isVisible()
+        ]
+        assert px_items and not px_items[0].pixmap().isNull()
+        combined_key = px_items[0].pixmap().cacheKey()
+        assert editor.cmb_channel.currentText() == "CH4" and canvas.scope == "CH4"
 
-        # Simulate left-click drag to move a nucleus, then undo
-        n0 = win._current_result().nuclei[0]
-        nx, ny = n0.x, n0.y
-        win._on_canvas_left_press(nx, ny)
-        win._on_canvas_left_drag(nx + 25.0, ny - 10.0)
-        win._on_canvas_left_release(nx + 25.0, ny - 10.0)
-        assert abs(n0.x - (nx + 25.0)) < 0.1 and abs(n0.y - (ny - 10.0)) < 0.1
-        win._on_undo()
-        assert abs(win._current_result().nuclei[0].x - nx) < 0.1
+        editor.cmb_channel.setCurrentText("CH1")
+        app.processEvents()
+        assert canvas.scope == "CH1"
+        assert px_items[0].pixmap().cacheKey() != combined_key
 
-        # Test resizing a nucleus via Ctrl+Scroll and undoing
-        cur = win._current_result()
-        assert len(cur.nuclei) >= 2
-        n0 = cur.nuclei[0]
-        old_r = n0.equiv_radius
-        win._on_ctrl_wheel(n0.x, n0.y, 2)  # +6 px
-        assert abs(n0.equiv_radius - (old_r + 6.0)) < 0.1
-        assert n0.manual is True
-        win._on_undo()
-        assert abs(win._current_result().nuclei[0].equiv_radius - old_r) < 0.1
+        editor.cmb_channel.setCurrentText("CH2")
+        app.processEvents()
+        assert canvas.scope == "CH2"
+        ch2_key = px_items[0].pixmap().cacheKey()
 
-        # Test click-and-drag adding a nucleus with custom radius
-        cur = win._current_result()
-        n_before = len(cur.nuclei)
-        win.tool_buttons["add_nuc"].setChecked(True)
-        win._on_canvas_left_press(100.0, 100.0)
-        win._on_canvas_left_drag(140.0, 100.0)
-        win._on_canvas_left_release(140.0, 100.0)
-        assert len(cur.nuclei) == n_before + 1
-        assert abs(cur.nuclei[-1].equiv_radius - 40.0) < 0.1
+        editor.cmb_channel.setCurrentText("CH4")
+        app.processEvents()
+        assert canvas.scope == "CH4"
+        assert px_items[0].pixmap().cacheKey() != ch2_key
 
-        # Test direct parasite -> nucleus re-linking (click-then-click)
-        win.tool_buttons["relink"].setChecked(True)
-        ama = next(p for p in cur.parasites if p.kind == "amastigote")
-        target_nuc = next(n for n in cur.nuclei if n.id != ama.assigned_cell_id)
-        old_owner = ama.assigned_cell_id
-        win._on_canvas_left_press(ama.x, ama.y)
-        win._on_canvas_left_release(ama.x, ama.y)
-        assert win._relink_parasite_id == ama.id
-        win._on_canvas_left_press(target_nuc.x, target_nuc.y)
-        win._on_canvas_left_release(target_nuc.x, target_nuc.y)
-        assert ama.assigned_cell_id == target_nuc.id
-        assert ama.manual is True
-        assert cur.stats.per_cell_ama_counts[target_nuc.id] >= 1
-        win._on_undo()
-        restored_ama = next(p for p in win._current_result().parasites if p.id == ama.id)
-        assert restored_ama.assigned_cell_id == old_owner
+        # Fit keeps the image inside the viewport; 1:1 resets to unit scale.
+        editor.fit_view()
+        app.processEvents()
+        viewport_rect = QRectF(canvas.viewport().rect())
+        mapped = QRectF(
+            canvas.mapFromScene(px_items[0].sceneBoundingRect()).boundingRect()
+        )
+        # Qt QRect/QGraphicsView rounding can overshoot by a pixel; tolerate a
+        # small outward margin on the viewport, never an expanded mapped rect.
+        assert viewport_rect.adjusted(-2.0, -2.0, 2.0, 2.0).contains(mapped)
+        editor.one_to_one()
+        app.processEvents()
+        assert canvas.transform().m11() == pytest.approx(1.0)
 
-        # Test 10-minute auto-save timer & sidecar atomic save behavior
+        # Real click selection updates the shared editor selection state and label.
+        nucleus = res.nuclei[0]
+        scene_click(nucleus.x, nucleus.y, modifier=Qt.ShiftModifier)
+        if next(
+            (b for b in win.findChildren(QPushButton, "review_radial_choose_nucleus") if b.isVisible()),
+            None,
+        ):
+            click_visible("review_radial_choose_nucleus")
+        assert canvas.selection == ("nucleus", nucleus.id)
+        assert f"Nucleus #{nucleus.id}" in editor.lbl_selection.text()
+
+        # Mark reviewed, then perform a real radial edit and verify the review-aware
+        # queue/count panels and undo restore both the stats and reviewed state.
+        win.chk_reviewed.setChecked(True)
+        app.processEvents()
+        assert res.reviewed is True
+        assert win.lbl_queue.text() == "Images (1 / 1 reviewed)"
+        assert win.list_images.item(0).text().startswith("✓")
+
+        parasites = [p for p in res.parasites if not p.count_state]
+        assert parasites, "expected at least one counted parasite in the sample field"
+        parasite = next(
+            (p for p in parasites if p.kind != "extracellular"), parasites[0]
+        )
+        old_state = parasite.count_state
+        old_stats = res.stats.to_dict()
+
+        scene_click(parasite.x, parasite.y, button=Qt.RightButton)
+        if next(
+            (b for b in win.findChildren(QPushButton, "review_radial_choose_parasite") if b.isVisible()),
+            None,
+        ):
+            click_visible("review_radial_choose_parasite")
+        assert canvas.selection == ("parasite", parasite.id)
+        click_visible("review_radial_discard")
+        assert res.reviewed is False
+        assert res.review_state is not None and res.review_state.pending_edits >= 1
+        assert next(p for p in res.parasites if p.id == parasite.id).count_state != old_state
+        assert res.stats.to_dict() != old_stats
+        assert win.lbl_queue.text() == "Images (0 / 1 reviewed)"
+        assert win.list_images.item(0).text().startswith("○")
+        assert int(win.lbl_par_tot.text()) == res.stats.n_total_parasites
+        assert int(win.lbl_extra.text()) == res.stats.n_extracellular
+
+        QTest.mouseClick(editor.btn_undo, Qt.LeftButton)
+        app.processEvents()
+        assert next(p for p in res.parasites if p.id == parasite.id).count_state == old_state
+        assert res.stats.to_dict() == old_stats
+        assert res.reviewed is True
+        assert win.lbl_queue.text() == "Images (1 / 1 reviewed)"
+        assert win.list_images.item(0).text().startswith("✓")
+
+        # Named-session autosave writes the sidecar (not the named file) and the
+        # saved labels/reviewed state roundtrip through SessionData.
         assert win._autosave_timer.interval() == 10 * 60 * 1000
-        autosave_target = tmp_path / "autosave_test.json"
-        autosave_sidecar = tmp_path / "autosave_test.autosave.json"
-        win._session_path = autosave_target
-        win._dirty = True
         saved = win._on_autosave()
         assert saved == autosave_sidecar
         assert autosave_sidecar.exists()
         assert not autosave_target.exists()
-        assert win._dirty is False
+        loaded = SessionData.load(autosave_sidecar)
+        loaded_res = loaded.results[0]
+        assert loaded_res.sample_id == res.sample_id
+        assert loaded_res.condition == res.condition
+        assert loaded_res.field_label == res.field_label
+        assert loaded_res.reviewed is True
+        assert loaded_res.stats.n_cells_total == res.stats.n_cells_total
+        assert int(win.lbl_cel_tot.text()) == loaded_res.stats.n_cells_total
 
         # Test light/dark theme toggle through isolated settings only
         initial_theme = win._theme

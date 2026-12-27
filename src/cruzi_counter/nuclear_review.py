@@ -1,10 +1,9 @@
-"""Disposable Qt prototype: compact nucleus polygons and CH1 photometric review.
+"""Compact nucleus polygons and CH1 photometric review.
 
-Owned module for the prototype only.  It never touches production detections,
-counts or masks: ``compact_polygon`` only re-samples an incoming contour and
-``review_nuclei`` only reads ``ch1_rgb``/``labels`` and returns advisory
-English reason strings keyed by existing label id.  The exact production raster
-label stays outside this module; nothing here writes, redetects or re-splits.
+``compact_polygon`` only re-samples an incoming contour and ``review_nuclei``
+only reads ``ch1_rgb``/``labels`` and returns advisory English reason strings
+keyed by existing label id.  The exact raster label stays outside this module;
+nothing here writes, redetects or re-splits.
 """
 
 from __future__ import annotations

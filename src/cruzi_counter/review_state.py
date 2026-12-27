@@ -1,9 +1,9 @@
-"""Per-image review state for the disposable native Qt contour prototype.
+"""Per-image review state shared by the production review editor and session storage.
 
-The module is intentionally self-contained: it owns only human review flags,
-manual geometry edits, and deterministic derived counts for one image.  The
-production pipeline/association code is reused read-only; ``result.nuclei_labels``
-is never modified in place (draw/delete replace it with a fresh copy).
+The module owns human review flags, manual geometry edits, and deterministic
+derived counts for one image.  The association code is reused read-only;
+``result.nuclei_labels`` is never modified in place (draw/delete replace it
+with a fresh copy).
 """
 
 from __future__ import annotations
@@ -39,6 +39,76 @@ _ADD_KINDS = {
     "add_extracellular": "extracellular",
 }
 _MISSING = object()
+
+_BORDER_STATES = ("in", "out")
+_COUNT_STATES = ("excluded_border", "excluded_manual", "unassigned_manual")
+
+
+def _require_field(raw: dict, key: str, label: str = "review") -> Any:
+    if key not in raw:
+        raise ValueError(f"Review '{label}' is missing required field '{key}'.")
+    return raw[key]
+
+
+def _parse_review_int(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise ValueError(f"Review '{label}' must be an integer.")
+    return int(value)
+
+
+def _parse_review_bool(value: Any, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"Review '{label}' must be a boolean.")
+    return value
+
+
+def _parse_id_list(raw: dict, key: str) -> set[int]:
+    value = _require_field(raw, key)
+    if not isinstance(value, list):
+        raise ValueError(f"Review '{key}' must be a list of integer IDs.")
+    return {_parse_review_int(item, key) for item in value}
+
+
+def _parse_id_map(value: Any, label: str) -> dict[int, Any]:
+    if not isinstance(value, dict):
+        raise ValueError(f"Review '{label}' must be a JSON object keyed by object ID.")
+    parsed: dict[int, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise ValueError(f"Review '{label}' keys must be integer ID strings.")
+        try:
+            object_id = int(key)
+        except ValueError as exc:
+            raise ValueError(f"Review '{label}' has invalid ID key {key!r}.") from exc
+        if str(object_id) != key:
+            raise ValueError(f"Review '{label}' has invalid ID key {key!r}.")
+        parsed[object_id] = item
+    return parsed
+
+
+def _parse_review_object(value: Any, label: str) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"Review '{label}' must be a JSON object.")
+    return value
+
+
+def _parse_review_points(value: Any, label: str) -> list[tuple[float, float]]:
+    if not isinstance(value, (list, tuple)) or len(value) < 3:
+        raise ValueError(f"Review '{label}' must have at least 3 vertices.")
+    for point in value:
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            raise ValueError(f"Review '{label}' has an invalid vertex.")
+        for coordinate in point:
+            if isinstance(coordinate, bool) or not isinstance(
+                coordinate, (int, float)
+            ):
+                raise ValueError(
+                    f"Review '{label}' coordinates must be finite numbers."
+                )
+    try:
+        return _normalize_points(value, label)
+    except ValueError as exc:
+        raise ValueError(f"Review '{label}': {exc}") from exc
 
 
 def _parse_selection(selection: Any) -> tuple[str, int]:
@@ -159,6 +229,243 @@ class ReviewState:
         default_factory=dict
     )
     _pre_discard_count_state: dict[int, Optional[str]] = field(default_factory=dict)
+    # Human edits awaiting deterministic reassociation.  Serialized so a
+    # session saved before recalculation reopens with its pending work visible
+    # to the editor and export worker.  Timers, undo stacks, gestures and
+    # camera state stay editor-only and are never serialized.
+    pending_edits: int = 0
+
+    # ------------------------------------------------------------ persistence
+
+    @classmethod
+    def from_unreviewed(
+        cls, config: DetectionConfig, parasites: list[ParasiteDetection]
+    ) -> ReviewState:
+        """Import legacy manual links before the first review edit."""
+        return cls(
+            config=copy.deepcopy(config),
+            _explicit_owner_ids={
+                int(p.id) for p in parasites
+                if p.kind == "amastigote" and p.manual and p.assigned_cell_id is not None
+            },
+        )
+
+    def to_dict(self) -> dict:
+        """Serialize reviewer decisions for one image.
+
+        Automatic diagnostics, derived counts, and the detection config are
+        intentionally excluded: load rebuilds counts from the session config
+        and the stored decisions.
+        """
+        return {
+            "pending_edits": int(self.pending_edits),
+            "excluded_nuclei": sorted(int(v) for v in self.excluded_nuclei),
+            "discarded_nuclei": sorted(int(v) for v in self.discarded_nuclei),
+            "discarded_parasites": sorted(int(v) for v in self.discarded_parasites),
+            "created_nuclei": sorted(int(v) for v in self.created_nuclei),
+            "created_parasites": sorted(int(v) for v in self.created_parasites),
+            "territories": {
+                str(int(nucleus_id)): [
+                    [float(x), float(y)] for x, y in points
+                ]
+                for nucleus_id, points in sorted(self.territories.items())
+            },
+            "locked_nuclei": sorted(int(v) for v in self.locked_nuclei),
+            "geometry_locked_nuclei": sorted(
+                int(v) for v in self.geometry_locked_nuclei
+            ),
+            "locked_parasites": sorted(int(v) for v in self.locked_parasites),
+            "unassigned_parasites": sorted(int(v) for v in self._unassigned_ids),
+            "manual_kind_parasites": sorted(int(v) for v in self._manual_kind_ids),
+            "explicit_owner_parasites": sorted(
+                int(v) for v in self._explicit_owner_ids
+            ),
+            "locked_nucleus_states": {
+                str(int(nucleus_id)): {
+                    "border_state": state[0],
+                    "border_uncertain_reason": state[1],
+                    "membrane_unknown": bool(state[2]),
+                    "included": bool(state[3]),
+                }
+                for nucleus_id, state in sorted(
+                    self._locked_nucleus_state.items()
+                )
+            },
+            "pre_discard_count_states": {
+                str(int(parasite_id)): state
+                for parasite_id, state in sorted(
+                    self._pre_discard_count_state.items()
+                )
+            },
+            "next_nucleus_id": int(self._next_nucleus_id),
+            "next_parasite_id": int(self._next_parasite_id),
+        }
+
+    @classmethod
+    def from_dict(
+        cls, payload: Any, config: Optional[DetectionConfig] = None
+    ) -> "ReviewState":
+        """Parse and validate a persisted review payload at the trust boundary."""
+        if not isinstance(payload, dict):
+            raise ValueError("Review data must be a JSON object.")
+
+        territories_raw = _parse_id_map(
+            _require_field(payload, "territories"), "territories"
+        )
+        territories = {
+            nucleus_id: _parse_review_points(points, f"territories[{nucleus_id}]")
+            for nucleus_id, points in territories_raw.items()
+        }
+
+        locked_raw = _parse_id_map(
+            _require_field(payload, "locked_nucleus_states"),
+            "locked_nucleus_states",
+        )
+        locked_states: dict[
+            int, tuple[Optional[str], Optional[str], bool, bool]
+        ] = {}
+        for nucleus_id, entry in locked_raw.items():
+            label = f"locked_nucleus_states[{nucleus_id}]"
+            entry = _parse_review_object(entry, label)
+            border_state = _require_field(entry, "border_state", label)
+            if border_state is not None and border_state not in _BORDER_STATES:
+                raise ValueError(
+                    f"Review '{label}.border_state' must be 'in', 'out', or null."
+                )
+            reason = _require_field(entry, "border_uncertain_reason", label)
+            if reason is not None and (
+                not isinstance(reason, str) or not reason
+            ):
+                raise ValueError(
+                    f"Review '{label}.border_uncertain_reason' must be a "
+                    "non-empty string or null."
+                )
+            membrane_unknown = _parse_review_bool(
+                _require_field(entry, "membrane_unknown", label),
+                f"{label}.membrane_unknown",
+            )
+            included = _parse_review_bool(
+                _require_field(entry, "included", label),
+                f"{label}.included",
+            )
+            locked_states[nucleus_id] = (
+                border_state,
+                reason,
+                membrane_unknown,
+                included,
+            )
+
+        pre_raw = _parse_id_map(
+            _require_field(payload, "pre_discard_count_states"),
+            "pre_discard_count_states",
+        )
+        pre_states: dict[int, Optional[str]] = {}
+        for parasite_id, state in pre_raw.items():
+            if state is not None and state not in _COUNT_STATES:
+                raise ValueError(
+                    "Review 'pre_discard_count_states"
+                    f"[{parasite_id}]' has an invalid count state."
+                )
+            pre_states[parasite_id] = state
+
+        next_nucleus = _parse_review_int(
+            _require_field(payload, "next_nucleus_id"), "next_nucleus_id"
+        )
+        if next_nucleus < 1:
+            raise ValueError("Review 'next_nucleus_id' must be >= 1.")
+        next_parasite = _parse_review_int(
+            _require_field(payload, "next_parasite_id"), "next_parasite_id"
+        )
+        if next_parasite < 1:
+            raise ValueError("Review 'next_parasite_id' must be >= 1.")
+
+        pending_raw = payload.get("pending_edits", 0)
+        pending_edits = _parse_review_int(pending_raw, "pending_edits")
+        if pending_edits < 0:
+            raise ValueError("Review 'pending_edits' must be >= 0.")
+
+        return cls(
+            config=config if config is not None else DetectionConfig(),
+            pending_edits=pending_edits,
+            excluded_nuclei=_parse_id_list(payload, "excluded_nuclei"),
+            discarded_nuclei=_parse_id_list(payload, "discarded_nuclei"),
+            discarded_parasites=_parse_id_list(payload, "discarded_parasites"),
+            created_nuclei=_parse_id_list(payload, "created_nuclei"),
+            created_parasites=_parse_id_list(payload, "created_parasites"),
+            territories=territories,
+            locked_nuclei=_parse_id_list(payload, "locked_nuclei"),
+            geometry_locked_nuclei=_parse_id_list(
+                payload, "geometry_locked_nuclei"
+            ),
+            locked_parasites=_parse_id_list(payload, "locked_parasites"),
+            _next_nucleus_id=next_nucleus,
+            _next_parasite_id=next_parasite,
+            _unassigned_ids=_parse_id_list(payload, "unassigned_parasites"),
+            _manual_kind_ids=_parse_id_list(payload, "manual_kind_parasites"),
+            _explicit_owner_ids=_parse_id_list(
+                payload, "explicit_owner_parasites"
+            ),
+            _locked_nucleus_state=locked_states,
+            _pre_discard_count_state=pre_states,
+        )
+
+    def validate_against(self, result: Any) -> None:
+        """Validate that every referenced ID exists in the loaded analysis result."""
+        nucleus_ids = {int(nucleus.id) for nucleus in result.nuclei}
+        nucleus_ids.update(int(b.id) for b in result.border_nuclei)
+        parasite_ids = {int(p.id) for p in result.parasites}
+
+        nucleus_refs = (
+            ("excluded_nuclei", self.excluded_nuclei),
+            ("discarded_nuclei", self.discarded_nuclei),
+            ("created_nuclei", self.created_nuclei),
+            ("locked_nuclei", self.locked_nuclei),
+            ("geometry_locked_nuclei", self.geometry_locked_nuclei),
+            ("territories", set(self.territories)),
+            ("locked_nucleus_states", set(self._locked_nucleus_state)),
+        )
+        for label, ids in nucleus_refs:
+            missing = sorted(ids - nucleus_ids)
+            if missing:
+                raise ValueError(
+                    f"Review '{label}' references unknown nucleus ID(s): {missing}."
+                )
+
+        parasite_refs = (
+            ("discarded_parasites", self.discarded_parasites),
+            ("created_parasites", self.created_parasites),
+            ("locked_parasites", self.locked_parasites),
+            ("unassigned_parasites", self._unassigned_ids),
+            ("manual_kind_parasites", self._manual_kind_ids),
+            ("explicit_owner_parasites", self._explicit_owner_ids),
+            (
+                "pre_discard_count_states",
+                set(self._pre_discard_count_state),
+            ),
+        )
+        for label, ids in parasite_refs:
+            missing = sorted(ids - parasite_ids)
+            if missing:
+                raise ValueError(
+                    f"Review '{label}' references unknown parasite ID(s): {missing}."
+                )
+
+        stray_locked = sorted(
+            set(self._locked_nucleus_state) - self.locked_nuclei
+        )
+        if stray_locked:
+            raise ValueError(
+                "Review 'locked_nucleus_states' contains unlocked nucleus "
+                f"ID(s): {stray_locked}."
+            )
+        stray_discarded = sorted(
+            set(self._pre_discard_count_state) - self.discarded_parasites
+        )
+        if stray_discarded:
+            raise ValueError(
+                "Review 'pre_discard_count_states' contains parasite ID(s) "
+                f"that are not discarded: {stray_discarded}."
+            )
 
     # ------------------------------------------------------------------ lookups
 
@@ -605,8 +912,8 @@ class ReviewState:
             self.discarded_nuclei.add(object_id)
             # Discard retains the nucleus for restore, but fully removes it from
             # association.  Automatic owner links are released and stay
-            # relinkable; explicit editor links keep their intent and owner ID
-            # while the host is discarded and become valid again on restore.
+            # relinkable; explicit links (including manual owners from legacy
+            # sessions) keep their owner ID and become valid again on restore.
             for parasite in result.parasites:
                 if (
                     parasite.assigned_cell_id == object_id
@@ -619,7 +926,6 @@ class ReviewState:
                             parasite.border_uncertain_reason = None
                         continue
                     parasite.assigned_cell_id = None
-                    self._explicit_owner_ids.discard(int(parasite.id))
                     if parasite.kind == "amastigote":
                         parasite.count_state = None
                         parasite.membrane_unknown = False
@@ -1228,4 +1534,6 @@ class ReviewState:
             parasite.membrane_unknown = work.membrane_unknown
             parasite.border_uncertain_reason = work.border_uncertain_reason
 
-        return self.update_stats(result)
+        stats = self.update_stats(result)
+        self.pending_edits = 0
+        return stats
