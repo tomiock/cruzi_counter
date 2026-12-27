@@ -123,12 +123,13 @@ Right-click a nucleus, parasite, empty image area or overlap to open the radial 
 | Action | Shortcut / Mouse |
 |---|---|
 | **Review / select** *(default mode)* | `Shift+R`; **Left-click** selects a nucleus or parasite and opens its radial actions on **Right-click** |
+| **Lasso-select marks** | Hold **left Shift** and drag with the **left mouse button**. Release the mouse button to select marks whose centers are inside the loop, then **Right-click** to open actions for the whole selection. `Esc` clears the selection. |
 | **Nuclei contour tool** | `N`: **Left-click** inside an active nucleus to edit its contour, outside active nuclei to draw a new contour, or on an active contour edge to insert a vertex; **drag** a vertex to move it, drag between two nuclei to merge; **Enter** or click the start point closes a contour; **`Esc`** cancels |
 | **Draw or edit an estimated territory** | In CH1 or Combined, right-click an interior nucleus and choose **Territory** to draw, or **Edit territory** to edit. Click an edge to insert a vertex, drag to move it, or press `X` to remove it. Choose **Delete territory** to remove only the territory. |
 | **Move a parasite** | Choose **Move** from its radial menu, then **Left-click** its new center (or drag it when the move tool is active) |
 | **Switch parasite class** | Right-click it and choose **Switch to amastigote / trypomastigote / extracellular** |
 | **Add a parasite** | Right-click empty image area and choose **Add amastigote / trypomastigote / extracellular here**, or press `4` / `5` / `6` and click the image |
-| **Assign / unassign amastigote to a nucleus** | In Combined view (`3`), choose **Assign** (`A`) then click the target nucleus, or **Unassign** (`Shift+A`) on the amastigote |
+| **Assign / unassign amastigotes** | In Combined view (`3`), choose **Assign** (`A`) then click the target nucleus, or choose **Unassign** (`Shift+A`). Both also work from the lasso menu; one `Ctrl+Z` undoes a group action. |
 | **Exclude a nucleus** | Choose **Exclude** (`E`) or press `E` then click the nucleus; repeat to remove the exclusion |
 | **Discard / restore a detection** | Choose **Discard** (`D`) then click the nucleus or parasite; discarded marks stay visible and can be restored by repeating **D** |
 | **Lock / unlock a mark** | Choose **Lock** (`K`); in the CH1 nuclei view `K` locks nucleus geometry, in the combined view it locks the nucleus and its owned parasites |
@@ -144,6 +145,17 @@ Right-click a nucleus, parasite, empty image area or overlap to open the radial 
 | **Overlays** | `L` toggles parasite-to-nucleus links; `S` toggles the segmented border of the selected nucleus |
 | **Mark Reviewed & jump to next** | Click **Mark Reviewed & Next** or press `Ctrl+Enter`; use `←` / `→` to browse fields |
 | **Save / Export / Close** | `Ctrl+S` saves the session; `Ctrl+E` exports Excel; `Esc` cancels the active gesture/menu or an active batch; closing prompts for unsaved changes |
+
+**Recalculate links** updates automatic associations for selected parasites, using
+the whole field to find possible hosts. `R` still recalculates the entire field.
+**Redetect area** runs detection for the displayed channel (both channels in
+Combined) and updates marks inside the lasso, even if it encloses no marks yet.
+Both read the current Parameters panel values without applying channel settings
+to the whole field. They record the association settings for later recalculations,
+preserve locks and manual edits and take one `Ctrl+Z` to undo.
+
+If your loop also contains a nucleus, select the parasites in CH2 first and
+switch to Combined to assign them.
 
 If two nuclei were detected as one, discard the merged detection, then use `N`
 to draw two separate contours in its place. To restore the original, first

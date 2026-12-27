@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
-from PySide6.QtGui import QCursor, QMouseEvent, QWheelEvent
+from PySide6.QtGui import QCursor, QKeyEvent, QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -30,11 +30,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+import cruzi_counter.review_editor as review_editor_module
+from cruzi_counter import palette
 from cruzi_counter.associate import compute_stats
 from cruzi_counter.config import DetectionConfig
-from cruzi_counter.nuclei import NucleusDetection
+from cruzi_counter.nuclei import NucleusDetection, rasterize_nuclei_labels
 from cruzi_counter.parasites import ParasiteDetection
-from cruzi_counter.pipeline import ImageAnalysisResult, SessionData
+from cruzi_counter.pipeline import ImageAnalysisResult, SessionData, StageDetections
 from cruzi_counter.gui import CruziMainWindow
 from cruzi_counter.review_canvas import ContourCanvas
 from cruzi_counter.review_editor import ReviewEditor
@@ -3091,5 +3093,730 @@ def test_territory_illegal_shrink_and_owner_move_rejected_without_undo(tmp_path:
         assert _nucleus_shape_snapshot(
             next(n for n in after_result.nuclei if n.id == nid)
         ) == before_shape
+    finally:
+        _close_window(win, qapp)
+
+
+# --------------------------------------------------------- lasso selection
+
+_LASSO_CLUSTER = (
+    (282, 140),
+    (315, 132),
+    (350, 138),
+    (402, 142),
+    (412, 178),
+    (382, 198),
+    (338, 196),
+    (295, 188),
+    (282, 172),
+    (282, 140),
+)
+
+
+def _lasso_scene(canvas, qapp, points, *, scan: int = 0) -> None:
+    """Freehand Shift+LMB lasso that drops Shift before the LMB release."""
+    viewport = canvas.viewport()
+    canvas.setFocus()
+    QApplication.sendEvent(
+        canvas, QKeyEvent(QEvent.KeyPress, Qt.Key_Shift, Qt.ShiftModifier, scan, 0, 0)
+    )
+    qapp.processEvents()
+    QTest.mousePress(viewport, Qt.LeftButton, Qt.ShiftModifier, _view_pos(canvas, *points[0]))
+    qapp.processEvents()
+    for x, y in points[1:]:
+        QTest.mouseMove(viewport, _view_pos(canvas, x, y))
+        qapp.processEvents()
+    QApplication.sendEvent(
+        canvas, QKeyEvent(QEvent.KeyRelease, Qt.Key_Shift, Qt.NoModifier, scan, 0, 0)
+    )
+    qapp.processEvents()
+    QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, *points[-1]))
+    qapp.processEvents()
+
+
+def _lasso_count_text(win) -> str:
+    labels = _visible_widgets(win, QLabel, "review_lasso_count")
+    return labels[0].text().strip() if labels else ""
+
+
+def _add_amas(win, canvas, qapp, positions) -> list[int]:
+    added: list[int] = []
+    result = win.current_result()
+    _tool(win, "add_amastigote", qapp)
+    for x, y in positions:
+        _scene_click(canvas, x, y, qapp)
+        added.append(max(result.parasites, key=lambda p: p.id).id)
+    _tool(win, "review", qapp)
+    return added
+
+
+def _ctrl_z(win, qapp) -> None:
+    action = win.editor.act_undo
+    assert action.shortcut().toString() == "Ctrl+Z"
+    action.trigger()
+    qapp.processEvents()
+
+
+def test_freehand_lasso_assigns_selected_group_and_one_ctrl_z_restores(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        inside = _add_amas(
+            win, canvas, qapp, ((300, 160), (340, 170), (380, 150))
+        )
+        outside = _add_amas(win, canvas, qapp, ((460, 200),))[0]
+        _scene_click(canvas, 500, 330, qapp)
+        assert canvas.selection is None
+        state = _review_state(win)
+        base_pending = state.pending_edits
+        base_stats = result.stats.to_dict()
+        base_owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        assert all(base_owners[pid] is None for pid in (*inside, outside))
+
+        _lasso_scene(canvas, qapp, _LASSO_CLUSTER, scan=0x36)
+        assert canvas.lasso_selection == ()
+        _lasso_scene(canvas, qapp, _LASSO_CLUSTER, scan=0x2A)
+        group = canvas.lasso_selection
+        expected = {("parasite", pid) for pid in inside}
+        assert len(group) == 3 and set(group) == expected
+        assert ("parasite", outside) not in group
+        assert canvas.selection is None  # lasso is UI-only, not singleton selection
+        assert _lasso_count_text(win) == "3 marks"
+        assert "group: 3 marks" in _tool_target_text(win)
+        assert result.stats.to_dict() == base_stats
+        assert _review_state(win).pending_edits == base_pending
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+
+        # Right-click anywhere after the lasso opens the group radial.
+        _scene_click(canvas, 320, 260, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QWidget, "review_radial_menu")
+        assert _visible_widgets(win, QPushButton, "review_radial_assign")
+        assert _visible_widgets(win, QPushButton, "review_radial_unassign")
+        assert _visible_text(win, "review_radial_center").strip() == "3 marks"
+
+        # Batch Assign arms one owner pick and mutates nothing until that click.
+        _click_radial(win, "review_radial_assign", qapp)
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+        assert _review_state(win).pending_edits == base_pending
+        assert canvas.lasso_selection == group
+        _scene_click(canvas, 320, 260, qapp)
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+        assert canvas.lasso_selection == group
+        _scene_click(canvas, 240, 90, qapp)
+        owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        assert all(owners[pid] == 2 for pid in inside)
+        assert owners[outside] is None
+        assert all(owners[pid] == base_owners[pid] for pid in (*range(1, 5), outside))
+        assert result.stats.per_cell_ama_counts[2] == 3
+        assert _review_state(win).pending_edits == base_pending + 1
+        assert canvas.selection is None
+        assert canvas.lasso_selection == group  # group remains for repeat operations
+
+        # One Ctrl+Z restores the whole batch in one undo step.
+        _ctrl_z(win, qapp)
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+        assert result.stats.to_dict() == base_stats
+        assert _review_state(win).pending_edits == base_pending
+    finally:
+        _close_window(win, qapp)
+
+
+def test_lasso_group_resets_on_click_escape_mode_scope_and_field(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        canvas = _canvas(win)
+        inside = _add_amas(win, canvas, qapp, ((300, 160), (340, 170), (380, 150)))
+        expected = set(("parasite", pid) for pid in inside)
+        _scene_click(canvas, 500, 330, qapp)
+
+        _lasso_scene(canvas, qapp, _LASSO_CLUSTER)
+        group = canvas.lasso_selection
+        assert set(group) == expected and len(group) == 3
+        assert _lasso_count_text(win) == "3 marks"
+
+        # An overlay refresh keeps a still-valid group.
+        win.editor.act_links.trigger()
+        qapp.processEvents()
+        assert canvas.lasso_selection == group
+        assert _lasso_count_text(win) == "3 marks"
+
+        # A normal left-click clears the completed group.
+        _scene_click(canvas, 300, 310, qapp)
+        assert canvas.lasso_selection == ()
+        assert _lasso_count_text(win) == ""
+        assert "group:" not in _tool_target_text(win)
+
+        # Escape clears the completed group too.
+        _lasso_scene(canvas, qapp, _LASSO_CLUSTER)
+        assert set(canvas.lasso_selection) == expected
+        canvas.setFocus()
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert canvas.lasso_selection == ()
+
+        # Switching active tool clears it.
+        _lasso_scene(canvas, qapp, _LASSO_CLUSTER)
+        assert set(canvas.lasso_selection) == expected
+        _tool(win, "edit", qapp)
+        assert canvas.lasso_selection == ()
+        _tool(win, "review", qapp)
+
+        # A parasite group can move between CH2 and Combined for assignment,
+        # but clears when its marks are out of scope.
+        _lasso_scene(canvas, qapp, _LASSO_CLUSTER)
+        assert set(canvas.lasso_selection) == expected
+        _combo(win, "review_channel").setCurrentText("CH2")
+        qapp.processEvents()
+        assert set(canvas.lasso_selection) == expected
+        _combo(win, "review_channel").setCurrentText("CH1")
+        qapp.processEvents()
+        assert canvas.lasso_selection == ()
+        assert _lasso_count_text(win) == ""
+        _combo(win, "review_channel").setCurrentText("CH4")
+        qapp.processEvents()
+
+        # Switching field clears it.
+        _lasso_scene(canvas, qapp, _LASSO_CLUSTER)
+        assert set(canvas.lasso_selection) == expected
+        _select_field(win, 1, qapp)
+        assert canvas.lasso_selection == ()
+    finally:
+        _close_window(win, qapp)
+
+
+def test_batch_failure_rolls_back_atomically_and_mixed_toggle_is_omitted(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        added = _add_amas(win, canvas, qapp, ((300, 280),))[0]
+        _scene_click(canvas, 500, 330, qapp)
+        state = _review_state(win)
+        base_pending = state.pending_edits
+        assert base_pending == 1
+        base_stats = result.stats.to_dict()
+        base_owners = {p.id: p.assigned_cell_id for p in result.parasites}
+
+        # A batch where the second target rejects Assign must not keep the first
+        # target's partial mutation or record an undo snapshot.
+        canvas.batch_command_requested.emit(
+            "assign", (("parasite", 1), ("parasite", 3)), 2
+        )
+        qapp.processEvents()
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+        assert result.stats.to_dict() == base_stats
+        assert _review_state(win).pending_edits == base_pending
+        assert "only amastigotes" in win.statusBar().currentMessage().lower()
+
+        # A mixed toggle (one locked, one unlocked) is omitted, not applied to
+        # only the eligible subset, and records no undo step.
+        _select_parasite(win, 1, qapp)
+        _apply_action(win, "lock", qapp)
+        state = _review_state(win)
+        assert state.locked_parasites == {1}
+        assert state.pending_edits == base_pending + 1
+        locked_stats = result.stats.to_dict()
+        canvas.batch_command_requested.emit(
+            "lock", (("parasite", 1), ("parasite", 2)), None
+        )
+        qapp.processEvents()
+        state = _review_state(win)
+        assert state.locked_parasites == {1}
+        assert state.pending_edits == base_pending + 1
+        assert result.stats.to_dict() == locked_stats
+        assert "mixed" in win.statusBar().currentMessage().lower()
+
+        # One undo removes the lock; one more removes the originally added mark:
+        # neither failed batch command left a phantom snapshot behind.
+        _undo(win, qapp)
+        state = _review_state(win)
+        assert state.locked_parasites == set()
+        assert state.pending_edits == base_pending
+        _undo(win, qapp)
+        assert added not in [p.id for p in result.parasites]
+        assert _review_state(win).pending_edits == base_pending - 1
+    finally:
+        _close_window(win, qapp)
+
+
+def _marker_render_extent(canvas, x: float, y: float, scale: float) -> float:
+    """Farthest saturated marker pixel from the rendered scene point's center."""
+    image = _grab(canvas)
+    center = _view_pos(canvas, x, y)
+    reach = int(round(10.0 * scale)) + 4
+    hits: list[float] = []
+    for yy in range(int(center.y()) - reach, int(center.y()) + reach + 1):
+        for xx in range(int(center.x()) - reach, int(center.x()) + reach + 1):
+            if not (0 <= xx < image.width() and 0 <= yy < image.height()):
+                continue
+            red, green, blue = _rgb(image, xx, yy)
+            if max(red, green, blue) - min(red, green, blue) > 70 and max(red, green, blue) > 140:
+                hits.append(math.hypot(xx - center.x(), yy - center.y()))
+    assert hits, f"no rendered colored marker near scene {(x, y)!r} at scale {scale}"
+    return max(hits)
+
+
+def _zoom_notches(canvas, qapp, scene_x: float, scene_y: float, notches: int = 4) -> float:
+    anchor = QPointF(_view_pos(canvas, scene_x, scene_y))
+    for _ in range(notches):
+        _wheel(canvas, anchor, 120, qapp)
+    return float(canvas.transform().m11())
+
+
+def test_zoom_scaled_parasite_hit_areas_follow_rendered_circle_and_cross(tmp_path: Path, qapp):
+    session = _make_session(tmp_path)
+    session.results[0].nuclei[1].contour_xy = [
+        (216.0, 66.0), (264.0, 66.0), (264.0, 114.0), (216.0, 114.0)
+    ]
+    win = _make_window(tmp_path, qapp, session=session)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        p3 = next(p for p in result.parasites if p.id == 3)  # rendered as a cross
+        p4 = next(p for p in result.parasites if p.id == 4)  # rendered as a circle
+        assert not palette.should_show_uncertain_ring(p3)
+        assert not palette.should_show_uncertain_ring(p4)
+
+        canvas.zoom_1to1()
+        qapp.processEvents()
+        assert float(canvas.transform().m11()) == pytest.approx(1.0)
+
+        # At 1x the cross renders visibly and a click 12 scene px right of its
+        # center (outside the old fixed 9 view-px radius) still selects it.
+        assert _marker_render_extent(canvas, p3.x, p3.y, 1.0) >= 4.0
+        _scene_click(canvas, p3.x + 12.0, p3.y, qapp)
+        assert canvas.selection == ("parasite", p3.id)
+        _scene_click(canvas, 250, 230, qapp)
+        assert canvas.selection is None
+
+        # The circle renders visibly and a click 9.5 scene px right of its center
+        # (outside the drawn rim but inside the padded hit area) selects it.
+        assert _marker_render_extent(canvas, p4.x, p4.y, 1.0) >= 4.0
+        _scene_click(canvas, p4.x + 9.5, p4.y, qapp)
+        assert canvas.selection == ("parasite", p4.id)
+        _scene_click(canvas, 470, 130, qapp)
+        assert canvas.selection is None
+
+        # Zoom in ~2x: the same scene-space offsets now span ~18-23 view px,
+        # proving the hit area scales with render zoom instead of staying fixed.
+        zoom_scale = _zoom_notches(canvas, qapp, p4.x, p4.y)
+        assert zoom_scale > 1.8
+        assert _marker_render_extent(canvas, p4.x, p4.y, zoom_scale) >= 4.0 * zoom_scale
+        _scene_click(canvas, p4.x + 9.5, p4.y, qapp)
+        assert canvas.selection == ("parasite", p4.id)
+        _scene_click(canvas, 470, 130, qapp)
+        assert canvas.selection is None
+
+        canvas.zoom_1to1()
+        qapp.processEvents()
+        zoom_scale = _zoom_notches(canvas, qapp, p3.x, p3.y)
+        assert zoom_scale > 1.8
+        assert _marker_render_extent(canvas, p3.x, p3.y, zoom_scale) >= 4.0 * zoom_scale
+        _scene_click(canvas, p3.x + 12.0, p3.y, qapp)
+        assert canvas.selection == ("parasite", p3.id)
+
+        # Nucleus halo is also scene-scaled: 4.5 scene px outside the contour
+        # selects nucleus #2 at both 1x and zoomed views.
+        canvas.zoom_1to1()
+        qapp.processEvents()
+        _scene_click(canvas, 240, 180, qapp)
+        assert canvas.selection is None
+        _scene_click(canvas, 268.5, 90, qapp)
+        assert canvas.selection == ("nucleus", 2)
+        _scene_click(canvas, 240, 180, qapp)
+        assert canvas.selection is None
+        zoom_scale = _zoom_notches(canvas, qapp, 240, 90)
+        assert zoom_scale > 1.8
+        _scene_click(canvas, 240, 180, qapp)
+        assert canvas.selection is None
+        _scene_click(canvas, 268.5, 90, qapp)
+        assert canvas.selection == ("nucleus", 2)
+    finally:
+        _close_window(win, qapp)
+
+
+# ------------------------------- native Win32 physical Shift side regression
+
+
+def _native_shift_drag(user32, viewport, view_points, vk: int, scan: int) -> None:
+    left_down, left_up, key_up = 0x0002, 0x0004, 0x0002
+    shift_pressed = False
+    button_pressed = False
+    try:
+        user32.keybd_event(vk, scan, 0, 0)
+        shift_pressed = True
+        QTest.qWait(80)
+        QCursor.setPos(viewport.mapToGlobal(view_points[0].toPoint()))
+        QTest.qWait(60)
+        user32.mouse_event(left_down, 0, 0, 0, 0)
+        button_pressed = True
+        QTest.qWait(60)
+        for point in view_points[1:]:
+            QCursor.setPos(viewport.mapToGlobal(point.toPoint()))
+            QTest.qWait(50)
+        # Release the physical Shift before the physical left button up.
+        user32.keybd_event(vk, scan, key_up, 0)
+        shift_pressed = False
+        QTest.qWait(60)
+        user32.mouse_event(left_up, 0, 0, 0, 0)
+        button_pressed = False
+        QTest.qWait(80)
+    finally:
+        if button_pressed:
+            user32.mouse_event(left_up, 0, 0, 0, 0)
+        if shift_pressed:
+            user32.keybd_event(vk, scan, key_up, 0)
+
+
+def test_native_windows_physical_left_shift_lassos_and_right_shift_does_not(
+    tmp_path: Path, qapp, native_user32
+):
+    user32 = native_user32
+    user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
+    user32.keybd_event.restype = None
+    user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
+    user32.MapVirtualKeyW.restype = wintypes.UINT
+    saved_pos = QCursor.pos()
+    win = _make_window(tmp_path, qapp)
+    vk_lshift, vk_rshift = 0xA0, 0xA1
+    try:
+        win.activateWindow()
+        win.raise_()
+        hwnd = int(win.winId())
+        user32.SetForegroundWindow(hwnd)
+        QTest.qWait(80)
+        assert user32.GetForegroundWindow() == hwnd
+        canvas = _canvas(win)
+        canvas.setFocus()
+        qapp.processEvents()
+        viewport = canvas.viewport()
+        polygon = ((40, 40), (150, 40), (150, 150), (40, 150), (40, 40))
+        view_points = [_view_pos(canvas, x, y) for x, y in polygon]
+
+        scan_l = int(user32.MapVirtualKeyW(vk_lshift, 0)) & 0xFF
+        _native_shift_drag(user32, viewport, view_points, vk_lshift, scan_l)
+        assert canvas.lasso_selection == (
+            ("nucleus", 1),
+            ("parasite", 1),
+            ("parasite", 2),
+        )
+
+        canvas.setFocus()
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert canvas.lasso_selection == ()
+
+        before_stats = win.current_result().stats.to_dict()
+        scan_r = int(user32.MapVirtualKeyW(vk_rshift, 0)) & 0xFF
+        _native_shift_drag(user32, viewport, view_points, vk_rshift, scan_r)
+        assert canvas.lasso_selection == ()
+        assert win.current_result().stats.to_dict() == before_stats
+    finally:
+        _close_window(win, qapp)
+        QCursor.setPos(saved_pos)
+
+
+def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undoes(
+    tmp_path: Path, qapp, monkeypatch
+):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        calls: list[dict] = []
+
+        def fake_detect(
+            img_set, config, *, run_ch1=True, run_ch2=True, expected_shape=None
+        ):
+            calls.append(
+                {
+                    "img_set": img_set,
+                    "config": config,
+                    "run_ch1": run_ch1,
+                    "run_ch2": run_ch2,
+                    "expected_shape": expected_shape,
+                }
+            )
+            call_number = len(calls)
+            if run_ch1:
+                fresh_nuclei = [
+                    _nucleus(1, 350.0, 250.0, radius=14.0),
+                    _nucleus(2, 480.0, 320.0, radius=14.0),  # outside area
+                ]
+                fresh_labels = rasterize_nuclei_labels(
+                    fresh_nuclei, [], (HEIGHT, WIDTH), config
+                )
+            else:
+                fresh_nuclei, fresh_labels = None, None
+            if run_ch2:
+                if call_number == 1:
+                    fresh_parasites = [
+                        _parasite(1, 340.0, 260.0),
+                        _parasite(2, 370.0, 240.0),
+                        _parasite(3, 480.0, 300.0),  # outside area
+                        _parasite(4, 461.0, 201.0),  # outside area near manual mark
+                    ]
+                else:
+                    fresh_parasites = [
+                        _parasite(1, 100.0, 285.0),
+                        _parasite(2, 480.0, 300.0),  # outside area
+                    ]
+            else:
+                fresh_parasites = None
+            return StageDetections(
+                nuclei=fresh_nuclei,
+                border_nuclei=[] if run_ch1 else None,
+                nuclei_labels=fresh_labels,
+                parasites=fresh_parasites,
+                image_shape=(HEIGHT, WIDTH),
+            )
+
+        monkeypatch.setattr(
+            review_editor_module, "detect_image_stages", fake_detect
+        )
+        # A manual mark and a locked mark outside the empty area must survive.
+        manual_id = _add_amas(win, canvas, qapp, ((460, 200),))[0]
+        _select_parasite(win, 4, qapp)
+        _apply_action(win, "lock", qapp)
+        state = _review_state(win)
+        assert state.locked_parasites == {4}
+        base_stats = result.stats.to_dict()
+        base_pending = state.pending_edits
+        base_ids = {p.id for p in result.parasites}
+        base_nuc_ids = {n.id for n in result.nuclei}
+        base_manual_kind = next(p for p in result.parasites if p.id == manual_id).kind
+
+        # Live sidepanel drafts (no Apply) govern lasso redetection; only
+        # association parameters become the field's baseline afterward.
+        win.sp_par_split.setValue(13)
+        win.sp_cyto_dist.setValue(150.0)
+        qapp.processEvents()
+        assert result.applied_config == DetectionConfig()
+        assert win.session.config == DetectionConfig()
+
+        area = ((300, 200), (410, 200), (410, 295), (300, 295))
+        _lasso_scene(canvas, qapp, area)
+        assert canvas.lasso_selection == ()
+        assert canvas.lasso_polygon  # empty-area region is retained
+        _scene_click(canvas, 350, 240, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QPushButton, "review_radial_redetect_area")
+        assert not _visible_widgets(
+            win, QPushButton, "review_radial_recalculate_selection"
+        )
+        _click_radial(win, "review_radial_redetect_area", qapp)
+
+        assert len(calls) == 1
+        call = calls[0]
+        assert call["run_ch1"] and call["run_ch2"]
+        assert call["expected_shape"] == (HEIGHT, WIDTH)
+        assert call["img_set"].ch1_path == result.ch1_path
+        assert call["img_set"].ch2_path == result.ch2_path
+        assert call["config"] == DetectionConfig(
+            parasite_split_min_distance=13, max_cytoplasm_distance_px=150.0
+        )
+        assert result.applied_config == DetectionConfig(
+            max_cytoplasm_distance_px=150.0
+        )
+        assert state.config == result.applied_config
+        assert win.session.config == DetectionConfig()
+        assert win.sp_par_split.value() == 13
+        assert win.sp_cyto_dist.value() == 150.0
+        # New marks were added only inside the lasso polygon.
+        new_nuclei = [n for n in result.nuclei if n.id not in base_nuc_ids]
+        assert len(new_nuclei) == 1
+        assert abs(new_nuclei[0].x - 350.0) <= 2.0
+        assert abs(new_nuclei[0].y - 250.0) <= 2.0
+        new_parasites = [p for p in result.parasites if p.id not in base_ids]
+        assert len(new_parasites) == 2
+        assert all(
+            min(math.hypot(p.x - x, p.y - y) for x, y in ((340, 260), (370, 240)))
+            <= 1.0
+            for p in new_parasites
+        )
+        # Manual and locked marks retained; counts refreshed; pending untouched.
+        kept_manual = next(p for p in result.parasites if p.id == manual_id)
+        assert kept_manual.kind == base_manual_kind
+        assert kept_manual.manual is True
+        assert state.locked_parasites == {4}
+        locked = next(p for p in result.parasites if p.id == 4)
+        assert locked.kind == "extracellular" and locked.assigned_cell_id is None
+        assert result.stats.to_dict() != base_stats
+        assert _review_state(win).pending_edits == base_pending
+
+        _undo(win, qapp)
+        assert {p.id for p in result.parasites} == base_ids
+        assert {n.id for n in result.nuclei} == base_nuc_ids
+        assert result.stats.to_dict() == base_stats
+        assert _review_state(win).locked_parasites == {4}
+        assert result.applied_config == DetectionConfig()
+
+        # CH2-only scope runs only the parasite stage and adds only inside.
+        _combo(win, "review_channel").setCurrentText("CH2")
+        win.sp_par_core.setValue(40.0)
+        qapp.processEvents()
+        ch2_area = ((60, 250), (150, 250), (150, 320), (60, 320))
+        _lasso_scene(canvas, qapp, ch2_area)
+        assert canvas.lasso_selection == ()
+        _scene_click(canvas, 100, 285, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QPushButton, "review_radial_redetect_area")
+        _click_radial(win, "review_radial_redetect_area", qapp)
+        assert len(calls) == 2
+        assert not calls[1]["run_ch1"] and calls[1]["run_ch2"]
+        assert calls[1]["expected_shape"] == (HEIGHT, WIDTH)
+        assert calls[1]["config"] == DetectionConfig(
+            parasite_split_min_distance=13,
+            parasite_core_min_intensity=40.0,
+            max_cytoplasm_distance_px=150.0,
+        )
+        assert result.applied_config == DetectionConfig(
+            max_cytoplasm_distance_px=150.0
+        )
+        assert win.session.config == DetectionConfig()
+        assert win.sp_par_split.value() == 13
+        assert win.sp_par_core.value() == 40.0
+        added_ch2 = [p for p in result.parasites if p.id not in base_ids]
+        assert len(added_ch2) == 1
+        assert abs(added_ch2[0].x - 100.0) <= 1.0
+        assert abs(added_ch2[0].y - 285.0) <= 1.0
+        assert {n.id for n in result.nuclei} == base_nuc_ids
+    finally:
+        _close_window(win, qapp)
+
+
+def test_lasso_redetect_tight_selection_applies_panel_params_to_nucleus(
+    tmp_path: Path, qapp, monkeypatch
+):
+    session = _make_session(tmp_path)
+    field = session.results[0]
+    for parasite in field.parasites:
+        parasite.manual = False
+    field.stats = compute_stats(field.nuclei, field.parasites)
+    win = _make_window(tmp_path, qapp, session=session)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        old_ids = {int(n.id) for n in result.nuclei}
+        old_owners = {int(p.id): p.assigned_cell_id for p in result.parasites}
+        assert old_owners[1] == 1 and old_owners[2] == 1
+        calls: list[tuple[bool, bool, int]] = []
+
+        def fake_detect(
+            img_set, config, *, run_ch1=True, run_ch2=True, expected_shape=None
+        ):
+            calls.append(
+                (bool(run_ch1), bool(run_ch2), int(config.nuclei_min_area))
+            )
+            return StageDetections(
+                nuclei=[] if run_ch1 else None,
+                border_nuclei=[] if run_ch1 else None,
+                nuclei_labels=(
+                    np.zeros((HEIGHT, WIDTH), dtype=np.int32) if run_ch1 else None
+                ),
+                parasites=[] if run_ch2 else None,
+                image_shape=(HEIGHT, WIDTH),
+            )
+
+        monkeypatch.setattr(review_editor_module, "detect_image_stages", fake_detect)
+        win.sp_nuc_min_area.setValue(2000)
+        qapp.processEvents()
+
+        # The lasso selects nucleus #1 by its center, but cuts part of its mask.
+        area = ((84.0, 84.0), (96.0, 84.0), (96.0, 96.0), (84.0, 96.0))
+        _lasso_scene(canvas, qapp, area)
+        assert ("nucleus", 1) in canvas.lasso_selection
+        _scene_click(canvas, 200.0, 200.0, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QPushButton, "review_radial_redetect_area")
+        _click_radial(win, "review_radial_redetect_area", qapp)
+
+        assert calls == [(True, True, 2000)]
+        assert 1 not in {int(n.id) for n in result.nuclei}
+        assert old_ids - {1} <= {int(n.id) for n in result.nuclei}
+        owners_after = {int(p.id): p.assigned_cell_id for p in result.parasites}
+        assert owners_after[1] is None and owners_after[2] is None
+        assert win.editor.undo() is True
+        assert {int(n.id) for n in result.nuclei} == old_ids
+        assert {
+            int(p.id): p.assigned_cell_id for p in result.parasites
+        } == old_owners
+    finally:
+        _close_window(win, qapp)
+
+
+def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
+    tmp_path: Path, qapp
+):
+    session = _make_session(tmp_path)
+    field = session.results[0]
+    selected = next(p for p in field.parasites if p.id == 3)
+    selected.kind = "amastigote"
+    selected.manual = False
+    selected.assigned_cell_id = None
+    control = next(p for p in field.parasites if p.id == 1)
+    control.kind = "amastigote"
+    control.manual = False
+    control.assigned_cell_id = None
+    field.stats = compute_stats(field.nuclei, field.parasites)
+    win = _make_window(tmp_path, qapp, session=session)
+    try:
+        result = win.current_result()
+        assert result is field
+        canvas = _canvas(win)
+        base_stats = result.stats.to_dict()
+        base_owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        assert base_owners[1] is None and base_owners[3] is None
+
+        # A live sidepanel draft (no Apply) widens the scaled association radius
+        # from 57 px to 150 px, reaching nucleus #2 at ~128 px from parasite #3.
+        win.sp_cyto_dist.setValue(250.0)
+        qapp.processEvents()
+        assert result.applied_config == DetectionConfig()
+        assert win.session.config == DetectionConfig()
+        assert win.sp_cyto_dist.value() == 250.0
+
+        area = ((170, 220), (190, 220), (190, 240), (170, 240))
+        _lasso_scene(canvas, qapp, area)
+        assert canvas.lasso_selection == (("parasite", 3),)
+        _scene_click(canvas, 150, 150, qapp, button=Qt.RightButton)
+        assert _visible_widgets(
+            win, QPushButton, "review_radial_recalculate_selection"
+        )
+        _click_radial(win, "review_radial_recalculate_selection", qapp)
+
+        by_id = {p.id: p for p in result.parasites}
+        # Selected parasite links to nucleus #2 using the live draft distance,
+        # which the applied 95 px config would never reach.
+        assert by_id[3].assigned_cell_id == 2
+        assert by_id[3].kind == "amastigote"
+        assert by_id[3].manual is False
+        # Control parasite outside the lasso would link under 250 px but is untouched.
+        assert by_id[1].assigned_cell_id is None
+        assert by_id[1].kind == "amastigote"
+        assert by_id[1].manual is False
+        assert by_id[2].assigned_cell_id == 1
+        assert by_id[4].kind == "extracellular"
+        assert result.stats.to_dict() != base_stats
+        assert result.stats.per_cell_ama_counts[2] >= 1
+        assert result.applied_config == DetectionConfig(
+            max_cytoplasm_distance_px=250.0
+        )
+        assert result.review_state.config == result.applied_config
+        assert win.session.config == DetectionConfig()
+        assert win.sp_cyto_dist.value() == 250.0
+        # A later whole-field recalculation uses the recorded association
+        # baseline and keeps the selected link instead of reverting it.
+        assert win.editor.recalculate() is True
+        by_id = {p.id: p for p in result.parasites}
+        assert by_id[3].assigned_cell_id == 2
+
+        _ctrl_z(win, qapp)
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+        assert result.stats.to_dict() == base_stats
+        restored = {p.id: p for p in result.parasites}
+        assert restored[1].kind == "amastigote" and restored[1].manual is False
+        assert restored[3].kind == "amastigote" and restored[3].manual is False
+        assert result.applied_config == DetectionConfig()
+        assert result.review_state.config == DetectionConfig()
+        assert win.session.config == DetectionConfig()
     finally:
         _close_window(win, qapp)

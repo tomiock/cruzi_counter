@@ -3,11 +3,13 @@
 set positional-arguments
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
+# Just treats forward slashes in Windows shebangs as paths to run through cygpath.
 py := if os_family() == "windows" {
-    if path_exists(".venv/Scripts/python.exe") == "true" { ".venv/Scripts/python.exe" } else { "python" }
+    if path_exists(".venv/Scripts/python.exe") == "true" { '.venv\Scripts\python.exe' } else { "python" }
 } else {
     if path_exists(".venv/bin/python") == "true" { ".venv/bin/python" } else { "python3" }
 }
+
 just_exe := replace(just_executable(), '\', '/')
 just_file := replace(justfile(), '\', '/')
 

@@ -44,7 +44,6 @@ from PySide6.QtWidgets import (
 
 from .config import DetectionConfig, changed_stages
 from .export_excel import export_to_excel
-from .io_utils import ImageSet
 from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages, run_batch
 from .review_editor import ReviewEditor
 
@@ -301,7 +300,11 @@ class CruziMainWindow(QMainWindow):
         center_w = QWidget()
         center_lay = QVBoxLayout(center_w)
         center_lay.setContentsMargins(4, 4, 4, 4)
-        self.editor = ReviewEditor(self.status_bar, center_w)
+        self.editor = ReviewEditor(
+            self.status_bar,
+            center_w,
+            parameter_config=self._widgets_to_config,
+        )
         self.editor.config = self.config
         self.editor.field_edited.connect(self._on_field_edited)
         center_lay.addWidget(self.editor)
@@ -830,28 +833,13 @@ class CruziMainWindow(QMainWindow):
 
         stages = None
         if run_ch1 or run_ch2:
-            img_set = ImageSet(
-                sample_id=result.sample_id,
-                condition=result.condition,
-                field_label=result.field_label,
-                field_number=result.field_number,
-                timepoint=result.timepoint,
-                ch1_path=result.ch1_path,
-                ch2_path=result.ch2_path,
-                ch4_path=result.ch4_path,
-            )
-            expected_shape = (
-                (int(result.image_height), int(result.image_width))
-                if result.image_height > 0 and result.image_width > 0
-                else None
-            )
             try:
                 stages = detect_image_stages(
-                    img_set,
+                    result.image_set(),
                     new_cfg,
                     run_ch1=run_ch1,
                     run_ch2=run_ch2,
-                    expected_shape=expected_shape,
+                    expected_shape=result._image_shape(),
                 )
             except Exception as exc:
                 QMessageBox.critical(self, "Re-detect Error", str(exc))

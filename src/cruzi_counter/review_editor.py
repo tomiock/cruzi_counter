@@ -41,7 +41,7 @@ from .config import (
 from .io_utils import load_rgb_image, make_merged_rgb
 from .nuclear_review import review_nuclei
 from .nuclei import NucleusDetection
-from .pipeline import ImageAnalysisResult, SessionData
+from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages
 from .review_canvas import ContourCanvas
 from .review_state import ReviewState
 
@@ -80,6 +80,20 @@ ARMED_LABELS = {
 }
 CHANNEL_KEYS = (("1", "CH1"), ("2", "CH2"), ("3", "CH4"))
 CHANNEL_LABELS = {"CH1": "Nuclei", "CH2": "Parasites", "CH4": "Combined"}
+_BATCH_COMMANDS = frozenset(
+    {
+        "assign",
+        "unassign",
+        "exclude",
+        "lock",
+        "lock_geometry",
+        "discard",
+        "delete",
+        "reclassify_amastigote",
+        "reclassify_trypomastigote",
+        "reclassify_extracellular",
+    }
+)
 
 AUTO_RECALC_DELAY_MS = 1500
 AUTO_RECALC_EDIT_THRESHOLD = 8
@@ -90,10 +104,18 @@ PROVENANCE_TEXT = "CH1 shows the nucleus. The drawn cell territory is a separate
 
 HINT_TEXT = (
     "<b>Right-click</b> actions (stays armed) · <b>Left-click</b> applies · "
-    "<b>Esc</b> Review · <b>Wheel</b> zoom · <b>Space+drag</b> pan · <b>V</b> marks"
+    "<b>Esc</b> Review · <b>Wheel</b> zoom · <b>Space+drag</b> pan · <b>V</b> marks · "
+    "<b>Shift+drag</b> lasso"
 )
 HINT_DETAILS = (
     "Right-click opens radial actions; choosing one keeps it armed until Esc or another choice. "
+    "Shift+drag (LShift + left button) draws a freehand lasso; releasing the left button selects "
+    "every mark whose center is inside the loop. Right-click for group and area actions. "
+    "Recalculate links updates the selected parasites; Redetect area uses the displayed channel "
+    "and works even if no marks are selected. Both read the current Parameters panel values "
+    "without applying channel settings to the whole field; association settings are kept for "
+    "later recalculations. Each action can be undone with Ctrl+Z. "
+    "Assigning a group chooses one owner nucleus with the next left-click. "
     "The icon beside the cursor shows the active action: empty adds, hovering another parasite kind swaps it on click. "
     "Left-click applies the armed action or selects in Review. Wheel zooms; Space+drag or middle-drag pans; "
     "F fits the view; Shift+F shows actual size 1:1; Ctrl+Z undoes. R recalculates; Shift+R review mode. "
@@ -211,10 +233,17 @@ class ReviewEditor(QWidget):
 
     field_edited = Signal()
 
-    def __init__(self, status: QStatusBar, parent: Optional[QWidget] = None):
+    def __init__(
+        self,
+        status: QStatusBar,
+        parent: Optional[QWidget] = None,
+        *,
+        parameter_config: Optional[Callable[[], DetectionConfig]] = None,
+    ):
         super().__init__(parent)
         self.status = status
         self.config = DetectionConfig()
+        self._parameter_config = parameter_config
         self.results: list[ImageAnalysisResult] = []
         self._channels: dict[str, np.ndarray] = {}
         self._nucleus_review: dict[int, dict[int, str]] = {}
@@ -224,7 +253,9 @@ class ReviewEditor(QWidget):
         self._tool = "review"
         self._scope = "CH4"
         self._switching_field = False
-        self._last_selected_text = ""
+        self._last_selection_key: Optional[
+            tuple[str, tuple[tuple[str, int], ...]]
+        ] = None
         self._stopped = False
 
         self._build_ui()
@@ -422,6 +453,12 @@ class ReviewEditor(QWidget):
         self.lbl_tool_target.setObjectName("review_tool_target")
         self.lbl_tool_target.setStyleSheet("padding: 3px 8px;")
         root.addWidget(self.lbl_tool_target)
+        self.lbl_lasso_count = QLabel("", self)
+        self.lbl_lasso_count.setObjectName("review_lasso_count")
+        self.lbl_lasso_count.setTextFormat(Qt.PlainText)
+        self.lbl_lasso_count.setStyleSheet("padding: 3px 8px;")
+        self.lbl_lasso_count.setVisible(False)
+        root.addWidget(self.lbl_lasso_count)
 
         self.splitter = QSplitter(Qt.Horizontal, self)
         self.canvas = ContourCanvas(self)
@@ -588,6 +625,7 @@ class ReviewEditor(QWidget):
         )
         self.canvas.gesture_finished.connect(self._on_gesture_finished)
         self.canvas.command_requested.connect(self._dispatch)
+        self.canvas.batch_command_requested.connect(self._dispatch_batch)
         self.canvas.selection_changed.connect(self._sync_selection_label)
         self.canvas.mode_changed.connect(
             lambda: self._sync_selection_label(force=True)
@@ -659,6 +697,30 @@ class ReviewEditor(QWidget):
         if state is not None:
             return state.config
         return self.config
+
+    def _lasso_config(self, result: ImageAnalysisResult) -> DetectionConfig:
+        """Return the live Parameters panel config for lasso actions."""
+        if self._parameter_config is not None:
+            return self._parameter_config()
+        return self._field_config(result)
+
+    def _record_lasso_config(
+        self,
+        result: ImageAnalysisResult,
+        state: ReviewState,
+        requested: DetectionConfig,
+    ) -> None:
+        """Record association parameters from a lasso action as the baseline.
+
+        Channel parameters stay at the field baseline because a regional
+        redetection did not apply them to the whole image.
+        """
+        base = result.applied_config or state.config or self.config
+        recorded = _stage_merged_config(
+            base, requested, update_ch1=False, update_ch2=False
+        )
+        state.config = copy.deepcopy(recorded)
+        result.applied_config = copy.deepcopy(recorded)
 
     def _state_for(self, result: ImageAnalysisResult) -> ReviewState:
         """Return the field's review state, creating it only for a real edit."""
@@ -952,24 +1014,122 @@ class ReviewEditor(QWidget):
             return
         if command == "lock" and self._scope == "CH1":
             command = "lock_geometry"
+        self._run_transaction(result, command, (selection,), payload)
+
+    @staticmethod
+    def _batch_toggled(
+        command: str,
+        target: tuple[str, int],
+        state: Optional[ReviewState],
+        result: ImageAnalysisResult,
+    ) -> bool:
+        if state is None:
+            return False
+        kind, object_id = target
+        if command == "lock":
+            return state.is_locked(target, result)
+        if command == "lock_geometry":
+            return kind == "nucleus" and object_id in state.geometry_locked_nuclei
+        if command == "discard":
+            if kind == "nucleus":
+                return object_id in state.discarded_nuclei
+            return object_id in state.discarded_parasites
+        return kind == "nucleus" and object_id in state.excluded_nuclei
+
+    def _dispatch_batch(
+        self, command: str, targets: tuple[tuple[str, int], ...], payload: Any = None
+    ) -> None:
+        if command not in _BATCH_COMMANDS and command not in {
+            "recalculate_selection", "redetect_area"
+        }:
+            self.status.showMessage("Action unavailable for a group selection.")
+            return
+        result = self.current_result()
+        if result is None:
+            return
+        if self.canvas.annotations_hidden:
+            self.status.showMessage("Press V to show the marks again before editing.")
+            return
+        if self.canvas.has_gesture and payload is None:
+            self.status.showMessage("Finish or cancel the current gesture first.")
+            return
+        if command == "recalculate_selection":
+            parasite_ids = {oid for kind, oid in targets if kind == "parasite"}
+            if parasite_ids:
+                def recalc(res: ImageAnalysisResult, state: ReviewState) -> None:
+                    config = self._lasso_config(res)
+                    state.recalculate(res, config, parasite_ids=parasite_ids)
+                    self._record_lasso_config(res, state, config)
+
+                self._run_recompute(
+                    recalc,
+                    prefix="Recalculated selection in",
+                    preserve_pending=True,
+                )
+            return
+        if command == "redetect_area":
+            self._redetect_area(payload)
+            return
+        if not targets:
+            self.status.showMessage("Select a group of marks first.")
+            return
+        if command == "lock" and self._scope == "CH1":
+            command = "lock_geometry"
+        expected = "nucleus" if self._scope == "CH1" else "parasite"
+        if not _channel_allows(self._scope, command) or (
+            self._scope != "CH4"
+            and any(kind != expected for kind, _ in targets)
+        ):
+            self.status.showMessage(
+                "Action unavailable in this channel. Use 1, 2 or 3 to switch."
+            )
+            return
+
+        if command in {"lock", "lock_geometry", "discard", "exclude"}:
+            statuses = {
+                self._batch_toggled(command, target, result.review_state, result)
+                for target in targets
+            }
+            if len(statuses) != 1:
+                self.status.showMessage(
+                    "Group action omitted: selected marks are in mixed states."
+                )
+                return
+        self._run_transaction(result, command, targets, payload)
+
+    def _run_transaction(
+        self,
+        result: ImageAnalysisResult,
+        command: str,
+        selections: tuple[tuple[str, int] | None, ...],
+        payload: Any,
+    ) -> None:
         index = self.current_index
         snapshot = self._snapshot(result, index)
         created_state = result.review_state is None
         state = self._state_for(result)
+        if command == "delete" and len(selections) > 1:
+            # Deleting selected parasites can free a selected host for deletion.
+            selections = selections[::-1]
+        changed = False
         try:
-            if not state.apply(result, command, selection, payload):
-                if created_state:
-                    result.review_state = None
-                if command == "delete_territory":
-                    self._refresh_overlays()
-                    self.status.showMessage("No estimated territory to delete.")
-                return
-            state.update_stats(result)
+            for selection in selections:
+                if state.apply(result, command, selection, payload):
+                    changed = True
+            if changed:
+                state.update_stats(result)
         except Exception as exc:
             self._restore_snapshot(result, snapshot)
             self._refresh_overlays()
             self._update_inspector()
             self.status.showMessage(str(exc))
+            return
+        if not changed:
+            if created_state:
+                result.review_state = None
+            if command == "delete_territory":
+                self._refresh_overlays()
+                self.status.showMessage("No estimated territory to delete.")
             return
         self._record_edit(result, snapshot, index)
 
@@ -1206,6 +1366,39 @@ class ReviewEditor(QWidget):
             blocked_action="relinking",
         )
 
+    def _redetect_area(self, points: tuple[tuple[float, float], ...]) -> None:
+        def merge(res: ImageAnalysisResult, state: ReviewState) -> None:
+            config = self._lasso_config(res)
+            stages = detect_image_stages(
+                res.image_set(),
+                config,
+                run_ch1=self._scope != "CH2",
+                run_ch2=self._scope != "CH1",
+                expected_shape=res._image_shape(),
+            )
+            assert stages.image_shape is not None
+            mask = np.zeros(stages.image_shape, dtype=np.uint8)
+            vertices = np.rint(np.asarray(points) * 256).astype(np.int32)
+            cv2.fillPoly(mask, [vertices], 1, shift=8)
+            state.merge_redetection(
+                res,
+                config,
+                fresh_nuclei=stages.nuclei,
+                fresh_border_nuclei=stages.border_nuclei,
+                fresh_nuclei_labels=stages.nuclei_labels,
+                fresh_parasites=stages.parasites,
+                image_shape=stages.image_shape,
+                region=mask.view(np.bool_),
+            )
+            self._record_lasso_config(res, state, config)
+
+        self._run_recompute(
+            merge,
+            prefix="Re-detected area in",
+            blocked_action="re-detecting",
+            preserve_pending=True,
+        )
+
     def apply_redetection(
         self,
         *,
@@ -1257,6 +1450,7 @@ class ReviewEditor(QWidget):
         prefix: str = "Recalculated",
         blocked_action: str = "recalculating",
         raise_on_error: bool = False,
+        preserve_pending: bool = False,
     ) -> bool:
         result = self.current_result()
         if result is None:
@@ -1286,13 +1480,16 @@ class ReviewEditor(QWidget):
             self._refresh_overlays()
             self._update_inspector()
             self.status.showMessage(f"Recalculation failed: {exc}")
+            if preserve_pending:
+                self._schedule_auto(AUTO_RECALC_DELAY_MS)
             if raise_on_error:
                 raise
             return False
 
         state = result.review_state
         if state is not None:
-            state.pending_edits = 0
+            if not preserve_pending:
+                state.pending_edits = 0
             if created_state and state.is_empty():
                 result.review_state = None
         changed = self._snapshot_differs(
@@ -1314,6 +1511,8 @@ class ReviewEditor(QWidget):
             f"{result.stats.n_amas} amas, {result.stats.n_tripos} tripos, "
             f"{result.stats.pct_infected:.1f}% infected"
         )
+        if preserve_pending:
+            self._schedule_auto(AUTO_RECALC_DELAY_MS)
         if changed:
             self.field_edited.emit()
         return True
@@ -1450,7 +1649,7 @@ class ReviewEditor(QWidget):
                 "padding: 4px; border-radius: 3px; background-color: #30363d; "
                 "color: #c9d1d9;"
             )
-            self._last_selected_text = ""
+            self._last_selection_key = ("", ())
             self._sync_selection_label(force=True)
             return
 
@@ -1491,7 +1690,18 @@ class ReviewEditor(QWidget):
         result = self.current_result()
         selection = self.canvas.selection
         text = "No selection"
-        if result is not None and selection is not None:
+        lasso = tuple(self.canvas.lasso_selection or ())
+        count = len(lasso)
+        lasso_count = f"{count} mark{'s' if count != 1 else ''}" if lasso else ""
+        self.lbl_lasso_count.setText(lasso_count)
+        self.lbl_lasso_count.setVisible(bool(lasso))
+        group_summary = ""
+        group_hint = ""
+        if lasso:
+            group_summary = f"group: {lasso_count}"
+            group_hint = "Right-click group actions · Esc clears"
+            text = f"{lasso_count}\n{group_hint}"
+        elif result is not None and selection is not None:
             kind, target = selection
             state = result.review_state
             flags = (
@@ -1566,15 +1776,20 @@ class ReviewEditor(QWidget):
                     text = f"Parasite #{target} · {parasite.kind} · {owner}"
             if flags:
                 text += "\n" + " · ".join(flags)
-        if force or text != self._last_selected_text:
-            self._last_selected_text = text
+        key = (text, lasso)
+        if force or key != self._last_selection_key:
+            self._last_selection_key = key
             self.lbl_selection.setText(text)
             armed = self.canvas.armed_command
             if armed is not None:
                 tool, hint = ARMED_LABELS.get(armed, (armed, ""))
             else:
                 tool, hint = TOOLS.get(self._tool, (self._tool, ""))
-            target_text = text.replace("\n", " · ")
+            if group_hint:
+                hint = group_hint
+            target_text = (
+                group_summary if lasso else text.replace("\n", " · ")
+            )
             tool_target = (
                 f"{CHANNEL_LABELS.get(self._scope, self._scope)} · {tool} · {target_text}"
                 + (f"  |  {hint}" if hint else "")

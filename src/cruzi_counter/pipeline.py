@@ -245,6 +245,18 @@ class ImageAnalysisResult:
             return (int(self.nuclei_labels.shape[0]), int(self.nuclei_labels.shape[1]))
         return None
 
+    def image_set(self) -> ImageSet:
+        return ImageSet(
+            sample_id=self.sample_id,
+            condition=self.condition,
+            field_label=self.field_label,
+            field_number=self.field_number,
+            timepoint=self.timepoint,
+            ch1_path=self.ch1_path,
+            ch2_path=self.ch2_path,
+            ch4_path=self.ch4_path,
+        )
+
     def _apply_association_diagnostics(self, diag) -> None:
         self.r_mem_px = float(diag.r_mem_px)
         self.reference_info = dict(diag.reference_info)

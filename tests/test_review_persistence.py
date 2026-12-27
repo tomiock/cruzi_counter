@@ -1239,3 +1239,288 @@ def test_merge_ch1_rasterizes_kept_nuclei_when_old_labels_missing_and_enforces_d
     assert len(new_ids) == 1
     added = next(n for n in result.nuclei if int(n.id) == new_ids[0])
     assert abs(added.x - 220.0) <= 2.0 and abs(added.y - 220.0) <= 2.0
+
+def _region_rect(shape, x0, y0, x1, y1):
+    mask = np.zeros(shape, dtype=np.bool_)
+    mask[y0:y1, x0:x1] = True
+    return mask
+
+
+def test_regional_merge_ch1_preserves_outside_labels_and_rebinds_outside_links(
+    tmp_path,
+):
+    cfg = DetectionConfig()
+    shape = (320, 400)
+    region = _region_rect(shape, 60, 40, 220, 200)
+    nuclei = [
+        _nucleus(1, 100, 100, radius=20.0),
+        _nucleus(2, 300, 100, radius=20.0),
+        _nucleus(3, 150, 150, radius=20.0),
+        _nucleus(4, 80, 280, radius=20.0),
+    ]
+    parasites = [
+        _parasite(1, 105, 100, owner=1),
+        _parasite(2, 305, 100, owner=2),
+        _parasite(3, 150, 205, owner=3),
+        _parasite(4, 85, 285, owner=4),
+    ]
+    result = ImageAnalysisResult(
+        sample_id="regional_ch1",
+        condition="MOI10-New",
+        field_label="regional",
+        field_number=1,
+        timepoint="4hpi",
+        ch1_path=tmp_path / "r_CH1.tif",
+        ch2_path=tmp_path / "r_CH2.tif",
+        ch4_path=None,
+        nuclei=nuclei,
+        border_nuclei=[],
+        parasites=parasites,
+        image_width=shape[1],
+        image_height=shape[0],
+    )
+    result.nuclei_labels = rasterize_nuclei_labels(nuclei, [], shape, cfg)
+    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    result.review_state = state
+    state.recalculate(result, cfg)
+    state.pending_edits = 3
+    old_labels = result.nuclei_labels.copy()
+    old_owners = {int(p.id): p.assigned_cell_id for p in result.parasites}
+    assert old_owners[3] == 3  # outside parasite keeps its inside-region host link
+
+    # Fresh CH1: duplicates of unprotected inside n1 and outside-link host n3
+    # (both replaced), duplicate outside region (ignored), and a new
+    # inside-region nucleus (added).
+    fresh_nuclei = [
+        _nucleus(1, 100, 100, radius=20.0),
+        _nucleus(2, 150, 150, radius=20.0),
+        _nucleus(3, 300, 100, radius=20.0),
+        _nucleus(4, 150, 60, radius=16.0),
+    ]
+    fresh_labels = rasterize_nuclei_labels(fresh_nuclei, [], shape, cfg)
+    new_cfg = DetectionConfig(parasite_min_peak_intensity=99.0)
+    stats = state.merge_redetection(
+        result,
+        new_cfg,
+        fresh_nuclei=fresh_nuclei,
+        fresh_border_nuclei=[],
+        fresh_nuclei_labels=fresh_labels,
+        image_shape=shape,
+        region=region,
+    )
+    assert stats is result.stats
+
+    nuc_ids = {int(n.id) for n in result.nuclei}
+    assert 2 in nuc_ids and 4 in nuc_ids and 3 not in nuc_ids
+    assert 1 not in nuc_ids
+    added = [n for n in result.nuclei if int(n.id) not in {2, 4}]
+    assert len(added) == 3
+    repl = next(n for n in added if abs(n.x - 100.0) <= 2.0 and abs(n.y - 100.0) <= 2.0)
+    repl3 = next(n for n in added if abs(n.x - 150.0) <= 2.0 and abs(n.y - 150.0) <= 2.0)
+    assert any(abs(n.x - 150.0) <= 2.0 and abs(n.y - 60.0) <= 2.0 for n in added)
+
+    # Outside-region label pixels are preserved exactly.
+    assert result.nuclei_labels is not None
+    outside = ~region
+    assert np.array_equal(result.nuclei_labels[outside], old_labels[outside])
+    # The replaced outside-link host has fresh geometry under its new id.
+    assert np.array_equal(
+        result.nuclei_labels == int(repl3.id), fresh_labels == 2
+    )
+    # Outside nuclei geometry untouched.
+    kept2 = next(n for n in result.nuclei if int(n.id) == 2)
+    kept4 = next(n for n in result.nuclei if int(n.id) == 4)
+    assert abs(kept2.x - 300.0) <= 1e-6 and abs(kept4.x - 80.0) <= 1e-6
+
+    owners = {int(p.id): p.assigned_cell_id for p in result.parasites}
+    assert owners[2] == 2 and owners[4] == 4
+    assert owners[3] == int(repl3.id)
+    assert owners[1] == int(repl.id)
+    by_id = {int(p.id): p for p in result.parasites}
+    assert by_id[1].kind == "amastigote"
+    # Regional merge keeps pending edits and the stored config untouched.
+    assert state.pending_edits == 3
+    assert state.config.parasite_min_peak_intensity == 28.0
+    state.validate_against(result)
+
+
+def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
+    cfg = DetectionConfig()
+    shape = (240, 320)
+    region = _region_rect(shape, 40, 40, 160, 160)
+    nuclei = [_nucleus(1, 90, 100, radius=20.0), _nucleus(2, 260, 100, radius=20.0)]
+    parasites = [
+        _parasite(1, 95, 100, owner=1),
+        _parasite(2, 255, 100, owner=2),
+        _parasite(3, 120, 130, owner=1, manual=True),
+    ]
+    result = ImageAnalysisResult(
+        sample_id="regional_ch2",
+        condition="MOI10-New",
+        field_label="regional",
+        field_number=1,
+        timepoint="24hpi",
+        ch1_path=tmp_path / "rc_CH1.tif",
+        ch2_path=tmp_path / "rc_CH2.tif",
+        ch4_path=None,
+        nuclei=nuclei,
+        border_nuclei=[],
+        parasites=parasites,
+        nuclei_labels=rasterize_nuclei_labels(nuclei, [], shape, cfg),
+        image_width=shape[1],
+        image_height=shape[0],
+    )
+    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    result.review_state = state
+    state.recalculate(result, cfg)
+    state.pending_edits = 2
+    outside_before = next(p for p in result.parasites if p.id == 2)
+    outside_snapshot = (
+        outside_before.x,
+        outside_before.y,
+        outside_before.assigned_cell_id,
+        outside_before.kind,
+        outside_before.manual,
+    )
+
+    fresh_parasites = [
+        _parasite(1, 96, 101),  # replaces unprotected inside auto parasite 1
+        _parasite(2, 255, 101),  # outside area / duplicate of kept 2
+        _parasite(3, 121, 131),  # duplicate of protected manual parasite 3
+        _parasite(4, 110, 90),  # new inside
+        _parasite(5, 250, 150),  # outside area
+    ]
+    new_cfg = DetectionConfig(max_cytoplasm_distance_px=1.0)
+    stats = state.merge_redetection(
+        result,
+        new_cfg,
+        fresh_parasites=fresh_parasites,
+        image_shape=shape,
+        region=region,
+    )
+    assert stats is result.stats
+
+    by_id = {int(p.id): p for p in result.parasites}
+    assert sorted(by_id) == [2, 3, 4, 5]
+    # Outside auto parasite and its link are untouched; manual inside kept.
+    outside = by_id[2]
+    assert (
+        outside.x,
+        outside.y,
+        outside.assigned_cell_id,
+        outside.kind,
+        outside.manual,
+    ) == outside_snapshot
+    assert by_id[3].assigned_cell_id == 1
+    assert by_id[3].manual is True
+    # Fresh inside candidates added; duplicates and outside candidates ignored.
+    assert abs(by_id[4].x - 96.0) <= 1e-6 and abs(by_id[4].y - 101.0) <= 1e-6
+    assert abs(by_id[5].x - 110.0) <= 1e-6 and abs(by_id[5].y - 90.0) <= 1e-6
+    assert by_id[4].assigned_cell_id == 1
+    # Regional merge keeps pending edits and the stored association config.
+    assert state.pending_edits == 2
+    assert state.config.max_cytoplasm_distance_px == 95.0
+    state.validate_against(result)
+
+    before_ids = {int(p.id) for p in result.parasites}
+    with pytest.raises(ValueError):
+        state.merge_redetection(
+            result,
+            cfg,
+            fresh_parasites=fresh_parasites,
+            region=region.astype(np.uint8),
+        )
+    with pytest.raises(ValueError):
+        state.merge_redetection(
+            result,
+            cfg,
+            fresh_parasites=fresh_parasites,
+            image_shape=shape,
+            region=_region_rect((10, 10), 1, 1, 5, 5),
+        )
+    assert {int(p.id) for p in result.parasites} == before_ids
+
+
+def _single_nucleus_result(tmp_path, shape, nucleus):
+    cfg = DetectionConfig()
+    result = ImageAnalysisResult(
+        sample_id="tight_lasso",
+        condition="MOI10-New",
+        field_label="tight",
+        field_number=1,
+        timepoint="4hpi",
+        ch1_path=tmp_path / "t_CH1.tif",
+        ch2_path=tmp_path / "t_CH2.tif",
+        ch4_path=None,
+        nuclei=[nucleus],
+        border_nuclei=[],
+        parasites=[],
+        nuclei_labels=rasterize_nuclei_labels([nucleus], [], shape, cfg),
+        image_width=shape[1],
+        image_height=shape[0],
+    )
+    state = ReviewState.from_unreviewed(cfg, [])
+    result.review_state = state
+    state.recalculate(result, cfg)
+    return result, state
+
+
+def test_regional_ch1_redetection_replaces_selected_nucleus_cut_by_lasso(tmp_path):
+    shape = (220, 220)
+    nucleus = _nucleus(1, 100, 100, radius=20.0)
+    result, state = _single_nucleus_result(tmp_path, shape, nucleus)
+    # Lasso selects the nucleus by its center but cuts off part of its mask.
+    region = _region_rect(shape, 90, 90, 110, 110)
+    assert result.nuclei_labels is not None
+    assert np.any((result.nuclei_labels == nucleus.id) & ~region)
+    strict_cfg = DetectionConfig(nuclei_min_area=int(nucleus.area) + 1)
+
+    state.merge_redetection(
+        result,
+        strict_cfg,
+        fresh_nuclei=[],
+        fresh_border_nuclei=[],
+        fresh_nuclei_labels=np.zeros(shape, dtype=np.int32),
+        image_shape=shape,
+        region=region,
+    )
+
+    assert result.nuclei == []
+    assert result.nuclei_labels is not None
+    assert not np.any(result.nuclei_labels == nucleus.id)
+
+
+def test_regional_ch1_redetection_preserves_full_fresh_geometry_beyond_lasso(
+    tmp_path,
+):
+    shape = (220, 220)
+    old = _nucleus(1, 100, 100, radius=12.0)
+    result, state = _single_nucleus_result(tmp_path, shape, old)
+    region = _region_rect(shape, 90, 90, 110, 110)
+    assert result.nuclei_labels is not None
+    assert np.any((result.nuclei_labels == 1) & ~region)
+
+    fresh = _nucleus(1, 100, 100, radius=16.0)
+    fresh_labels = rasterize_nuclei_labels([fresh], [], shape, DetectionConfig())
+    state.merge_redetection(
+        result,
+        DetectionConfig(),
+        fresh_nuclei=[fresh],
+        fresh_border_nuclei=[],
+        fresh_nuclei_labels=fresh_labels,
+        image_shape=shape,
+        region=region,
+    )
+
+    assert len(result.nuclei) == 1
+    replacement = result.nuclei[0]
+    expected_area = int(np.count_nonzero(fresh_labels == 1))
+    assert int(replacement.id) != 1
+    assert int(replacement.area) == expected_area
+    assert abs(float(replacement.x) - 100.0) <= 2.0
+    assert abs(float(replacement.y) - 100.0) <= 2.0
+    assert result.nuclei_labels is not None
+    assert np.array_equal(
+        result.nuclei_labels == int(replacement.id), fresh_labels == 1
+    )
+    assert np.any((result.nuclei_labels == int(replacement.id)) & ~region)

@@ -326,6 +326,16 @@ def _edge_distance(x: float, y: float, width: int, height: int) -> float:
     return float(min(x, y, (width - 1) - x, (height - 1) - y))
 
 
+def _center_in_region(
+    region: Optional[np.ndarray], x: float, y: float, height: int, width: int
+) -> bool:
+    if region is None:
+        return True
+    cx = int(round(float(x)))
+    cy = int(round(float(y)))
+    return 0 <= cy < height and 0 <= cx < width and bool(region[cy, cx])
+
+
 @dataclass
 class ReviewState:
     """Review flags, manual overrides and derived statistics for one image."""
@@ -1837,16 +1847,32 @@ class ReviewState:
             region[claim] = nucleus_id
         return labels
 
-    def recalculate(self, result: Any, config: Optional[DetectionConfig] = None):
+    def recalculate(
+        self,
+        result: Any,
+        config: Optional[DetectionConfig] = None,
+        *,
+        parasite_ids: Optional[set[int]] = None,
+        border_ids: Optional[set[int]] = None,
+    ):
         """Deterministically re-associate non-locked parts and refresh counts.
 
         Locked nuclei have closed ownership membership, frozen geometry-derived
         border inclusion, and cannot acquire new parasites (including border
         cells being auto-included).  Explicit manual kinds/owners, explicit
         unassign, exclusions/discards and territories survive every call.
+
+        When ``parasite_ids`` is supplied, association still runs over the
+        whole field for context, but only those parasites are written back and
+        shared diagnostics, nucleus border flags, config and pending count stay
+        untouched.  ``border_ids`` lets a regional merge derive border fields
+        for newly added nuclei/blockers only.
         """
         cfg = config or self.config or DetectionConfig()
-        self.config = copy.deepcopy(cfg)
+        writeback_ids = parasite_ids
+        border_write_ids = border_ids if writeback_ids is not None else None
+        if writeback_ids is None:
+            self.config = copy.deepcopy(cfg)
         shape = _shape(result)
         discarded_nuclei = set(self.discarded_nuclei)
         discarded_parasites = set(self.discarded_parasites)
@@ -2014,71 +2040,98 @@ class ReviewState:
                 work.assigned_cell_id = None
 
         # Derived border fields mirror production association, but locked
-        # nuclei keep their frozen border fields/inclusion.
-        if shape is not None:
-            height, width = shape
-            for nucleus in result.nuclei:
-                nucleus_id = int(nucleus.id)
-                if nucleus_id in discarded_nuclei or nucleus_id in locked_nuclei:
-                    continue
-                edge = _edge_distance(
-                    float(nucleus.x), float(nucleus.y), width, height
-                )
-                nucleus.border_state = "in" if edge >= diag.r_mem_px else "out"
-                nucleus.membrane_unknown = bool(diag.membrane_unknown)
-                nucleus.border_uncertain_reason = (
-                    BORDER_UNCERTAIN_REASON
-                    if diag.membrane_unknown and nucleus.border_state == "out"
-                    else None
-                )
-            for blocker in result.border_nuclei:
-                blocker_id = int(blocker.id)
-                if (
-                    blocker_id in discarded_nuclei
-                    or blocker_id in locked_nuclei
-                ):
-                    continue
-                edge = _edge_distance(
-                    float(blocker.x), float(blocker.y), width, height
-                )
-                blocker.border_state = "in" if edge >= diag.r_mem_px else "out"
-                blocker.membrane_unknown = bool(diag.membrane_unknown)
-                blocker.border_uncertain_reason = (
-                    BORDER_UNCERTAIN_REASON
-                    if diag.membrane_unknown and blocker.border_state == "out"
-                    else None
-                )
-        else:
-            for nucleus in result.nuclei:
-                if (
-                    int(nucleus.id) in discarded_nuclei
-                    or int(nucleus.id) in locked_nuclei
-                ):
-                    continue
-                nucleus.border_state = "in"
-                nucleus.membrane_unknown = False
-                nucleus.border_uncertain_reason = None
-            for blocker in result.border_nuclei:
-                blocker_id = int(blocker.id)
-                if (
-                    blocker_id in discarded_nuclei
-                    or blocker_id in locked_nuclei
-                ):
-                    continue
-                blocker.border_state = "out"
-                blocker.membrane_unknown = False
-                blocker.border_uncertain_reason = None
+        # nuclei keep their frozen border fields/inclusion.  Scoped association
+        # leaves shared field diagnostics and kept nucleus border flags
+        # untouched; a regional merge may derive fields for newly added IDs.
+        if writeback_ids is None or border_write_ids is not None:
+            if shape is not None:
+                height, width = shape
+                for nucleus in result.nuclei:
+                    nucleus_id = int(nucleus.id)
+                    if (
+                        writeback_ids is not None
+                        and nucleus_id not in border_write_ids
+                    ):
+                        continue
+                    if nucleus_id in discarded_nuclei or nucleus_id in locked_nuclei:
+                        continue
+                    edge = _edge_distance(
+                        float(nucleus.x), float(nucleus.y), width, height
+                    )
+                    nucleus.border_state = "in" if edge >= diag.r_mem_px else "out"
+                    nucleus.membrane_unknown = bool(diag.membrane_unknown)
+                    nucleus.border_uncertain_reason = (
+                        BORDER_UNCERTAIN_REASON
+                        if diag.membrane_unknown and nucleus.border_state == "out"
+                        else None
+                    )
+                for blocker in result.border_nuclei:
+                    blocker_id = int(blocker.id)
+                    if (
+                        writeback_ids is not None
+                        and blocker_id not in border_write_ids
+                    ):
+                        continue
+                    if (
+                        blocker_id in discarded_nuclei
+                        or blocker_id in locked_nuclei
+                    ):
+                        continue
+                    edge = _edge_distance(
+                        float(blocker.x), float(blocker.y), width, height
+                    )
+                    blocker.border_state = "in" if edge >= diag.r_mem_px else "out"
+                    blocker.membrane_unknown = bool(diag.membrane_unknown)
+                    blocker.border_uncertain_reason = (
+                        BORDER_UNCERTAIN_REASON
+                        if diag.membrane_unknown and blocker.border_state == "out"
+                        else None
+                    )
+            else:
+                for nucleus in result.nuclei:
+                    nucleus_id = int(nucleus.id)
+                    if (
+                        writeback_ids is not None
+                        and nucleus_id not in border_write_ids
+                    ):
+                        continue
+                    if (
+                        nucleus_id in discarded_nuclei
+                        or nucleus_id in locked_nuclei
+                    ):
+                        continue
+                    nucleus.border_state = "in"
+                    nucleus.membrane_unknown = False
+                    nucleus.border_uncertain_reason = None
+                for blocker in result.border_nuclei:
+                    blocker_id = int(blocker.id)
+                    if (
+                        writeback_ids is not None
+                        and blocker_id not in border_write_ids
+                    ):
+                        continue
+                    if (
+                        blocker_id in discarded_nuclei
+                        or blocker_id in locked_nuclei
+                    ):
+                        continue
+                    blocker.border_state = "out"
+                    blocker.membrane_unknown = False
+                    blocker.border_uncertain_reason = None
 
-        result.r_mem_px = float(diag.r_mem_px)
-        result.reference_info = dict(diag.reference_info)
-        result.border_eval_state = str(diag.border_eval_state)
-        result.membrane_unknown = bool(diag.membrane_unknown)
-        result.border_warning = diag.border_warning
+        if writeback_ids is None:
+            result.r_mem_px = float(diag.r_mem_px)
+            result.reference_info = dict(diag.reference_info)
+            result.border_eval_state = str(diag.border_eval_state)
+            result.membrane_unknown = bool(diag.membrane_unknown)
+            result.border_warning = diag.border_warning
 
         work_by_id = {int(p.id): p for p in work_parasites}
         for parasite in result.parasites:
             parasite_id = int(parasite.id)
             if parasite_id in discarded_parasites:
+                continue
+            if writeback_ids is not None and parasite_id not in writeback_ids:
                 continue
             if parasite_id in explicit_unassigned:
                 parasite.assigned_cell_id = None
@@ -2103,7 +2156,8 @@ class ReviewState:
             parasite.border_uncertain_reason = work.border_uncertain_reason
 
         stats = self.update_stats(result)
-        self.pending_edits = 0
+        if writeback_ids is None:
+            self.pending_edits = 0
         return stats
 
     def is_empty(self) -> bool:
@@ -2192,6 +2246,7 @@ class ReviewState:
         fresh_border_nuclei: list[NucleusDetection],
         fresh_nuclei_labels: Optional[np.ndarray],
         image_shape: Optional[tuple[int, int]],
+        region: Optional[np.ndarray] = None,
     ) -> None:
         protected_ids = self._protected_nucleus_ids(result)
         had_decisions = not self.is_empty()
@@ -2199,7 +2254,7 @@ class ReviewState:
             result.image_height = int(image_shape[0])
             result.image_width = int(image_shape[1])
 
-        if not protected_ids:
+        if not protected_ids and region is None:
             result.nuclei = [copy.deepcopy(n) for n in fresh_nuclei]
             result.border_nuclei = [copy.deepcopy(b) for b in fresh_border_nuclei]
             result.nuclei_labels = (
@@ -2253,6 +2308,30 @@ class ReviewState:
         merged_labels = np.zeros(shape, dtype=np.int32)
         protected_mask = np.zeros(shape, dtype=bool)
 
+        if region is not None:
+            if region.shape != shape:
+                raise ValueError(
+                    f"Redetection region shape {region.shape} does not match "
+                    f"image shape {shape}."
+                )
+            # Selection is center-based, matching canvas lasso selection:
+            # objects centered outside the region stay untouched in full, while
+            # selected objects centered inside are replaced even when the
+            # lasso boundary cuts their existing mask or an outside parasite
+            # links to them.  Manual/explicit host pins are already protected
+            # by _protected_nucleus_ids; automatic outside links are rebound
+            # to matching replacement objects below instead of blocking
+            # redetection of the selected host.
+            for existing in (*result.nuclei, *result.border_nuclei):
+                if not _center_in_region(
+                    region,
+                    float(existing.x),
+                    float(existing.y),
+                    height,
+                    width,
+                ):
+                    protected_ids.add(int(existing.id))
+
         kept_nuclei = [
             copy.deepcopy(n) for n in result.nuclei if int(n.id) in protected_ids
         ]
@@ -2267,6 +2346,46 @@ class ReviewState:
             old_labels = rasterize_nuclei_labels(
                 kept_nuclei, kept_borders, shape, old_cfg
             )
+
+        linked_removed_hosts: set[int] = set()
+        if region is not None:
+            existing_ids = {
+                int(obj.id) for obj in (*result.nuclei, *result.border_nuclei)
+            }
+            linked_removed_hosts = {
+                int(parasite.assigned_cell_id)
+                for parasite in result.parasites
+                if parasite.assigned_cell_id is not None
+                and int(parasite.assigned_cell_id) in existing_ids
+                and int(parasite.assigned_cell_id) not in protected_ids
+            }
+        old_host_counts: dict[int, int] = {}
+        if linked_removed_hosts and old_labels is not None:
+            old_label_values, old_label_counts = np.unique(
+                old_labels, return_counts=True
+            )
+            old_host_counts = {
+                int(value): int(count)
+                for value, count in zip(old_label_values, old_label_counts)
+                if int(value) in linked_removed_hosts
+            }
+        best_host_matches: dict[int, tuple[float, int]] = {}
+
+        def _track_host_rebind(mask: np.ndarray, new_id: int) -> None:
+            if not old_host_counts or old_labels is None:
+                return
+            values, counts = np.unique(old_labels[mask], return_counts=True)
+            new_total = int(np.count_nonzero(mask))
+            for value, count in zip(values.tolist(), counts.tolist()):
+                old_id = int(value)
+                old_total = old_host_counts.get(old_id)
+                if old_total is None:
+                    continue
+                overlap = int(count)
+                denom = min(old_total, new_total)
+                ratio = overlap / float(max(denom, 1))
+                if ratio > best_host_matches.get(old_id, (0.0, -1))[0]:
+                    best_host_matches[old_id] = (ratio, int(new_id))
 
         # Copy active protected masks first, preserving exact IDs and footprints.
         if old_labels is not None:
@@ -2303,13 +2422,19 @@ class ReviewState:
         dilate_kernel = np.ones((3, 3), dtype=np.uint8)
 
         def _candidate_mask(cand: NucleusDetection) -> Optional[np.ndarray]:
+            cx = int(round(float(cand.x)))
+            cy = int(round(float(cand.y)))
+            if region is not None and not (
+                0 <= cy < height
+                and 0 <= cx < width
+                and bool(region[cy, cx])
+            ):
+                return None
+            if 0 <= cy < height and 0 <= cx < width and protected_mask[cy, cx]:
+                return None
             fmask = fresh_labels == int(cand.id)
             total_px = int(np.count_nonzero(fmask))
             if total_px == 0:
-                return None
-            cx = int(round(float(cand.x)))
-            cy = int(round(float(cand.y)))
-            if 0 <= cy < height and 0 <= cx < width and protected_mask[cy, cx]:
                 return None
             overlap_px = int(np.count_nonzero(fmask & protected_mask))
             if overlap_px / float(total_px) >= 0.25:
@@ -2341,6 +2466,9 @@ class ReviewState:
             area = int(xs.size)
             if area < min_interior_area or area > max_interior_area:
                 continue
+            x, y = float(xs.mean()), float(ys.mean())
+            if not _center_in_region(region, x, y, height, width):
+                continue
             binary = clipped.astype(np.uint8)
             solidity = float(regionprops(binary)[0].solidity)
             if solidity < min_solidity:
@@ -2348,14 +2476,14 @@ class ReviewState:
             fresh_copy = copy.deepcopy(cand)
             fresh_copy.id = next_pos_id
             next_pos_id += 1
-            fresh_copy.x = float(xs.mean())
-            fresh_copy.y = float(ys.mean())
+            fresh_copy.x, fresh_copy.y = x, y
             fresh_copy.area = area
             fresh_copy.equiv_radius = float(math.sqrt(area / math.pi))
             fresh_copy.solidity = solidity
             fresh_copy.contour_xy = None
             fresh_copy.manual = False
             merged_labels[clipped] = fresh_copy.id
+            _track_host_rebind(clipped, fresh_copy.id)
             added_nuclei.append(fresh_copy)
 
         added_borders: list[NucleusDetection] = []
@@ -2366,6 +2494,9 @@ class ReviewState:
             ys, xs = np.nonzero(clipped)
             area = int(xs.size)
             if area < int(new_cfg.border_blocker_min_area):
+                continue
+            x, y = float(xs.mean()), float(ys.mean())
+            if not _center_in_region(region, x, y, height, width):
                 continue
             binary = clipped.astype(np.uint8)
             solidity = float(regionprops(binary)[0].solidity)
@@ -2378,8 +2509,7 @@ class ReviewState:
             fresh_copy = copy.deepcopy(cand)
             fresh_copy.id = next_neg_id
             next_neg_id -= 1
-            fresh_copy.x = float(xs.mean())
-            fresh_copy.y = float(ys.mean())
+            fresh_copy.x, fresh_copy.y = x, y
             fresh_copy.area = area
             fresh_copy.equiv_radius = float(
                 min(math.sqrt(area / math.pi), float(new_cfg.border_blocker_max_radius_px))
@@ -2388,12 +2518,24 @@ class ReviewState:
             fresh_copy.contour_xy = None
             fresh_copy.manual = False
             merged_labels[clipped] = fresh_copy.id
+            _track_host_rebind(clipped, fresh_copy.id)
             added_borders.append(fresh_copy)
 
         result.nuclei = kept_nuclei + added_nuclei
         result.border_nuclei = kept_borders + added_borders
         result.nuclei_labels = merged_labels
         self._next_nucleus_id = max(int(self._next_nucleus_id), next_pos_id)
+
+        host_rebind = {
+            old_id: new_id
+            for old_id, (ratio, new_id) in best_host_matches.items()
+            if ratio >= 0.5
+        }
+        if host_rebind:
+            for parasite in result.parasites:
+                owner = parasite.assigned_cell_id
+                if owner is not None and int(owner) in host_rebind:
+                    parasite.assigned_cell_id = host_rebind[int(owner)]
 
         # Clear stale automatic owner references to replaced unprotected nuclei.
         valid_ids = {int(n.id) for n in result.nuclei} | {
@@ -2412,10 +2554,31 @@ class ReviewState:
         result: Any,
         new_cfg: DetectionConfig,
         fresh_parasites: list[ParasiteDetection],
+        region: Optional[np.ndarray] = None,
     ) -> None:
         protected_ids = self._protected_parasite_ids(result)
         had_decisions = not self.is_empty()
-        if not protected_ids:
+        height = width = 0
+        if region is not None:
+            shape = _shape(result)
+            if shape is None:
+                shape = (int(region.shape[0]), int(region.shape[1]))
+            if region.shape != shape:
+                raise ValueError(
+                    f"Redetection region shape {region.shape} does not match "
+                    f"image shape {shape}."
+                )
+            height, width = shape
+            for parasite in result.parasites:
+                if not _center_in_region(
+                    region,
+                    float(parasite.x),
+                    float(parasite.y),
+                    height,
+                    width,
+                ):
+                    protected_ids.add(int(parasite.id))
+        if not protected_ids and region is None:
             result.parasites = [copy.deepcopy(p) for p in fresh_parasites]
             if had_decisions:
                 highest = max(
@@ -2448,6 +2611,10 @@ class ReviewState:
         added_parasites: list[ParasiteDetection] = []
         for cand in fresh_parasites:
             fx, fy = float(cand.x), float(cand.y)
+            if region is not None and not _center_in_region(
+                region, fx, fy, height, width
+            ):
+                continue
             if any(
                 math.hypot(fx - kx, fy - ky) <= radius
                 for kx, ky, radius in dedup_targets
@@ -2473,15 +2640,56 @@ class ReviewState:
         fresh_nuclei_labels: Optional[np.ndarray] = None,
         fresh_parasites: Optional[list[ParasiteDetection]] = None,
         image_shape: Optional[tuple[int, int]] = None,
+        region: Optional[np.ndarray] = None,
     ):
         """Merge fresh CH1/CH2 detections while preserving locks and human edits.
 
-        Any stage passed as ``None`` is left untouched.  Always finishes with
-        deterministic :meth:`recalculate` and :meth:`validate_against`.
+        Any stage passed as ``None`` is left untouched.  When ``region`` is a
+        boolean image-shape mask, existing objects centered outside it stay
+        protected, fresh objects must be centered inside it (selected CH1
+        objects keep their full fresh mask), and only regional parasites are
+        re-associated.  Always finishes with deterministic :meth:`recalculate`
+        and :meth:`validate_against`.
         """
+        if region is not None:
+            if (
+                not isinstance(region, np.ndarray)
+                or region.dtype != np.bool_
+                or region.ndim != 2
+            ):
+                raise ValueError(
+                    "Redetection region must be a 2D boolean numpy mask."
+                )
+            shape_candidates: list[tuple[int, int]] = []
+            if image_shape is not None:
+                shape_candidates.append((int(image_shape[0]), int(image_shape[1])))
+            existing_shape = _shape(result)
+            if existing_shape is not None:
+                shape_candidates.append(existing_shape)
+            if fresh_nuclei_labels is not None:
+                labels_array = np.asarray(fresh_nuclei_labels)
+                if labels_array.ndim == 2:
+                    shape_candidates.append(
+                        (int(labels_array.shape[0]), int(labels_array.shape[1]))
+                    )
+            if not shape_candidates:
+                raise ValueError(
+                    "Cannot merge a redetection region without an image shape."
+                )
+            for candidate in shape_candidates:
+                if tuple(region.shape) != candidate:
+                    raise ValueError(
+                        f"Redetection region shape {region.shape} does not match "
+                        f"image shape {candidate}."
+                    )
         old_cfg = copy.deepcopy(self.config)
         new_cfg = copy.deepcopy(config)
+        added_nucleus_ids: set[int] = set()
         if fresh_nuclei is not None:
+            if region is not None:
+                before_nucleus_ids = {
+                    int(n.id) for n in (*result.nuclei, *result.border_nuclei)
+                }
             self._merge_ch1(
                 result,
                 old_cfg,
@@ -2490,15 +2698,45 @@ class ReviewState:
                 list(fresh_border_nuclei or []),
                 fresh_nuclei_labels,
                 image_shape,
+                region,
             )
+            if region is not None:
+                added_nucleus_ids = {
+                    int(n.id) for n in (*result.nuclei, *result.border_nuclei)
+                } - before_nucleus_ids
         if fresh_parasites is not None:
-            self._merge_ch2(result, new_cfg, fresh_parasites)
+            self._merge_ch2(result, new_cfg, fresh_parasites, region)
         if image_shape is not None and (
             int(getattr(result, "image_height", 0) or 0) <= 0
             or int(getattr(result, "image_width", 0) or 0) <= 0
         ):
             result.image_height = int(image_shape[0])
             result.image_width = int(image_shape[1])
-        stats = self.recalculate(result, new_cfg)
+        if region is not None:
+            shape = _shape(result)
+            if shape is None:
+                raise ValueError(
+                    "Cannot merge a redetection region without an image shape."
+                )
+            height, width = shape
+            regional_ids = {
+                int(parasite.id)
+                for parasite in result.parasites
+                if _center_in_region(
+                    region,
+                    float(parasite.x),
+                    float(parasite.y),
+                    height,
+                    width,
+                )
+            }
+            stats = self.recalculate(
+                result,
+                new_cfg,
+                parasite_ids=regional_ids,
+                border_ids=added_nucleus_ids,
+            )
+        else:
+            stats = self.recalculate(result, new_cfg)
         self.validate_against(result)
         return stats

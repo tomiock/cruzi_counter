@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import math
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -40,12 +41,21 @@ from .radial_menu import RadialMenu, _make_icon
 
 _DRAG_THRESHOLD_PX = 4.0
 _HANDLE_RADIUS_PX = 5.0
-_HANDLE_HIT_PX = 8.0
-_EDGE_HIT_PX = 8.0
-_PARASITE_HIT_PX = 9.0
-_CONTOUR_HALO_PX = 4.0
+_HANDLE_HIT_PX = 9.0
+_EDGE_HIT_IMAGE_PX = 9.0
+_CONTOUR_HALO_IMAGE_PX = 5.0
+_PARASITE_HALO_IMAGE_PX = 4.0
+_PARASITE_HIT_RADII = {
+    "amastigote": palette.AMASTIGOTE_RADIUS + palette.AMASTIGOTE_WIDTH / 2,
+    "trypomastigote": math.sqrt(2) * palette.TRYPOMASTIGOTE_ARM
+    + palette.TRYPOMASTIGOTE_WIDTH / 2,
+    "extracellular": palette.EXTRACELLULAR_RADIUS + palette.EXTRACELLULAR_WIDTH / 2,
+}
+_UNCERTAIN_HIT_RADIUS = palette.UNCERTAIN_RING_RADIUS + palette.UNCERTAIN_RING_WIDTH / 2
 _CLOSE_HIT_PX = 8.0
 _SELECT_COLOR = QColor(80, 240, 255, 255)
+_LASSO_COLOR = QColor(80, 240, 255, 240)
+_GROUP_HIGHLIGHT_COLOR = QColor(112, 236, 255, 235)
 _DISCARDED_COLOR = QColor(135, 145, 155, 150)
 _EXCLUDED_COLOR = QColor(255, 170, 60, 235)
 _BORDER_OUT_COLOR = QColor(120, 235, 170, 235)
@@ -58,6 +68,13 @@ _SCOPES = ("CH1", "CH2", "CH4")
 _V_HOLD_MS = 150
 _V_CIRCLE_RADIUS_PX = 72.0
 _MERGE_PX = 8.0
+_LEFT_SHIFT_SCAN = 0x2A
+_RIGHT_SHIFT_SCAN = 0x36
+_GROUP_KIND_TEXT = {
+    "amastigote": "amastigote",
+    "trypomastigote": "trypomastigote",
+    "extracellular": "extracellular",
+}
 _EDGE_MIDDLE_MIN = 0.25
 _EDGE_MIDDLE_MAX = 0.75
 
@@ -397,6 +414,7 @@ class ContourCanvas(QGraphicsView):
     selection_changed = Signal()
     mode_changed = Signal()
     command_requested = Signal(str, object)
+    batch_command_requested = Signal(str, object, object)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -458,6 +476,18 @@ class ContourCanvas(QGraphicsView):
         self._radial_origin_scene: Optional[QPointF] = None
         self._radial_mark_start: Optional[QPointF] = None
         self._radial_mark_moved = False
+        self._radial_group = False
+        self._lasso_points: Optional[list[QPointF]] = None
+        self._lasso_start_view: Optional[QPointF] = None
+        self._lasso_moved = False
+        self._lasso_selection: tuple[tuple[str, int], ...] = ()
+        self._lasso_polygon: tuple[tuple[float, float], ...] = ()
+        self._lasso_path_item: Optional[QGraphicsPathItem] = None
+        self._lasso_highlight_items: list[QGraphicsItem] = []
+        self._lasso_host_targets: tuple[tuple[str, int], ...] = ()
+        self._shift_left_down = False
+        self._shift_right_down = False
+        self._shift_unknown_down = False
         self._preview_poly: Optional[QGraphicsPolygonItem] = None
         self._handle_items: list[QGraphicsItem] = []
         self._watched_window: Optional[QWidget] = None
@@ -498,6 +528,11 @@ class ContourCanvas(QGraphicsView):
             self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
 
     def clear_image(self) -> None:
+        if self._lasso_points is not None:
+            self._lasso_points = None
+            self._lasso_start_view = None
+            self._lasso_moved = False
+        self._clear_lasso_group()
         self.clear_overlays()
         self.clear_preview()
         if self._pixmap_item is not None:
@@ -510,6 +545,7 @@ class ContourCanvas(QGraphicsView):
         for item in self._overlay_items:
             self.scene().removeItem(item)
         self._overlay_items.clear()
+        self._clear_lasso_highlights()
 
     def clear_preview(self) -> None:
         for item in self._preview_items:
@@ -563,7 +599,19 @@ class ContourCanvas(QGraphicsView):
             or self._radial is not None
             or bool(self._draft_points)
             or self._v_hold_active
+            or self._lasso_points is not None
+            or bool(self._lasso_host_targets)
         )
+
+    @property
+    def lasso_selection(self) -> tuple[tuple[str, int], ...]:
+        """Completed ephemeral group selection; empty when idle."""
+        return self._lasso_selection
+
+    @property
+    def lasso_polygon(self) -> tuple[tuple[float, float], ...]:
+        """Completed immutable scene-space lasso polygon; empty when idle."""
+        return self._lasso_polygon
 
     @property
     def scope(self) -> str:
@@ -678,6 +726,9 @@ class ContourCanvas(QGraphicsView):
             cleared_armed = True
         if self._selection is not None and not self._scope_allows(self._selection[0]):
             self._set_selection(None)
+        lasso_changed = False
+        if (self._lasso_selection or self._lasso_polygon) and not self._lasso_group_valid():
+            lasso_changed = self._clear_lasso_group(emit=False)
         if self._assign_parasite_id is not None and not self._scope_allows("parasite"):
             self._assign_parasite_id = None
         self._selected_vertex = -1
@@ -687,6 +738,8 @@ class ContourCanvas(QGraphicsView):
             self._render_overlay()
         if cleared_armed:
             self.mode_changed.emit()
+        if lasso_changed:
+            self.selection_changed.emit()
         self._update_cursor()
 
     def _armed_command_allowed(self, command: str, scope: str) -> bool:
@@ -748,6 +801,7 @@ class ContourCanvas(QGraphicsView):
             return
         if self.has_gesture:
             self.cancel_gesture()
+        self._clear_lasso_group()
         self._tool = tool
         self._contour_mode = tool == "edit"
         self._selected_vertex = -1
@@ -840,6 +894,13 @@ class ContourCanvas(QGraphicsView):
         if self._panning:
             self._panning = False
             self._pan_button = None
+        if self._lasso_points is not None:
+            self._lasso_points = None
+            self._lasso_start_view = None
+            self._lasso_moved = False
+            if not self._lasso_polygon:
+                self._remove_lasso_path()
+        self._lasso_host_targets = ()
         if self._radial is not None:
             self._destroy_radial()
             self._radial_click_pos = None
@@ -865,6 +926,7 @@ class ContourCanvas(QGraphicsView):
         result_changed = result is not self._result or (
             sample_id is not None and sample_id != self._result_sample_id
         )
+        lasso_changed = False
         self._result = result
         self._result_sample_id = sample_id
         self._show_overlays = bool(show_overlays)
@@ -960,6 +1022,11 @@ class ContourCanvas(QGraphicsView):
             self._selection_id = None
             self._selected_parasite_id = self._selection[1]
 
+        if result_changed:
+            lasso_changed = self._clear_lasso_group(emit=False)
+        elif (self._lasso_selection or self._lasso_polygon) and not self._lasso_group_valid():
+            lasso_changed = self._clear_lasso_group(emit=False)
+
         if self._assign_parasite_id not in self._parasite_by_id:
             self._assign_parasite_id = None
         if (
@@ -975,7 +1042,7 @@ class ContourCanvas(QGraphicsView):
         self._clear_handles()
         if redraw:
             self._render_overlay()
-        if selection_changed:
+        if selection_changed or lasso_changed:
             self.selection_changed.emit()
         self._update_cursor()
 
@@ -1261,6 +1328,7 @@ class ContourCanvas(QGraphicsView):
                 self._overlay_items.append(sel_ring)
 
         self._rebuild_handles()
+        self._render_lasso_highlights()
         self._apply_hidden_state()
 
     def _clear_handles(self) -> None:
@@ -1365,7 +1433,10 @@ class ContourCanvas(QGraphicsView):
         # While the V lens is held, markup stays visible outside the lens even
         # if the tap toggle had hidden it; releasing restores that tap state.
         visible = (not self._overlays_hidden) or self._v_hold_active
-        for item in self._overlay_items + self._preview_items + self._handle_items:
+        lasso_items = list(self._lasso_highlight_items)
+        if self._lasso_path_item is not None:
+            lasso_items.append(self._lasso_path_item)
+        for item in self._overlay_items + self._preview_items + self._handle_items + lasso_items:
             item.setVisible(visible)
 
     # ----- V tap/hold and foreground lens ----------------------------------
@@ -1635,32 +1706,19 @@ class ContourCanvas(QGraphicsView):
                     best_id = nid
         return best_id
 
-    def _view_distance_to_contour(
-        self, view_pos: QPointF, pts: list[tuple[float, float]]
+    @staticmethod
+    def _distance_to_contour(
+        pos: QPointF, pts: list[tuple[float, float]]
     ) -> float:
-        n = len(pts)
-        if n < 2:
-            return float("inf")
-        px, py = view_pos.x(), view_pos.y()
+        px, py = pos.x(), pos.y()
         best = float("inf")
-        for i in range(n):
-            ax, ay = pts[i]
-            bx, by = pts[(i + 1) % n]
-            va = self._to_view(ax, ay)
-            vb = self._to_view(bx, by)
-            dx = vb.x() - va.x()
-            dy = vb.y() - va.y()
+        for i, (ax, ay) in enumerate(pts):
+            bx, by = pts[(i + 1) % len(pts)]
+            dx, dy = bx - ax, by - ay
             denom = dx * dx + dy * dy
-            if denom <= 1e-12:
-                qx, qy = va.x(), va.y()
-            else:
-                t = ((px - va.x()) * dx + (py - va.y()) * dy) / denom
-                t = max(0.0, min(1.0, t))
-                qx = va.x() + t * dx
-                qy = va.y() + t * dy
-            d = math.hypot(px - qx, py - qy)
-            if d < best:
-                best = d
+            t = ((px - ax) * dx + (py - ay) * dy) / denom if denom else 0.0
+            t = max(0.0, min(1.0, t))
+            best = min(best, math.hypot(px - (ax + t * dx), py - (ay + t * dy)))
         return best
 
     def _nucleus_hits_at(
@@ -1680,14 +1738,15 @@ class ContourCanvas(QGraphicsView):
         ):
             ordered.append(interior)
         halo: list[tuple[bool, float, float, int]] = []
+        pos = self._scene_pos(view_pos)
         for nid in sorted(self._contours):
             if nid == interior:
                 continue
             if skip_discarded and nid in self._discarded_nuclei:
                 continue
             pts = self._contours[nid]
-            d = self._view_distance_to_contour(view_pos, pts)
-            if d <= _CONTOUR_HALO_PX + 1e-9:
+            d = self._distance_to_contour(pos, pts)
+            if d <= _CONTOUR_HALO_IMAGE_PX:
                 halo.append(
                     (nid in self._ghost_nuclei, d, abs(_polygon_area(pts)), nid)
                 )
@@ -1710,10 +1769,14 @@ class ContourCanvas(QGraphicsView):
         ) or self._result is None:
             return []
         hits: list[tuple[float, int]] = []
+        pos = self._scene_pos(view_pos)
+        px, py = pos.x(), pos.y()
         for p in self._result.parasites:
-            sp = self._to_view(float(p.x), float(p.y))
-            d = math.hypot(view_pos.x() - sp.x(), view_pos.y() - sp.y())
-            if d <= _PARASITE_HIT_PX + 1e-9:
+            radius = _PARASITE_HIT_RADII.get(p.kind, _PARASITE_HIT_RADII["extracellular"])
+            if palette.should_show_uncertain_ring(p):
+                radius = max(radius, _UNCERTAIN_HIT_RADIUS)
+            d = math.hypot(px - p.x, py - p.y)
+            if d <= radius + _PARASITE_HALO_IMAGE_PX:
                 hits.append((d, int(p.id)))
         hits.sort(key=lambda item: (item[0], item[1]))
         return [pid for _, pid in hits]
@@ -1787,29 +1850,24 @@ class ContourCanvas(QGraphicsView):
             return None
         n = len(pts)
         best = None
-        best_d = _EDGE_HIT_PX
-        px, py = view_pos.x(), view_pos.y()
+        best_d = _EDGE_HIT_IMAGE_PX
+        pos = self._scene_pos(view_pos)
+        px, py = pos.x(), pos.y()
         for i in range(n):
             ax, ay = pts[i]
             bx, by = pts[(i + 1) % n]
-            va = self._to_view(ax, ay)
-            vb = self._to_view(bx, by)
-            dx = vb.x() - va.x()
-            dy = vb.y() - va.y()
+            dx, dy = bx - ax, by - ay
             denom = dx * dx + dy * dy
             if denom <= 1e-12:
                 continue
-            t = ((px - va.x()) * dx + (py - va.y()) * dy) / denom
+            t = ((px - ax) * dx + (py - ay) * dy) / denom
             if t < _EDGE_MIDDLE_MIN or t > _EDGE_MIDDLE_MAX:
                 continue
-            qx = va.x() + t * dx
-            qy = va.y() + t * dy
+            qx, qy = ax + t * dx, ay + t * dy
             d = math.hypot(px - qx, py - qy)
             if d <= best_d:
                 best_d = d
-                sx = ax + t * (bx - ax)
-                sy = ay + t * (by - ay)
-                best = (i, (sx, sy), t)
+                best = (i, (qx, qy), t)
         return best
 
     def _insert_vertex_on_edge(
@@ -1939,6 +1997,567 @@ class ContourCanvas(QGraphicsView):
     def _select_nucleus(self, nid: Optional[int]) -> None:
         self._set_selection(None if nid is None else ("nucleus", int(nid)))
 
+    # ----- lasso group selection -------------------------------------------
+
+    def _shift_any_down(self) -> bool:
+        return self._shift_left_down or self._shift_right_down or self._shift_unknown_down
+
+    def _shift_held(self, mods) -> bool:
+        return bool(mods & Qt.ShiftModifier) or self._shift_any_down()
+
+    def _shift_right_only(self) -> bool:
+        if self._shift_left_down or self._shift_unknown_down:
+            return False
+        if self._shift_right_down:
+            return True
+        # A Shift press before canvas focus has modifiers but no key event here.
+        if QApplication.platformName() == "windows":
+            get_key_state = ctypes.windll.user32.GetKeyState
+            return bool(get_key_state(0xA1) & 0x8000) and not (
+                get_key_state(0xA0) & 0x8000
+            )
+        return False
+
+    def _lasso_visible(self) -> bool:
+        return (not self._overlays_hidden) or self._v_hold_active
+
+    def _lasso_target_reachable(self, target: tuple[str, int]) -> bool:
+        if self._result is None or not self._show_overlays:
+            return False
+        kind, raw_id = target
+        oid = int(raw_id)
+        if not self._scope_allows(kind):
+            return False
+        if kind == "nucleus":
+            return oid in self._contours
+        if kind == "parasite":
+            return oid in self._parasite_by_id
+        return False
+
+    def _lasso_group_valid(self) -> bool:
+        targets = self._lasso_selection
+        if self._lasso_polygon and not targets:
+            return True
+        return bool(targets) and all(
+            self._lasso_target_reachable(target) for target in targets
+        )
+
+    def _ensure_lasso_path_item(self) -> QGraphicsPathItem:
+        item = self._lasso_path_item
+        if item is None or item.scene() is not self.scene():
+            item = QGraphicsPathItem()
+            pen = QPen(_LASSO_COLOR, 2.0)
+            pen.setCosmetic(True)
+            item.setPen(pen)
+            item.setBrush(QBrush(Qt.NoBrush))
+            item.setAcceptedMouseButtons(Qt.NoButton)
+            item.setZValue(28)
+            self.scene().addItem(item)
+            self._lasso_path_item = item
+        return item
+
+    def _remove_lasso_path(self) -> None:
+        item = self._lasso_path_item
+        self._lasso_path_item = None
+        if item is not None:
+            scene = item.scene()
+            if scene is not None:
+                scene.removeItem(item)
+
+    def _set_active_lasso_path(self) -> None:
+        points = self._lasso_points or []
+        item = self._ensure_lasso_path_item()
+        path = QPainterPath()
+        if points:
+            path.moveTo(points[0])
+            for point in points[1:]:
+                path.lineTo(point)
+        item.setPath(path)
+        item.setBrush(QBrush(Qt.NoBrush))
+        item.setVisible(True)
+
+    def _set_completed_lasso_path(self, points: tuple[tuple[float, float], ...]) -> None:
+        item = self._ensure_lasso_path_item()
+        path = QPainterPath()
+        if points:
+            path.moveTo(QPointF(points[0][0], points[0][1]))
+            for x, y in points[1:]:
+                path.lineTo(QPointF(x, y))
+            path.closeSubpath()
+        item.setPath(path)
+        fill = QColor(_LASSO_COLOR)
+        fill.setAlpha(26)
+        item.setBrush(QBrush(fill))
+        item.setVisible(self._lasso_visible())
+
+    def _clear_lasso_highlights(self) -> None:
+        for item in self._lasso_highlight_items:
+            scene = item.scene()
+            if scene is not None:
+                scene.removeItem(item)
+        self._lasso_highlight_items.clear()
+
+    def _render_lasso_highlights(self) -> None:
+        self._clear_lasso_highlights()
+        if not self._lasso_selection or self._result is None:
+            return
+        scene = self.scene()
+        visible = self._lasso_visible()
+        for kind, raw_id in self._lasso_selection:
+            oid = int(raw_id)
+            if kind == "nucleus":
+                pts = self._contours.get(oid)
+                if pts is None:
+                    continue
+                poly = QPolygonF([QPointF(x, y) for x, y in pts])
+                item = QGraphicsPolygonItem(poly)
+                pen = QPen(_GROUP_HIGHLIGHT_COLOR, 2.2)
+                pen.setCosmetic(True)
+                item.setPen(pen)
+                fill = QColor(_GROUP_HIGHLIGHT_COLOR)
+                fill.setAlpha(34)
+                item.setBrush(QBrush(fill))
+                item.setZValue(24)
+            else:
+                parasite = self._parasite_by_id.get(oid)
+                if parasite is None:
+                    continue
+                radius = 14.0
+                item = QGraphicsEllipseItem(
+                    float(parasite.x) - radius,
+                    float(parasite.y) - radius,
+                    radius * 2.0,
+                    radius * 2.0,
+                )
+                pen = QPen(_GROUP_HIGHLIGHT_COLOR, 2.2)
+                pen.setCosmetic(True)
+                item.setPen(pen)
+                item.setBrush(QBrush(Qt.NoBrush))
+                item.setZValue(24)
+            item.setVisible(visible)
+            scene.addItem(item)
+            self._lasso_highlight_items.append(item)
+
+    def _clear_lasso_group(self, *, emit: bool = True) -> bool:
+        changed = (
+            bool(self._lasso_selection)
+            or bool(self._lasso_polygon)
+            or bool(self._lasso_host_targets)
+        )
+        self._lasso_selection = ()
+        self._lasso_polygon = ()
+        self._lasso_host_targets = ()
+        self._remove_lasso_path()
+        self._clear_lasso_highlights()
+        if changed and emit:
+            self.selection_changed.emit()
+            self._update_cursor()
+        return changed
+
+    def _cancel_lasso_gesture(self, *, emit: bool = True) -> bool:
+        if self._lasso_points is None:
+            return False
+        self._lasso_points = None
+        self._lasso_start_view = None
+        self._lasso_moved = False
+        if not self._lasso_polygon:
+            self._remove_lasso_path()
+        self._set_hover_tooltip("")
+        self._update_cursor()
+        if emit:
+            self.gesture_finished.emit()
+        return True
+
+    def _begin_lasso(self, view_pos: QPointF) -> None:
+        if self._radial is not None:
+            self._destroy_radial()
+        selection_changed = self._set_selection(None, emit=False)
+        group_changed = self._clear_lasso_group(emit=False)
+        scene_pt = self._scene_pos(view_pos)
+        self._lasso_points = [scene_pt]
+        self._lasso_start_view = QPointF(view_pos)
+        self._lasso_moved = False
+        self._set_hover_tooltip("")
+        self._set_active_lasso_path()
+        if selection_changed or group_changed:
+            self.selection_changed.emit()
+        self._update_cursor(view_pos)
+
+    def _update_lasso(self, view_pos: QPointF) -> None:
+        points = self._lasso_points
+        start = self._lasso_start_view
+        if points is None or start is None:
+            return
+        if not self._lasso_moved:
+            if math.hypot(
+                view_pos.x() - start.x(), view_pos.y() - start.y()
+            ) < _DRAG_THRESHOLD_PX:
+                return
+            self._lasso_moved = True
+        scene_pt = self._scene_pos(view_pos)
+        last = points[-1]
+        if math.hypot(scene_pt.x() - last.x(), scene_pt.y() - last.y()) > 1e-6:
+            points.append(scene_pt)
+            self._set_active_lasso_path()
+
+    def _lasso_targets_in_polygon(
+        self, points: list[tuple[float, float]]
+    ) -> tuple[tuple[str, int], ...]:
+        if self._result is None:
+            return ()
+        found: set[tuple[str, int]] = set()
+        if self._scope_allows("nucleus"):
+            nuc_map = {int(n.id): n for n in _all_nuclei(self._result)}
+            for raw_id, contour in self._contours.items():
+                nid = int(raw_id)
+                nucleus = nuc_map.get(nid)
+                if nucleus is not None:
+                    cx, cy = float(nucleus.x), float(nucleus.y)
+                else:
+                    if not contour:
+                        continue
+                    cx = sum(float(x) for x, _ in contour) / len(contour)
+                    cy = sum(float(y) for _, y in contour) / len(contour)
+                if _point_in_polygon(cx, cy, points):
+                    found.add(("nucleus", nid))
+        if self._scope_allows("parasite"):
+            for parasite in self._result.parasites:
+                if _point_in_polygon(float(parasite.x), float(parasite.y), points):
+                    found.add(("parasite", int(parasite.id)))
+        return tuple(sorted(found))
+
+    def _select_shift_tap(self, view_pos: QPointF) -> None:
+        self._handle_left_press(view_pos, nucleus_only=True)
+        if self._drag is not None:
+            self._finish_drag(view_pos)
+
+    def _finish_lasso(self, view_pos: QPointF) -> None:
+        points = self._lasso_points
+        start = self._lasso_start_view
+        if points is None or start is None:
+            return
+        moved = self._lasso_moved or (
+            math.hypot(view_pos.x() - start.x(), view_pos.y() - start.y())
+            >= _DRAG_THRESHOLD_PX
+        )
+        self._lasso_points = None
+        self._lasso_start_view = None
+        self._lasso_moved = False
+        if not moved:
+            self._remove_lasso_path()
+            self._select_shift_tap(view_pos)
+            self._update_cursor(view_pos)
+            self.gesture_finished.emit()
+            return
+        scene_pt = self._scene_pos(view_pos)
+        last = points[-1]
+        if math.hypot(scene_pt.x() - last.x(), scene_pt.y() - last.y()) > 1e-6:
+            points.append(scene_pt)
+        valid_polygon = len(points) >= 3
+        pts: list[tuple[float, float]] = []
+        if valid_polygon:
+            pts = [(float(point.x()), float(point.y())) for point in points]
+            valid_polygon = abs(_polygon_area(pts)) >= 1e-3
+        if not valid_polygon:
+            self._remove_lasso_path()
+            self._update_cursor(view_pos)
+            self.gesture_finished.emit()
+            return
+        polygon = tuple(pts)
+        targets = self._lasso_targets_in_polygon(pts)
+        self._lasso_polygon = polygon
+        self._lasso_selection = targets
+        self._set_completed_lasso_path(polygon)
+        self._set_selection(None, emit=False)
+        self._render_lasso_highlights()
+        self._apply_hidden_state()
+        self.selection_changed.emit()
+        self._update_cursor(view_pos)
+        self.gesture_finished.emit()
+
+    def _group_parasite_kinds(
+        self, targets: tuple[tuple[str, int], ...]
+    ) -> Optional[list[Optional[str]]]:
+        if not targets or not self._scope_allows("parasite"):
+            return None
+        kinds: list[Optional[str]] = []
+        for kind, raw_id in targets:
+            if kind != "parasite":
+                return None
+            pid = int(raw_id)
+            parasite = self._parasite_by_id.get(pid)
+            if parasite is None:
+                return None
+            if pid in self._discarded_parasites:
+                return None
+            if self._is_parasite_locked(pid):
+                return None
+            kinds.append(getattr(parasite, "kind", None))
+        return kinds
+
+    def _group_assign_applicable(self, targets: tuple[tuple[str, int], ...]) -> bool:
+        if self._scope != "CH4":
+            return False
+        kinds = self._group_parasite_kinds(targets)
+        return kinds is not None and all(kind == "amastigote" for kind in kinds)
+
+    def _group_exclude_state(
+        self, targets: tuple[tuple[str, int], ...]
+    ) -> Optional[bool]:
+        if not targets or not self._scope_allows("nucleus"):
+            return None
+        statuses: list[bool] = []
+        for kind, raw_id in targets:
+            if kind != "nucleus":
+                return None
+            nid = int(raw_id)
+            if nid not in self._contours:
+                return None
+            if nid in self._discarded_nuclei or nid in self._locked_nuclei:
+                return None
+            statuses.append(nid in self._excluded_nuclei)
+        if not statuses or any(status != statuses[0] for status in statuses):
+            return None
+        return bool(statuses[0])
+
+    def _group_lock_spec(
+        self, targets: tuple[tuple[str, int], ...]
+    ) -> Optional[tuple[str, bool]]:
+        if not targets:
+            return None
+        kinds = {kind for kind, _ in targets}
+        for kind, raw_id in targets:
+            oid = int(raw_id)
+            if kind == "nucleus":
+                if oid in self._discarded_nuclei:
+                    return None
+            elif kind == "parasite":
+                if oid in self._discarded_parasites:
+                    return None
+                parasite = self._parasite_by_id.get(oid)
+                if parasite is None:
+                    return None
+                host_id = getattr(parasite, "assigned_cell_id", None)
+                if host_id in self._locked_nuclei:
+                    return None
+            else:
+                return None
+        if kinds == {"nucleus"} and self._scope == "CH1":
+            statuses = [
+                int(raw_id) in self._geometry_locked_nuclei
+                for _, raw_id in targets
+            ]
+            if any(status != statuses[0] for status in statuses):
+                return None
+            unlocking = bool(statuses[0])
+            return ("Unlock geometry" if unlocking else "Lock geometry", unlocking)
+        if kinds == {"nucleus", "parasite"}:
+            selected_nuclei = {
+                int(raw_id) for kind, raw_id in targets if kind == "nucleus"
+            }
+            for kind, raw_id in targets:
+                if kind != "parasite":
+                    continue
+                parasite = self._parasite_by_id.get(int(raw_id))
+                if parasite is None:
+                    return None
+                if getattr(parasite, "assigned_cell_id", None) in selected_nuclei:
+                    return None
+        statuses: list[bool] = []
+        for kind, raw_id in targets:
+            oid = int(raw_id)
+            if kind == "nucleus":
+                statuses.append(oid in self._locked_nuclei)
+            else:
+                statuses.append(self._is_parasite_locked(oid))
+        if not statuses or any(status != statuses[0] for status in statuses):
+            return None
+        unlocking = bool(statuses[0])
+        return ("Unlock" if unlocking else "Lock", unlocking)
+
+    def _group_discard_state(
+        self, targets: tuple[tuple[str, int], ...]
+    ) -> Optional[bool]:
+        if not targets:
+            return None
+        statuses: list[bool] = []
+        for target in targets:
+            if not self._armed_target_applicable("discard", target):
+                return None
+            kind, raw_id = target
+            oid = int(raw_id)
+            if kind == "nucleus":
+                statuses.append(oid in self._discarded_nuclei)
+            else:
+                statuses.append(oid in self._discarded_parasites)
+        if not statuses or any(status != statuses[0] for status in statuses):
+            return None
+        return bool(statuses[0])
+
+    def _group_delete_applicable(self, targets: tuple[tuple[str, int], ...]) -> bool:
+        return bool(targets) and all(
+            self._armed_target_applicable("delete", target) for target in targets
+        )
+
+    def _group_recalculate_applicable(
+        self, targets: tuple[tuple[str, int], ...]
+    ) -> bool:
+        if not targets or not self._scope_allows("parasite"):
+            return False
+        for kind, raw_id in targets:
+            if kind != "parasite":
+                continue
+            pid = int(raw_id)
+            parasite = self._parasite_by_id.get(pid)
+            if parasite is None or pid in self._discarded_parasites:
+                continue
+            if pid in self._created_parasites or getattr(parasite, "manual", False):
+                continue
+            if self._is_parasite_locked(pid):
+                continue
+            return True
+        return False
+
+    def _arm_group_host_pick(self) -> None:
+        if not self._lasso_selection:
+            return
+        self._lasso_host_targets = self._lasso_selection
+        self._set_hover_tooltip("")
+        self._update_cursor()
+
+    def _handle_lasso_host_click(self, view_pos: QPointF) -> None:
+        targets = self._lasso_host_targets
+        if not targets:
+            return
+        if (
+            self._scope == "CH4"
+            and self._lasso_selection
+            and self._group_assign_applicable(targets)
+        ):
+            nid = self._nucleus_at(view_pos, skip_discarded=True)
+            if nid is not None and int(nid) not in self._locked_nuclei:
+                self._lasso_host_targets = ()
+                self.batch_command_requested.emit(
+                    "assign", self._lasso_selection, int(nid)
+                )
+                self._update_cursor(view_pos)
+                return
+        # Miss or ineligible host: keep the group and keep asking for a host.
+        self._update_cursor(view_pos)
+
+    def _open_group_radial(self, view_pos: QPointF) -> None:
+        targets = tuple(self._lasso_selection)
+        polygon = self._lasso_polygon
+        if not targets and not polygon:
+            return
+        if self._radial is not None:
+            self._destroy_radial()
+        self._radial_origin_scene = self._scene_pos(view_pos)
+        actions: list[tuple[str, str, Callable[[], None]]] = []
+
+        def emit_group(command: str, payload: object = None) -> None:
+            if not self._lasso_selection and not self._lasso_polygon:
+                return
+            self.batch_command_requested.emit(
+                command, self._lasso_selection, payload
+            )
+
+        if self._group_assign_applicable(targets):
+            actions.append(
+                ("review_radial_assign", "Assign", self._arm_group_host_pick)
+            )
+            actions.append(
+                (
+                    "review_radial_unassign",
+                    "Unassign",
+                    lambda: emit_group("unassign"),
+                )
+            )
+        kinds = self._group_parasite_kinds(targets)
+        if kinds is not None:
+            for kind_key, text in _GROUP_KIND_TEXT.items():
+                if all(kind == kind_key for kind in kinds):
+                    continue
+                actions.append(
+                    (
+                        f"review_radial_reclassify_{kind_key}",
+                        f"Switch to {text}",
+                        lambda key=kind_key: emit_group(f"reclassify_{key}"),
+                    )
+                )
+        exclude_state = self._group_exclude_state(targets)
+        if exclude_state is not None:
+            actions.append(
+                (
+                    "review_radial_exclude",
+                    "Remove exclusion" if exclude_state else "Exclude",
+                    lambda: emit_group("exclude"),
+                )
+            )
+        lock_spec = self._group_lock_spec(targets)
+        if lock_spec is not None:
+            lock_label, _unlocking = lock_spec
+            actions.append(
+                (
+                    "review_radial_lock",
+                    lock_label,
+                    lambda: emit_group("lock"),
+                )
+            )
+        discard_state = self._group_discard_state(targets)
+        if discard_state is not None:
+            actions.append(
+                (
+                    "review_radial_discard",
+                    "Restore" if discard_state else "Discard",
+                    lambda: emit_group("discard"),
+                )
+            )
+        if self._group_recalculate_applicable(targets):
+            actions.append(
+                (
+                    "review_radial_recalculate_selection",
+                    "Recalculate links",
+                    lambda: emit_group("recalculate_selection"),
+                )
+            )
+        if polygon:
+            actions.append(
+                (
+                    "review_radial_redetect_area",
+                    "Redetect area",
+                    lambda payload=polygon: emit_group("redetect_area", payload),
+                )
+            )
+        if self._group_delete_applicable(targets):
+            actions.append(
+                (
+                    "review_radial_delete",
+                    "Delete",
+                    lambda: emit_group("delete"),
+                )
+            )
+        count = len(targets)
+        if count:
+            center = f"{count} mark" if count == 1 else f"{count} marks"
+            hint = f"Group · Channel {self._scope}"
+        else:
+            center = "Area"
+            hint = f"Area · Channel {self._scope}"
+        self._build_radial_menu(
+            view_pos,
+            None,
+            [],
+            actions,
+            center_label=center,
+            hint=hint,
+            target_list=list(targets),
+            click_pos=None,
+            group=True,
+        )
+        self._radial_click_pos = QPointF(view_pos)
+        self._update_cursor()
+
     def _destroy_radial(self) -> None:
         menu = self._radial
         self._radial = None
@@ -1947,6 +2566,7 @@ class ContourCanvas(QGraphicsView):
         self._radial_view_pos = None
         self._radial_mark_start = None
         self._radial_mark_moved = False
+        self._radial_group = False
         if menu is not None:
             menu.hide()
             menu.setParent(None)
@@ -1963,6 +2583,7 @@ class ContourCanvas(QGraphicsView):
         hint: str,
         target_list: list[tuple[str, int]],
         click_pos: Optional[QPointF],
+        group: bool = False,
     ) -> None:
         anchor = QPoint(int(round(view_pos.x())), int(round(view_pos.y())))
         menu = RadialMenu(
@@ -1977,10 +2598,13 @@ class ContourCanvas(QGraphicsView):
         menu.show()
         menu.raise_()
         self._radial = menu
+        self._radial_group = bool(group)
         self._radial_target = target
         self._radial_targets = list(target_list)
         self._radial_view_pos = QPointF(view_pos)
         self._radial_click_pos = click_pos
+        if group:
+            menu.installEventFilter(self)
         self.setToolTip("")
         self.viewport().setToolTip("")
         self._update_cursor()
@@ -2944,13 +3568,17 @@ class ContourCanvas(QGraphicsView):
                 if merge_target is not None and valid:
                     return self._marker_cursor("merge")
             return Qt.ClosedHandCursor if self._drag.active else Qt.OpenHandCursor
+        if self._lasso_points is not None:
+            return Qt.CrossCursor
         if self._radial is not None:
             return Qt.ArrowCursor
+        if self._lasso_host_targets:
+            return Qt.CrossCursor
         if self._overlays_hidden:
             return Qt.ArrowCursor
         if self._draft_points:
             return Qt.PointingHandCursor if self._draft_close_ready(view_pos) else Qt.CrossCursor
-        shift = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
+        shift = self._shift_held(QApplication.keyboardModifiers())
         mode = self._mode_cursor_spec(view_pos, nucleus_only=shift)
         if mode is not None:
             return self._mode_cursor(*mode)
@@ -3015,10 +3643,16 @@ class ContourCanvas(QGraphicsView):
         pos = QPointF(event.position())
         self._last_view_pos = pos
         btn = event.button()
-        shift = bool(event.modifiers() & Qt.ShiftModifier)
+        shift = self._shift_held(event.modifiers())
 
         if self._v_hold_active:
             # The lens hold owns the pointer for its whole duration.
+            event.accept()
+            return
+
+        if self._lasso_points is not None:
+            if btn == Qt.RightButton:
+                self._cancel_lasso_gesture()
             event.accept()
             return
 
@@ -3026,11 +3660,25 @@ class ContourCanvas(QGraphicsView):
             if btn == Qt.RightButton:
                 # Right-click retargets an open radial (second click at the same
                 # point toggles it closed) without mutating anything.
-                self._retarget_radial(pos, nucleus_only=shift)
-                self._start_radial_mark(pos)
+                if self._radial_group:
+                    click = self._radial_click_pos
+                    if (
+                        click is not None
+                        and math.hypot(pos.x() - click.x(), pos.y() - click.y()) <= 2.0
+                    ):
+                        self._on_radial_dismiss()
+                    else:
+                        self._open_group_radial(pos)
+                    self._start_radial_mark(pos)
+                else:
+                    self._retarget_radial(pos, nucleus_only=shift)
+                    self._start_radial_mark(pos)
             else:
                 # Click outside the radial on the canvas dismisses without mutation.
+                was_group = self._radial_group
                 self._on_radial_dismiss()
+                if was_group:
+                    self._clear_lasso_group()
             event.accept()
             return
 
@@ -3068,6 +3716,13 @@ class ContourCanvas(QGraphicsView):
             if not self._show_overlays or self._overlays_hidden or self._v_hold_active:
                 event.accept()
                 return
+            if self._lasso_selection or self._lasso_polygon:
+                # Right-click anywhere while a completed group exists opens the
+                # group actions instead of targeting whatever lies under it.
+                self._open_group_radial(pos)
+                self._start_radial_mark(pos)
+                event.accept()
+                return
             targets = self._targets_at(pos, nucleus_only=shift)
             kinds = {t[0] for t in targets}
             if "nucleus" in kinds and "parasite" in kinds:
@@ -3092,6 +3747,14 @@ class ContourCanvas(QGraphicsView):
             if self._panning:
                 event.accept()
                 return
+            if self._lasso_host_targets:
+                self._handle_lasso_host_click(pos)
+                event.accept()
+                return
+            if self._should_start_lasso(shift):
+                self._begin_lasso(pos)
+                event.accept()
+                return
             self._handle_left_press(pos, nucleus_only=shift)
             event.accept()
             return
@@ -3107,7 +3770,22 @@ class ContourCanvas(QGraphicsView):
         if not self._draft_points and self._radial is None:
             self.gesture_finished.emit()
 
+    def _should_start_lasso(self, shift: bool) -> bool:
+        return bool(
+            shift
+            and not self._shift_right_only()
+            and self._show_overlays
+            and not self._overlays_hidden
+            and not self._v_hold_active
+            and not self._draft_points
+            and self._draft_tool is None
+            and self._drag is None
+            and not self._panning
+            and self._radial is None
+        )
+
     def _handle_left_press(self, pos: QPointF, nucleus_only: bool = False) -> None:
+        self._clear_lasso_group()
         if not self._show_overlays or self._overlays_hidden or self._v_hold_active:
             return
         if self._draft_points or self._draft_tool is not None:
@@ -3271,7 +3949,7 @@ class ContourCanvas(QGraphicsView):
             self._update_cursor(pos)
             return
 
-        # Ordinary selection: nearest parasite within 9 view px wins; Shift skips
+        # Ordinary selection uses the closest mark hit. Shift skips
         # parasites to deliberately reach a nucleus under dense overlays. Mixed
         # overlaps always ask explicitly before selecting.
         targets = self._targets_at(pos, nucleus_only=nucleus_only)
@@ -3305,6 +3983,11 @@ class ContourCanvas(QGraphicsView):
         if self._drag is not None:
             self._set_hover_tooltip("")
             self._update_drag(pos)
+            event.accept()
+            return
+        if self._lasso_points is not None:
+            self._set_hover_tooltip("")
+            self._update_lasso(pos)
             event.accept()
             return
         if self._radial is not None:
@@ -3354,6 +4037,10 @@ class ContourCanvas(QGraphicsView):
             self._finish_radial_mark(pos)
             event.accept()
             return
+        if self._lasso_points is not None and btn == Qt.LeftButton:
+            self._finish_lasso(pos)
+            event.accept()
+            return
         if self._panning:
             if btn == self._pan_button:
                 self._panning = False
@@ -3373,9 +4060,37 @@ class ContourCanvas(QGraphicsView):
     def keyPressEvent(self, event) -> None:
         key = event.key()
         mods = event.modifiers()
+        if key == Qt.Key_Shift and not event.isAutoRepeat():
+            scan = int(getattr(event, "nativeScanCode", lambda: 0)())
+            if scan == _RIGHT_SHIFT_SCAN:
+                self._shift_right_down = True
+            elif scan == _LEFT_SHIFT_SCAN:
+                self._shift_left_down = True
+            else:
+                self._shift_unknown_down = True
+            self._update_cursor(self._last_view_pos)
+            event.accept()
+            return
         if key == Qt.Key_Escape:
+            if self._lasso_points is not None:
+                self._cancel_lasso_gesture()
+                event.accept()
+                return
+            if self._radial_group:
+                self._on_radial_dismiss()
+                self._clear_lasso_group()
+                event.accept()
+                return
+            if self._lasso_host_targets:
+                self._clear_lasso_group()
+                event.accept()
+                return
             if self.has_gesture:
                 self.cancel_gesture()
+                event.accept()
+                return
+            if self._lasso_selection or self._lasso_polygon:
+                self._clear_lasso_group()
                 event.accept()
                 return
             if self._armed_command is not None:
@@ -3423,6 +4138,8 @@ class ContourCanvas(QGraphicsView):
                 and self._radial is None
                 and self._drag is None
                 and not self._panning
+                and self._lasso_points is None
+                and not self._lasso_host_targets
             ):
                 self._v_down = True
                 self._v_pointer_view = self._pointer_view_pos()
@@ -3448,6 +4165,19 @@ class ContourCanvas(QGraphicsView):
 
     def keyReleaseEvent(self, event) -> None:
         key = event.key()
+        if key == Qt.Key_Shift and not event.isAutoRepeat():
+            scan = int(getattr(event, "nativeScanCode", lambda: 0)())
+            if scan == _RIGHT_SHIFT_SCAN:
+                self._shift_right_down = False
+            elif scan == _LEFT_SHIFT_SCAN:
+                self._shift_left_down = False
+            else:
+                self._shift_left_down = False
+                self._shift_right_down = False
+                self._shift_unknown_down = False
+            self._update_cursor(self._last_view_pos)
+            event.accept()
+            return
         if key == Qt.Key_Space and not event.isAutoRepeat():
             self._space_down = False
             if not self._panning:
@@ -3485,6 +4215,9 @@ class ContourCanvas(QGraphicsView):
 
     def _reset_held_keys(self) -> None:
         self._space_down = False
+        self._shift_left_down = False
+        self._shift_right_down = False
+        self._shift_unknown_down = False
         self._cancel_v_gesture()
         if not self._panning:
             self._update_cursor()
@@ -3504,6 +4237,15 @@ class ContourCanvas(QGraphicsView):
 
     def eventFilter(self, watched, event) -> bool:
         etype = event.type()
+        if (
+            watched is self._radial
+            and etype == QEvent.Type.KeyPress
+            and event.key() == Qt.Key_Escape
+            and self._radial_group
+        ):
+            self._on_radial_dismiss()
+            self._clear_lasso_group()
+            return True
         own_radial = self._radial is not None and self._radial_owns_focus()
         if watched is self.viewport() and etype in (
             QEvent.Type.FocusOut,
@@ -3537,6 +4279,7 @@ class ContourCanvas(QGraphicsView):
     def stop(self) -> None:
         """Cancel active gestures/timers and detach filters for accepted close."""
         self.cancel_gesture()
+        self._clear_lasso_group(emit=False)
         self._reset_held_keys()
         self._v_timer.stop()
         if self._watched_window is not None:

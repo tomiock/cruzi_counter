@@ -2,7 +2,7 @@
 
     RadialMenu(parent, anchor, actions, dismiss, *, center_label=..., targets=(), hint='')
 
-``actions``/``targets`` are ``(object_name, label, callback)`` tuples; menu is a child of ``parent`` (canvas viewport), disc centred on ``anchor`` (parent coords), clamped inside ``parent.rect()``. Delete actions go to an outer orbit below the disc; parasite classes stay adjacent at ring top. Targets are explicit overlap pills above the disc, first = proposed; ``dismiss`` runs once before closing without an action and before any action/target callback so canvas clears menu state first. Plain round QPushButton stylesheet buttons with SVG icons; labels tooltip/accessibility only; NoFocus + WA_ShowWithoutActivating keeps canvas focus. Ring buttons expose ``iconKind`` and lock ``lockState`` ("locked"/"unlocked"); centre/hint QLabels ``review_radial_center`` / ``review_radial_hint``. Mouse hover uses one in-window label ``review_radial_hover_label`` (native QToolTips are swallowed) and ``hover_at(parent_pos)`` / ``activate_at(parent_pos)`` mirror it for forwarded parent-coordinate gestures.
+``actions``/``targets`` are ``(object_name, label, callback)`` tuples; menu is a child of ``parent`` (canvas viewport), disc centred on ``anchor`` (parent coords), clamped inside ``parent.rect()``. Destructive actions and selection-recalculate/area-redetect actions go to an outer orbit below the disc; parasite classes stay adjacent at ring top. Targets are explicit overlap pills above the disc, first = proposed; ``dismiss`` runs once before closing without an action and before any action/target callback so canvas clears menu state first. Plain round QPushButton stylesheet buttons with SVG icons; labels tooltip/accessibility only; NoFocus + WA_ShowWithoutActivating keeps canvas focus. Ring buttons expose ``iconKind`` and lock ``lockState`` ("locked"/"unlocked"); centre/hint QLabels ``review_radial_center`` / ``review_radial_hint``. Mouse hover uses one in-window label ``review_radial_hover_label`` (native QToolTips are swallowed) and ``hover_at(parent_pos)`` / ``activate_at(parent_pos)`` mirror it for forwarded parent-coordinate gestures.
 """
 
 from __future__ import annotations
@@ -65,6 +65,8 @@ _GLYPHS = {
     "assign": '<g transform="rotate(-35 12 12)"><rect x="1.8" y="8.8" width="12.2" height="6.4" rx="3.2"/><rect x="10" y="8.8" width="12.2" height="6.4" rx="3.2"/></g>',
     "unassign": '<g transform="rotate(-35 12 12)"><rect x="1.6" y="8.8" width="8.2" height="6.4" rx="3.2"/><rect x="14.2" y="8.8" width="8.2" height="6.4" rx="3.2"/></g><path d="M5.2 18.8L18.8 5.2"/>',
     "next_target": '<circle cx="12" cy="12" r="7.4"/><circle cx="12" cy="12" r="2.6" fill="{c}" stroke="none"/><path d="M12 2.6V6M12 18V21.4M2.6 12H6M18 12H21.4"/>',
+    "recalculate": '<path d="M19 8.4A7.6 7.6 0 1 0 19.4 15"/><path d="M19.2 4.4V8.8H14.8"/>',
+    "redetect": '<path d="M4.4 9.2V4.4H9.2M14.8 4.4H19.6V9.2M19.6 14.8V19.6H14.8M9.2 19.6H4.4V14.8"/><circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/>',
     "dot": '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/>',
 }
 _BADGES = {
@@ -91,6 +93,8 @@ def _icon_spec(name: str, label: str) -> tuple[str, str | None]:
         "assign": ("assign", None),
         "unassign": ("unassign", None),
         "next_target": ("next_target", None),
+        "recalculate_selection": ("recalculate", None),
+        "redetect_area": ("redetect", None),
         "draw_nucleus": ("nucleus", "add"),
     }
     if command in exact:
@@ -137,6 +141,10 @@ def _target_widths(labels: Sequence[str], max_total: float) -> list[float]:
 
 
 _SLOTS = 8
+_DELETE_ACTIONS = {"review_radial_delete", "review_radial_delete_territory"}
+_OUTER_ACTIONS = _DELETE_ACTIONS | {
+    "review_radial_recalculate_selection", "review_radial_redetect_area",
+}
 _RING_SLOT = {
     # Clockwise from north. Absent actions always leave a gap.
     "amastigote": 0, "trypomastigote": 1, "extracellular": 2,
@@ -282,14 +290,14 @@ class RadialMenu(QWidget):
         self._native_pressed: QPushButton | None = None
         self.setMouseTracking(True)
 
-        ring, deletes = [], []
+        ring, outer = [], []
         for action in actions:
-            if action[0] in ("review_radial_delete", "review_radial_delete_territory"):
-                deletes.append(action)
+            if action[0] in _OUTER_ACTIONS:
+                outer.append(action)
             else:
                 ring.append((_ring_slot(action[0]), action))
         self._ring_slots = ring
-        self._delete_actions, self._targets = deletes, list(targets or ())
+        self._outer_actions, self._targets = outer, list(targets or ())
         self._build(anchor)
         self._build_hover_label()
         QToolTip.hideText()
@@ -464,13 +472,13 @@ class RadialMenu(QWidget):
                 target_pos.append((left, min_y))
                 left += width + _TARGET_GAP
         delete_centers = []
-        delete_count = len(self._delete_actions)
-        if delete_count:
+        outer_count = len(self._outer_actions)
+        if outer_count:
             spacing = btn_d + 6.0 * scale
-            # One delete keeps the historical exact centre; multiple split
-            # side-by-side around it.
-            start = -(delete_count - 1) * spacing / 2.0
-            delete_centers = [(start + i * spacing, delete_r) for i in range(delete_count)]
+            # One outer action keeps the historical exact centre; multiple
+            # split side-by-side around it without touching ring buttons.
+            start = -(outer_count - 1) * spacing / 2.0
+            delete_centers = [(start + i * spacing, delete_r) for i in range(outer_count)]
             half_span = abs(start) + btn_r
             min_x = min(min_x, -half_span)
             max_x = max(max_x, half_span)
@@ -488,7 +496,7 @@ class RadialMenu(QWidget):
         parent_w = float(parent.width()) if parent is not None else 0.0
         parent_h = float(parent.height()) if parent is not None else 0.0
         target_w = _target_widths([label for _n, label, _cb in self._targets], max(0.0, parent_w - 16.0))
-        chooser = not (self._ring_slots or self._delete_actions)
+        chooser = not (self._ring_slots or self._outer_actions)
         scale, geo = 1.0, {}
         for _attempt in range(4):
             geo = self._layout(chooser, target_w, scale)
@@ -517,8 +525,10 @@ class RadialMenu(QWidget):
             button.move(int(round(ox + pos[0] - btn_r)), int(round(oy + pos[1] - btn_r)))
             self.buttons.setdefault(action[0], button)
             self._sector_buttons.append(button)
-        for action, (dcx, dcy) in zip(self._delete_actions, geo["delete_centers"]):
-            button = self._ring_button(*action, danger=True)
+        for action, (dcx, dcy) in zip(self._outer_actions, geo["delete_centers"]):
+            button = self._ring_button(
+                *action, danger=action[0] in _DELETE_ACTIONS
+            )
             button.move(int(round(ox + dcx - btn_r)), int(round(oy + dcy - btn_r)))
             self.buttons.setdefault(action[0], button)
         for index, (action, pos) in enumerate(zip(self._targets, geo["target_pos"])):
