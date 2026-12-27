@@ -15,7 +15,7 @@ from .config import DetectionConfig
 from .nuclei import NucleusDetection
 from .parasites import ParasiteDetection
 
-BORDER_FALLBACK_WARNING = "M_far sin referencia: corte geometrico 2 px"
+BORDER_FALLBACK_WARNING = "M_far without reference: geometric 2 px cut"
 BORDER_UNCERTAIN_REASON = "geometric_2px_no_reference"
 
 

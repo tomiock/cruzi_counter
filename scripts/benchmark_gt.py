@@ -1,7 +1,7 @@
 """Benchmark Phase 1 & Phase 2 CV pipeline against contar GT images and all available fields.
 
 The benchmark reports GT metrics observationally and also emits subgroup aggregates and
-per-stage timings for every discoverable field, including fields with no GT ("sin GT").
+per-stage timings for every discoverable field, including fields with no GT ("no GT").
 """
 
 from __future__ import annotations
@@ -266,7 +266,7 @@ def _build_field_record(
         "sample_id": img_set.sample_id,
         **groups,
         "has_gt": has_gt,
-        "gt_status": "con GT" if has_gt else "sin GT",
+        "gt_status": "with GT" if has_gt else "no GT",
         "gt": gt_norm,
         "predicted": predicted,
         "errors": errors,
@@ -490,7 +490,7 @@ def main(
     if matched_count == 0:
         print(
             f"No GT images matched under {data_dir}: discovered {len(sets)} image sets; "
-            "reporting all fields as sin GT."
+            "reporting all fields as no GT."
         )
 
     try:
@@ -579,10 +579,10 @@ def main(
         else:
             print(
                 f"{img_set.sample_id:<20} | "
-                f"{summary['cells']:>4}/sin GT    | "
-                f"{summary['amas']:>4}/sin GT   | "
-                f"{summary['tripos']:>4}/sin GT    | "
-                f"{summary['infected']:>4}/sin GT    | "
+                f"{summary['cells']:>4}/no GT    | "
+                f"{summary['amas']:>4}/no GT   | "
+                f"{summary['tripos']:>4}/no GT    | "
+                f"{summary['infected']:>4}/no GT    | "
                 f"{summary['extracellular']:>5} | {total_ms:>5.0f}"
             )
 
@@ -619,7 +619,7 @@ def main(
     print(f"Evaluated {global_agg['n_gt_fields']} matched GT samples")
     print(
         f"Evaluated {len(records)} total fields "
-        f"({global_agg['n_gt_fields']} con GT, {global_agg['n_fields_sin_gt']} sin GT)"
+        f"({global_agg['n_gt_fields']} with GT, {global_agg['n_fields_sin_gt']} no GT)"
     )
     metrics = global_agg["metrics"]
     tot_cell_err = global_agg["abs_errors"]["cells"]
@@ -643,7 +643,7 @@ def main(
             group_metrics = agg["metrics"]
             print(
                 f"{dimension}={value}: fields={agg['n_fields']} "
-                f"(gt={agg['n_gt_fields']}, sin GT={agg['n_fields_sin_gt']}) | "
+                f"(gt={agg['n_gt_fields']}, no GT={agg['n_fields_sin_gt']}) | "
                 f"Cells MAE%={_fmt_metric(group_metrics['cells_mae_pct'])} | "
                 f"Amas MAE%={_fmt_metric(group_metrics['amas_mae_pct'])} | "
                 f"Tripos MAE%={_fmt_metric(group_metrics['tripos_mae_pct'])} | "

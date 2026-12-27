@@ -1,0 +1,2387 @@
+"""End-to-end Qt regression tests for the disposable prototype review editor.
+
+Drives the real ``ContourPrototypeWindow`` through its stable toolbar controls,
+real mouse/keyboard canvas gestures and radial menu widgets. Assertions read the
+per-field analysis results (nuclei/parasites/stats) rather than private state.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import math
+import os
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+import pytest
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSettings, Qt
+from PySide6.QtGui import QCursor, QMouseEvent, QWheelEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QPushButton, QWidget
+
+from cruzi_counter.associate import compute_stats
+from cruzi_counter.nuclei import NucleusDetection
+from cruzi_counter.parasites import ParasiteDetection
+from cruzi_counter.pipeline import ImageAnalysisResult
+from cruzi_counter.prototype_contour import ContourPrototypeWindow
+from cruzi_counter.prototype_contour_canvas import ContourCanvas
+from cruzi_counter.prototype_radial import RadialMenu
+
+
+WIDTH = 520
+HEIGHT = 360
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+def _nucleus(nid: int, x: float, y: float, radius: float = 24.0) -> NucleusDetection:
+    return NucleusDetection(
+        id=nid,
+        x=float(x),
+        y=float(y),
+        area=int(round(np.pi * radius * radius)),
+        equiv_radius=float(radius),
+        solidity=1.0,
+        mean_intensity=180.0,
+        touches_border=False,
+        manual=False,
+        border_state="in",
+    )
+
+
+def _parasite(
+    pid: int,
+    x: float,
+    y: float,
+    kind: str = "amastigote",
+    owner: int | None = None,
+) -> ParasiteDetection:
+    return ParasiteDetection(
+        id=pid,
+        x=float(x),
+        y=float(y),
+        kind=kind,  # type: ignore[arg-type]
+        core_area=30,
+        peak_intensity=180.0,
+        tail_length=6.0,
+        aspect_ratio=1.1,
+        solidity=0.95,
+        assigned_cell_id=owner,
+        distance_to_nucleus=None,
+        uncertain=False,
+        manual=owner is not None or kind != "amastigote",
+    )
+
+
+def _write_image(path: Path, value: int) -> Path:
+    Image.fromarray(np.full((HEIGHT, WIDTH, 3), value, dtype=np.uint8)).save(path)
+    return path
+
+
+def _make_field(tmp_path: Path, sample_id: str, background: int = 30) -> ImageAnalysisResult:
+    """Two identical-geometry synthetic fields with known deterministic counts.
+
+    Nuclei: #1 (90,90) r24, #2 (240,90) r24, #3 (420,260) r20.
+    Parasites: #1 ama owned by #1, #2 ama owned by #1, #3 trypo, #4 extracellular.
+    Counts: 3 cells (1 infected with 2 amas), 2 amas, 1 trypo, 1 extracellular.
+    """
+    ch1 = _write_image(tmp_path / f"{sample_id}_ch1.png", background)
+    ch2 = _write_image(tmp_path / f"{sample_id}_ch2.png", background + 20)
+    nuclei = [
+        _nucleus(1, 90.0, 90.0),
+        _nucleus(2, 240.0, 90.0),
+        _nucleus(3, 420.0, 260.0, radius=20.0),
+    ]
+    parasites = [
+        _parasite(1, 102.0, 94.0, owner=1),
+        _parasite(2, 78.0, 98.0, owner=1),
+        _parasite(3, 180.0, 230.0, kind="trypomastigote"),
+        _parasite(4, 470.0, 60.0, kind="extracellular"),
+    ]
+    result = ImageAnalysisResult(
+        sample_id=sample_id,
+        condition="synthetic",
+        field_label="synthetic",
+        field_number=1,
+        timepoint="0hpi",
+        ch1_path=ch1,
+        ch2_path=ch2,
+        ch4_path=None,
+        nuclei=nuclei,
+        parasites=parasites,
+        border_nuclei=[],
+        reviewed=False,
+        image_width=WIDTH,
+        image_height=HEIGHT,
+    )
+    result.stats = compute_stats(result.nuclei, result.parasites)
+    return result
+
+
+def _make_window(tmp_path: Path, qapp) -> ContourPrototypeWindow:
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
+    win = ContourPrototypeWindow(
+        settings=settings,
+        autosave_dir=tmp_path / "autosave",
+    )
+    win.resize(1280, 820)
+    win.show()
+    qapp.processEvents()
+    win._load_session_object(
+        [_make_field(tmp_path, "field-A", 30), _make_field(tmp_path, "field-B", 45)]
+    )
+    qapp.processEvents()
+    win.fit_view()
+    qapp.processEvents()
+    auto = _button(win, "prototype_auto")
+    if auto.isChecked():
+        QTest.mouseClick(auto, Qt.LeftButton)
+        qapp.processEvents()
+    return win
+
+
+def _close_window(win: ContourPrototypeWindow, qapp) -> None:
+    win._auto_timer.stop()
+    win.close()
+    qapp.processEvents()
+
+
+def _combo(win: ContourPrototypeWindow, name: str) -> QComboBox:
+    combo = win.findChild(QComboBox, name)
+    assert combo is not None, f"missing host control {name!r}"
+    return combo
+
+
+def _button(win: ContourPrototypeWindow, name: str) -> QPushButton:
+    button = win.findChild(QPushButton, name)
+    assert button is not None, f"missing host control {name!r}"
+    return button
+
+
+_TOOL_KEYS = {
+    "review": (Qt.Key_R, Qt.ShiftModifier),
+    "edit": (Qt.Key_N, Qt.NoModifier),
+    "add_amastigote": (Qt.Key_4, Qt.NoModifier),
+    "add_trypomastigote": (Qt.Key_5, Qt.NoModifier),
+    "add_extracellular": (Qt.Key_6, Qt.NoModifier),
+    "assign": (Qt.Key_A, Qt.NoModifier),
+}
+_ACTION_KEYS = {
+    "exclude": (Qt.Key_E, Qt.NoModifier),
+    "discard": (Qt.Key_D, Qt.NoModifier),
+    "lock": (Qt.Key_K, Qt.NoModifier),
+    "unassign": (Qt.Key_A, Qt.ShiftModifier),
+    "delete": (Qt.Key_Delete, Qt.NoModifier),
+}
+
+
+def _tool_target_text(win: ContourPrototypeWindow) -> str:
+    return _visible_text(win, "prototype_tool_target")
+
+
+def _open_radial_for_selection(win, canvas, qapp, target_kind: str) -> None:
+    selection = canvas.selection
+    assert selection is not None, "no selected target for radial action"
+    result = win.current_result()
+    if selection[0] == "nucleus":
+        item = next(
+            (n for n in (*result.nuclei, *result.border_nuclei) if n.id == selection[1]),
+            None,
+        )
+    else:
+        item = next((p for p in result.parasites if p.id == selection[1]), None)
+    assert item is not None, f"selected {selection!r} is not in the current result"
+    _scene_click(canvas, item.x, item.y, qapp, button=Qt.RightButton)
+    chooser = _visible_widgets(win, QPushButton, f"prototype_radial_choose_{target_kind}")
+    if chooser:
+        QTest.mouseClick(chooser[0], Qt.LeftButton)
+        qapp.processEvents()
+
+
+def _tool(win: ContourPrototypeWindow, tool: str, qapp) -> None:
+    canvas = _canvas(win)
+    if tool in {"move_parasite", "draw_territory"}:
+        target_kind = "parasite" if tool == "move_parasite" else "nucleus"
+        _open_radial_for_selection(win, canvas, qapp, target_kind)
+        _click_radial(
+            win,
+            "prototype_radial_move_parasite"
+            if tool == "move_parasite"
+            else "prototype_radial_draw_territory",
+            qapp,
+        )
+        return
+    key, modifier = _TOOL_KEYS[tool]
+    canvas.setFocus()
+    QTest.keyClick(canvas, key, modifier)
+    qapp.processEvents()
+
+
+def _apply_action(win: ContourPrototypeWindow, action: str, qapp) -> None:
+    canvas = _canvas(win)
+    if action.startswith("reclassify_"):
+        _open_radial_for_selection(win, canvas, qapp, "parasite")
+        _click_radial(win, f"prototype_radial_{action}", qapp)
+        return
+    key, modifier = _ACTION_KEYS[action]
+    canvas.setFocus()
+    QTest.keyClick(canvas, key, modifier)
+    qapp.processEvents()
+
+
+def _view_pos(canvas, x: float, y: float):
+    return canvas.mapFromScene(QPointF(float(x), float(y)))
+
+
+def _scene_click(canvas, x: float, y: float, qapp, *, button=Qt.LeftButton, modifier=Qt.NoModifier) -> None:
+    QTest.mouseClick(canvas.viewport(), button, modifier, _view_pos(canvas, x, y))
+    qapp.processEvents()
+
+
+def _scene_drag(canvas, x1: float, y1: float, x2: float, y2: float, qapp) -> None:
+    viewport = canvas.viewport()
+    start = _view_pos(canvas, x1, y1)
+    end = _view_pos(canvas, x2, y2)
+    QTest.mousePress(viewport, Qt.LeftButton, Qt.NoModifier, start)
+    qapp.processEvents()
+    QTest.mouseMove(viewport, end)
+    qapp.processEvents()
+    QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, end)
+    qapp.processEvents()
+
+
+def _wheel(canvas, view_pos: QPointF, angle_delta: int, qapp) -> None:
+    """Send a real QWheelEvent to the viewport at an explicit view position."""
+    viewport = canvas.viewport()
+    event = QWheelEvent(
+        view_pos,
+        QPointF(viewport.mapToGlobal(view_pos.toPoint())),
+        QPoint(0, 0),
+        QPoint(0, int(angle_delta)),
+        Qt.NoButton,
+        Qt.NoModifier,
+        Qt.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(viewport, event)
+    qapp.processEvents()
+
+
+def _assert_scene_anchor(canvas, view_pos: QPointF, scene_pt: QPointF, tol: float = 1.5) -> None:
+    moved = canvas.mapFromScene(scene_pt)
+    drift = math.hypot(moved.x() - view_pos.x(), moved.y() - view_pos.y())
+    assert drift <= tol, f"wheel zoom drifted scene anchor by {drift:.2f} viewport px"
+
+
+def _select_field(win: ContourPrototypeWindow, index: int, qapp) -> None:
+    combo = _combo(win, "prototype_field")
+    assert 0 <= index < combo.count()
+    combo.setCurrentIndex(index)
+    qapp.processEvents()
+    win.fit_view()
+    qapp.processEvents()
+
+
+def _recalculate(win: ContourPrototypeWindow, qapp) -> None:
+    QTest.mouseClick(_button(win, "prototype_recalculate"), Qt.LeftButton)
+    qapp.processEvents()
+
+
+def _undo(win: ContourPrototypeWindow, qapp) -> None:
+    QTest.mouseClick(_button(win, "prototype_undo"), Qt.LeftButton)
+    qapp.processEvents()
+
+
+def _canvas(win: ContourPrototypeWindow) -> ContourCanvas:
+    canvas = win.findChild(ContourCanvas, "prototype_canvas")
+    assert canvas is not None, "missing host canvas 'prototype_canvas'"
+    return canvas
+
+
+def _select_parasite(win: ContourPrototypeWindow, pid: int, qapp) -> None:
+    _tool(win, "review", qapp)
+    canvas = _canvas(win)
+    parasite = next(p for p in win.current_result().parasites if p.id == pid)
+    _scene_click(canvas, parasite.x, parasite.y, qapp)
+    chooser = _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
+    if chooser:
+        QTest.mouseClick(chooser[0], Qt.LeftButton)
+        qapp.processEvents()
+    assert canvas.selection == ("parasite", pid), f"expected parasite #{pid}, got {canvas.selection!r}"
+
+
+def _select_nucleus(win: ContourPrototypeWindow, nid: int, qapp) -> None:
+    _tool(win, "review", qapp)
+    canvas = _canvas(win)
+    nucleus = next(n for n in win.current_result().nuclei if n.id == nid)
+    _scene_click(canvas, nucleus.x, nucleus.y, qapp, modifier=Qt.ShiftModifier)
+    assert canvas.selection == ("nucleus", nid), f"expected nucleus #{nid}, got {canvas.selection!r}"
+
+
+def test_field_isolation_discard_and_undo_are_per_field(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        field_a, field_b = win.results[0], win.results[1]
+        assert field_a.stats.n_tripos == 1
+        assert field_b.stats.n_tripos == 1
+        assert field_b.stats.n_extracellular == 1
+
+        b_before = field_b.to_dict(win.config)
+        b_stats = field_b.stats.to_dict()
+
+        # Edit field A: discard its trypomastigote via the real host controls.
+        _select_parasite(win, 3, qapp)
+        _apply_action(win, "discard", qapp)
+        assert field_a.stats.n_tripos == 0
+        # A's edit must not leak into field B at all.
+        assert field_b.to_dict(win.config) == b_before
+        assert field_b.stats.to_dict() == b_stats
+
+        # Switch to field B and discard its extracellular parasite.
+        _select_field(win, 1, qapp)
+        assert win.current_result() is field_b
+        _select_parasite(win, 4, qapp)
+        _apply_action(win, "discard", qapp)
+        assert field_b.stats.n_extracellular == 0
+        assert field_b.stats.n_tripos == 1
+        # Field A keeps its own edit untouched.
+        assert field_a.stats.n_tripos == 0
+
+        # Undo on B restores only B; A's pending edit survives.
+        _undo(win, qapp)
+        assert field_b.stats.n_extracellular == 1
+        assert field_a.stats.n_tripos == 0
+
+        # Back on A, its own undo restores the trypomastigote.
+        _select_field(win, 0, qapp)
+        assert win.current_result() is field_a
+        _undo(win, qapp)
+        assert field_a.stats.n_tripos == 1
+        assert field_b.stats.n_extracellular == 1
+        assert field_b.stats.to_dict() == b_stats
+    finally:
+        _close_window(win, qapp)
+
+
+def test_nucleus_tool_draws_closes_and_edits_contour(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        initial_ids = {n.id for n in result.nuclei}
+        initial_cells = result.stats.n_cells_total
+
+        QTest.keyClick(canvas, Qt.Key_N)
+        qapp.processEvents()
+        existing = next(n for n in result.nuclei if n.id == 1)
+        _scene_click(canvas, existing.x, existing.y, qapp)
+        assert canvas.selection == ("nucleus", 1) and not canvas.has_gesture
+
+        _scene_click(canvas, 200, 270, qapp)
+        _scene_click(canvas, 270, 270, qapp)
+        QTest.keyClick(canvas, Qt.Key_Return)
+        assert canvas.has_gesture and {n.id for n in result.nuclei} == initial_ids
+        _scene_click(canvas, 238, 300, qapp)
+        _scene_click(canvas, 238, 300, qapp, button=Qt.RightButton)
+        assert canvas.has_gesture
+        _scene_click(canvas, 270, 330, qapp)
+        _scene_click(canvas, 200, 330, qapp)
+        _scene_click(canvas, 202, 272, qapp)
+        assert not canvas.has_gesture
+        assert "nuclei (n)" in _tool_target_text(win).lower()
+
+        new_ids = {n.id for n in result.nuclei} - initial_ids
+        assert len(new_ids) == 1
+        new_id = new_ids.pop()
+        nucleus = next(n for n in result.nuclei if n.id == new_id)
+        assert nucleus.manual
+        assert nucleus.contour_xy is not None and len(nucleus.contour_xy) == 4
+        assert abs(nucleus.x - 235.0) <= 3.0
+        assert abs(nucleus.y - 300.0) <= 3.0
+        assert nucleus.area > 1000
+        assert result.stats.n_cells_total == initial_cells + 1
+        assert result.stats.n_cells_uninfected == 3
+
+        _tool(win, "edit", qapp)
+        _scene_click(canvas, nucleus.x, nucleus.y, qapp)
+        assert canvas.selection == ("nucleus", new_id) and not canvas.has_gesture
+
+        before_contour = [(float(px), float(py)) for px, py in nucleus.contour_xy]
+        before_center = (nucleus.x, nucleus.y, nucleus.area)
+        vx, vy = min(before_contour, key=lambda p: (p[0] - 200.0) ** 2 + (p[1] - 270.0) ** 2)
+        _scene_drag(canvas, vx, vy, 182.0, 252.0, qapp)
+
+        after_contour = [(float(px), float(py)) for px, py in nucleus.contour_xy]
+        assert after_contour != before_contour
+        assert min(
+            (px - 182.0) ** 2 + (py - 252.0) ** 2 for px, py in after_contour
+        ) <= 4.0
+        assert (nucleus.x, nucleus.y, nucleus.area) != before_center
+        assert result.stats.n_cells_total == initial_cells + 1
+        assert "nuclei (n)" in _tool_target_text(win).lower()
+        assert canvas.selection == ("nucleus", new_id)
+        QTest.mouseMove(canvas.viewport(), _view_pos(canvas, 182.0, 252.0))
+        QTest.keyClick(canvas, Qt.Key_X)
+        qapp.processEvents()
+        assert len(nucleus.contour_xy) == 3
+        assert result.stats.n_cells_total == initial_cells + 1
+
+        _scene_click(canvas, 350, 260, qapp)
+        _scene_click(canvas, 390, 285, qapp)
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        assert not canvas.has_gesture
+        assert {n.id for n in result.nuclei} == initial_ids | {new_id}
+    finally:
+        _close_window(win, qapp)
+
+
+def test_zoom_in_and_out_keep_the_image_fixed_under_the_cursor(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        canvas = _canvas(win)
+        pointer = QPointF(_view_pos(canvas, 95, 78))
+        for delta in (-120, 120, 120, 120, -120):
+            anchor = canvas.mapToScene(pointer.toPoint())
+            scale = canvas.transform().m11()
+            _wheel(canvas, pointer, delta, qapp)
+            assert (canvas.transform().m11() - scale) * delta > 0
+            _assert_scene_anchor(canvas, pointer, anchor)
+    finally:
+        _close_window(win, qapp)
+
+
+def test_add_three_kinds_reclassify_and_move(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        assert result.stats.n_tripos == 1
+        assert result.stats.n_extracellular == 1
+        assert result.stats.n_amas == 2
+
+        # Add a trypomastigote.
+        _tool(win, "add_trypomastigote", qapp)
+        _scene_click(canvas, 320, 300, qapp)
+        tripo = max(result.parasites, key=lambda p: p.id)
+        assert tripo.kind == "trypomastigote"
+        assert tripo.manual
+        assert abs(tripo.x - 320.0) <= 2.0 and abs(tripo.y - 300.0) <= 2.0
+        assert result.stats.n_tripos == 2
+
+        # Add an extracellular parasite.
+        _tool(win, "add_extracellular", qapp)
+        _scene_click(canvas, 400, 340, qapp)
+        extra = max(result.parasites, key=lambda p: p.id)
+        assert extra.kind == "extracellular"
+        assert extra.manual
+        assert result.stats.n_extracellular == 2
+
+        # Add an amastigote, then assign it to nucleus #2 through the assign tool.
+        _tool(win, "add_amastigote", qapp)
+        _scene_click(canvas, 300, 280, qapp)
+        ama = max(result.parasites, key=lambda p: p.id)
+        assert ama.kind == "amastigote"
+        assert ama.manual
+        assert ama.assigned_cell_id is None
+        _select_parasite(win, ama.id, qapp)
+        _tool(win, "assign", qapp)
+        _scene_click(canvas, 240, 90, qapp)
+        assert ama.assigned_cell_id == 2
+        assert result.stats.n_amas == 3
+        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.n_cells_1_ama == 1
+        assert result.stats.n_cells_2plus_ama == 1
+
+        # Reclassify the added trypomastigote -> extracellular -> amastigote -> trypomastigote.
+        _select_parasite(win, tripo.id, qapp)
+        _apply_action(win, "reclassify_extracellular", qapp)
+        assert tripo.kind == "extracellular"
+        assert result.stats.n_tripos == 1
+        assert result.stats.n_extracellular == 3
+        _apply_action(win, "reclassify_amastigote", qapp)
+        assert tripo.kind == "amastigote"
+        _apply_action(win, "reclassify_trypomastigote", qapp)
+        assert tripo.kind == "trypomastigote"
+        assert result.stats.n_tripos == 2
+        assert result.stats.n_extracellular == 2
+
+        # Move a selected parasite through the move tool (centroid updates, stats stay).
+        _select_parasite(win, extra.id, qapp)
+        _tool(win, "move_parasite", qapp)
+        _scene_click(canvas, 450, 120, qapp)
+        assert abs(extra.x - 450.0) <= 2.0 and abs(extra.y - 120.0) <= 2.0
+        assert extra.manual
+        assert extra.kind == "extracellular"
+        assert result.stats.n_extracellular == 2
+        assert result.stats.n_amas == 3
+    finally:
+        _close_window(win, qapp)
+
+
+def test_manual_override_and_unassign_survive_recalculation(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        p1 = next(p for p in result.parasites if p.id == 1)
+        p2 = next(p for p in result.parasites if p.id == 2)
+        assert p1.assigned_cell_id == 1 and p2.assigned_cell_id == 1
+        assert result.stats.per_cell_ama_counts[1] == 2
+
+        # Move p1's ownership manually to nucleus #2 (far from its position).
+        _select_parasite(win, 1, qapp)
+        _tool(win, "assign", qapp)
+        _scene_click(canvas, 240, 90, qapp)
+        assert p1.assigned_cell_id == 2
+        assert result.stats.per_cell_ama_counts[1] == 1
+        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.n_cells_1_ama == 2
+        assert result.stats.n_cells_2plus_ama == 0
+
+        _apply_action(win, "lock", qapp)
+        _apply_action(win, "lock", qapp)
+
+        # Recalculate: manual owner survives even though p1 sits inside nucleus #1.
+        _recalculate(win, qapp)
+        assert p1.assigned_cell_id == 2
+        assert p2.assigned_cell_id == 1
+        assert result.stats.per_cell_ama_counts[1] == 1
+        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.n_amas == 2
+        assert result.stats.n_cells_1_ama == 2
+        assert result.stats.n_cells_2plus_ama == 0
+        assert result.stats.n_cells_infected == 2
+
+        # Explicit unassign keeps amastigote kind/absence and removes it from counts.
+        _select_parasite(win, 1, qapp)
+        _apply_action(win, "unassign", qapp)
+        assert p1.kind == "amastigote"
+        assert p1.assigned_cell_id is None
+        assert p1.count_state == "unassigned_manual"
+        assert result.stats.n_amas == 1
+        assert result.stats.n_extracellular == 1
+        assert result.stats.per_cell_ama_counts.get(1) == 1
+        assert result.stats.per_cell_ama_counts.get(2, 0) == 0
+
+        # Recalculate must not auto-reassign the manually unassigned parasite.
+        _recalculate(win, qapp)
+        assert p1.kind == "amastigote"
+        assert p1.assigned_cell_id is None
+        assert p1.count_state == "unassigned_manual"
+        assert result.stats.n_amas == 1
+        assert result.stats.n_extracellular == 1
+        assert result.stats.n_cells_total == 3
+        assert result.stats.per_cell_ama_counts.get(1) == 1
+        assert result.stats.n_cells_infected == 1
+    finally:
+        _close_window(win, qapp)
+
+
+def test_manual_class_survives_without_explicit_owner(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        _tool(win, "add_amastigote", qapp)
+        _scene_click(canvas, 90, 75, qapp)
+        ama = max(result.parasites, key=lambda parasite: parasite.id)
+        _recalculate(win, qapp)
+        assert ama.assigned_cell_id == 1
+
+        _select_parasite(win, ama.id, qapp)
+        _tool(win, "move_parasite", qapp)
+        _scene_click(canvas, 240, 90, qapp)
+        _recalculate(win, qapp)
+        assert ama.assigned_cell_id == 2
+        assert result.stats.per_cell_ama_counts[2] == 1
+
+        _select_nucleus(win, 2, qapp)
+        _apply_action(win, "lock", qapp)
+        _tool(win, "add_amastigote", qapp)
+        _scene_click(canvas, 240, 110, qapp)
+        newcomer = max(result.parasites, key=lambda parasite: parasite.id)
+        _recalculate(win, qapp)
+        assert newcomer.kind == "amastigote"
+        assert newcomer.assigned_cell_id is None
+        assert result.stats.per_cell_ama_counts[2] == 1
+
+        _select_nucleus(win, 2, qapp)
+        _apply_action(win, "lock", qapp)
+        _select_parasite(win, ama.id, qapp)
+        _tool(win, "move_parasite", qapp)
+        _scene_click(canvas, 30, 300, qapp)
+        _recalculate(win, qapp)
+        assert ama.kind == "amastigote"
+        assert ama.assigned_cell_id is None
+        assert result.stats.n_extracellular == 1
+    finally:
+        _close_window(win, qapp)
+
+
+def test_explicit_assignment_preserved_through_move_and_host_discard(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        canvas = _canvas(win)
+        result = win.current_result()
+        _select_parasite(win, 3, qapp)
+        _apply_action(win, "reclassify_amastigote", qapp)
+        _tool(win, "assign", qapp)
+        _scene_click(canvas, 240, 90, qapp)
+        _tool(win, "move_parasite", qapp)
+        _scene_click(canvas, 90, 72, qapp)
+        _recalculate(win, qapp)
+        corrected = next(p for p in result.parasites if p.id == 3)
+        assert (corrected.x, corrected.y) == pytest.approx((90, 72), abs=1.0)
+        assert corrected.kind == "amastigote" and corrected.assigned_cell_id == 2
+        assert result.stats.per_cell_ama_counts[2] == 1
+
+        _select_nucleus(win, 2, qapp)
+        _apply_action(win, "discard", qapp)
+        _recalculate(win, qapp)
+        assert corrected.assigned_cell_id == 2
+        assert result.stats.n_amas == 2  # The discarded host cannot contribute or force a relink.
+        _select_nucleus(win, 2, qapp)
+        _apply_action(win, "discard", qapp)
+        _recalculate(win, qapp)
+        assert corrected.assigned_cell_id == 2
+        assert result.stats.per_cell_ama_counts[2] == 1 and result.stats.n_amas == 3
+    finally:
+        _close_window(win, qapp)
+
+
+def test_exclusion_retains_association_and_removes_stats(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        p1 = next(p for p in result.parasites if p.id == 1)
+        p2 = next(p for p in result.parasites if p.id == 2)
+
+        _select_nucleus(win, 1, qapp)
+        _apply_action(win, "exclude", qapp)
+
+        assert result.stats.n_cells_total == 2
+        assert result.stats.n_amas == 0
+        assert result.stats.n_cells_infected == 0
+        assert result.stats.n_cells_uninfected == 2
+        assert result.stats.n_extracellular == 1
+        assert result.stats.n_total_parasites == 1
+        assert p1.assigned_cell_id == 1 and p2.assigned_cell_id == 1
+        assert p1.kind == "amastigote" and p2.kind == "amastigote"
+        assert p1.count_state == "excluded_manual"
+        assert p2.count_state == "excluded_manual"
+
+        # Recalculation keeps the exclusion filter, the association and the stats.
+        _recalculate(win, qapp)
+        assert result.stats.n_cells_total == 2
+        assert result.stats.n_amas == 0
+        assert result.stats.n_extracellular == 1
+        assert p1.assigned_cell_id == 1 and p2.assigned_cell_id == 1
+        assert p1.kind == "amastigote" and p2.kind == "amastigote"
+
+        # Toggle exclusion off: everything comes back into counts.
+        _select_nucleus(win, 1, qapp)
+        _apply_action(win, "exclude", qapp)
+        assert result.stats.n_cells_total == 3
+        assert result.stats.n_amas == 2
+        assert result.stats.n_cells_infected == 1
+        assert result.stats.per_cell_ama_counts[1] == 2
+        assert p1.assigned_cell_id == 1
+        assert p2.assigned_cell_id == 1
+        assert p1.count_state != "excluded_manual"
+        assert p2.count_state != "excluded_manual"
+    finally:
+        _close_window(win, qapp)
+
+
+def test_discard_excludes_reversibly_and_releases_nucleus_parasites(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        p1 = next(p for p in result.parasites if p.id == 1)
+        p2 = next(p for p in result.parasites if p.id == 2)
+
+        # Discard one amastigote: it leaves counts but keeps kind and owner.
+        _select_parasite(win, 1, qapp)
+        _apply_action(win, "discard", qapp)
+        assert p1 in result.parasites
+        assert p1.kind == "amastigote"
+        assert p1.assigned_cell_id == 1
+        assert p1.count_state == "excluded_manual"
+        assert result.stats.n_amas == 1
+        assert result.stats.per_cell_ama_counts[1] == 1
+        assert result.stats.n_extracellular == 1
+
+        # Discard is a reversible toggle for parasites.
+        _select_parasite(win, 1, qapp)
+        _apply_action(win, "discard", qapp)
+        assert p1.count_state != "excluded_manual"
+        assert result.stats.n_amas == 2
+        assert result.stats.per_cell_ama_counts[1] == 2
+
+        # Discarding the host nucleus releases its owned parasites (association cleared).
+        _select_nucleus(win, 1, qapp)
+        _apply_action(win, "discard", qapp)
+        assert result.stats.n_cells_total == 2
+        assert result.stats.n_amas == 0
+        assert result.stats.n_cells_infected == 0
+        assert result.stats.n_cells_uninfected == 2
+        assert result.stats.n_extracellular == 1
+        assert result.stats.n_total_parasites == 1
+        for parasite in (p1, p2):
+            assert parasite.kind == "amastigote"
+            assert parasite.assigned_cell_id is None
+            assert parasite.count_state != "excluded_manual"
+
+        # Undo restores the pre-discard association and stats in full.
+        _undo(win, qapp)
+        assert result.stats.n_cells_total == 3
+        assert result.stats.n_amas == 2
+        assert result.stats.n_cells_infected == 1
+        assert result.stats.per_cell_ama_counts[1] == 2
+        owners = {
+            p.id: (p.assigned_cell_id, p.kind) for p in result.parasites
+        }
+        assert owners[1] == owners[2] == (1, "amastigote")
+    finally:
+        _close_window(win, qapp)
+
+
+def test_delete_only_removes_added_marks_and_discard_survives_recalculation(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        _select_nucleus(win, 2, qapp)
+        _apply_action(win, "delete", qapp)
+        assert {n.id for n in result.nuclei} == {1, 2, 3}
+
+        _select_parasite(win, 3, qapp)
+        _apply_action(win, "reclassify_extracellular", qapp)
+        QTest.keyClick(canvas, Qt.Key_Delete)
+        qapp.processEvents()
+        assert {p.id for p in result.parasites} == {1, 2, 3, 4}
+        assert "discard" in win.statusBar().currentMessage().lower()
+        _apply_action(win, "discard", qapp)
+        _recalculate(win, qapp)
+        rejected = next(p for p in result.parasites if p.id == 3)
+        assert (rejected.x, rejected.y, rejected.kind) == (180.0, 230.0, "extracellular")
+        assert result.stats.n_extracellular == 1
+        _select_parasite(win, 3, qapp)
+        _apply_action(win, "discard", qapp)
+        _recalculate(win, qapp)
+        assert result.stats.n_extracellular == 2
+
+        _tool(win, "add_trypomastigote", qapp)
+        _scene_click(canvas, 350, 160, qapp)
+        added = max(result.parasites, key=lambda p: p.id)
+        _select_parasite(win, added.id, qapp)
+        _apply_action(win, "lock", qapp)
+        _apply_action(win, "delete", qapp)
+        assert any(p.id == added.id for p in result.parasites)
+        _apply_action(win, "lock", qapp)
+        _apply_action(win, "delete", qapp)
+        _recalculate(win, qapp)
+        assert all(p.id != added.id for p in result.parasites)
+        _undo(win, qapp)
+        assert next(p.kind for p in result.parasites if p.id == added.id) == "trypomastigote"
+        _select_parasite(win, added.id, qapp)
+        _apply_action(win, "delete", qapp)
+        assert all(p.id != added.id for p in result.parasites)
+    finally:
+        _close_window(win, qapp)
+
+
+def _click_radial(win: ContourPrototypeWindow, name: str, qapp) -> None:
+    candidates = [b for b in win.findChildren(QPushButton, name) if b.isVisible()]
+    assert candidates, f"visible radial button {name!r} not found"
+    QTest.mouseClick(candidates[0], Qt.LeftButton)
+    qapp.processEvents()
+
+
+def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        p4 = next(p for p in result.parasites if p.id == 4)
+        initial_nuclei = len(result.nuclei)
+        initial_cells = result.stats.n_cells_total
+
+        # Radial reclassify on p4 acts through the shared review command path.
+        _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
+        _click_radial(win, "prototype_radial_reclassify_trypomastigote", qapp)
+        assert p4.kind == "trypomastigote"
+        assert result.stats.n_tripos == 2
+        assert result.stats.n_extracellular == 0
+
+        # The same reclassification through the keyboard add tool swaps it
+        # in place and keeps that kind armed for the next click.
+        _tool(win, "add_extracellular", qapp)
+        _scene_click(canvas, p4.x, p4.y, qapp)
+        assert p4.kind == "extracellular"
+        assert "mark extracellular (6)" in _tool_target_text(win).lower()
+        assert result.stats.n_tripos == 1
+        assert result.stats.n_extracellular == 1
+
+        # Both routes recorded undo steps.
+        _undo(win, qapp)
+        assert next(p for p in result.parasites if p.id == 4).kind == "trypomastigote"
+        assert result.stats.n_tripos == 2
+        assert result.stats.n_extracellular == 0
+        _undo(win, qapp)
+        assert next(p for p in result.parasites if p.id == 4).kind == "extracellular"
+        assert result.stats.n_tripos == 1
+        assert result.stats.n_extracellular == 1
+
+        # Radial discard on a parasite follows the same reversible discard contract.
+        p3 = next(p for p in result.parasites if p.id == 3)
+        _scene_click(canvas, p3.x, p3.y, qapp, button=Qt.RightButton)
+        _click_radial(win, "prototype_radial_discard", qapp)
+        assert p3.count_state == "excluded_manual"
+        assert p3.kind == "trypomastigote"
+        assert result.stats.n_tripos == 0
+        _apply_action(win, "discard", qapp)
+        assert p3.count_state != "excluded_manual"
+        assert result.stats.n_tripos == 1
+
+        # Empty-area radial "draw nucleus" arms the unified edit tool; RMB
+        # pops only the last draft vertex and never opens the radial.
+        _scene_click(canvas, 350, 160, qapp, button=Qt.RightButton)
+        _click_radial(win, "prototype_radial_draw_nucleus", qapp)
+        assert "nuclei (n)" in _tool_target_text(win).lower()
+        # First vertex is seeded from the menu-opening point (350, 160).
+        for x, y in ((400, 160), (400, 200)):
+            _scene_click(canvas, x, y, qapp)
+        assert canvas.has_gesture
+        _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
+        assert canvas.has_gesture
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_fit")
+        _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
+        assert canvas.has_gesture
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_fit")
+        _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
+        assert not canvas.has_gesture
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_fit")
+        QTest.keyClick(canvas, Qt.Key_Return)
+        qapp.processEvents()
+        assert len(result.nuclei) == initial_nuclei
+        assert result.stats.n_cells_total == initial_cells
+
+        # Esc cancels a whole multi-vertex draft without creating anything.
+        for x, y in ((150, 150), (190, 150), (190, 190)):
+            _scene_click(canvas, x, y, qapp)
+        assert canvas.has_gesture
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert not canvas.has_gesture
+        assert len(result.nuclei) == initial_nuclei
+        assert result.stats.n_cells_total == initial_cells
+    finally:
+        _close_window(win, qapp)
+
+
+def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        canvas = _canvas(win)
+        viewport = canvas.viewport()
+        legend, = _visible_widgets(win, QLabel, "prototype_hint")
+        for width, height in ((1280, 820), (1000, 720)):
+            win.resize(width, height)
+            qapp.processEvents()
+            assert legend.parentWidget() is viewport
+            assert viewport.rect().contains(legend.geometry())
+            assert abs(viewport.rect().center().x() - legend.geometry().center().x()) <= 2
+            assert 0 < viewport.rect().bottom() - legend.geometry().bottom() <= 24
+            assert viewport.childAt(legend.geometry().center()) is not legend
+
+        for button_name, label in (
+            ("prototype_links", "L\u0332inks"),
+            ("prototype_mask", "S\u0332egmented border"),
+            ("prototype_recalculate", "R\u0332ecalculate"),
+        ):
+            text = _button(win, button_name).text()
+            assert text == label and "&" not in text
+        assert {c.objectName() for c in win.findChildren(QComboBox)} == {
+            "prototype_field",
+            "prototype_channel",
+        }
+        assert win.findChild(QWidget, "prototype_apply_action") is None
+        assert win.findChild(QWidget, "prototype_direct") is None
+        assert win.findChild(QWidget, "prototype_radial") is None
+
+        result = win.current_result()
+        state = _review_state(win)
+        nucleus = result.nuclei[1]
+        _scene_click(canvas, nucleus.x, nucleus.y, qapp)
+        assert canvas.selection == ("nucleus", nucleus.id)
+        canvas.setFocus()
+        for button_name, key in (
+            ("prototype_links", Qt.Key_L),
+            ("prototype_mask", Qt.Key_S),
+        ):
+            button = _button(win, button_name)
+            before = button.isChecked()
+            QTest.keyClick(canvas, key)
+            qapp.processEvents()
+            assert button.isChecked() != before
+            QTest.keyClick(canvas, key)
+            qapp.processEvents()
+            assert button.isChecked() == before
+
+        _select_nucleus(win, nucleus.id, qapp)
+        canvas.setFocus()
+        assert result.stats.n_cells_total == 3
+        QTest.keyClick(canvas, Qt.Key_E)
+        qapp.processEvents()
+        assert result.stats.n_cells_total == 2
+        assert nucleus.id in state.excluded_nuclei
+        QTest.keyClick(canvas, Qt.Key_R)
+        qapp.processEvents()
+        assert result.stats.n_cells_total == 2
+        QTest.keyClick(canvas, Qt.Key_E)
+        qapp.processEvents()
+        assert result.stats.n_cells_total == 3
+        assert nucleus.id not in state.excluded_nuclei
+
+        QTest.keyClick(canvas, Qt.Key_1)
+        qapp.processEvents()
+        _select_nucleus(win, nucleus.id, qapp)
+        canvas.setFocus()
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.geometry_locked_nuclei == {nucleus.id}
+        assert state.locked_nuclei == set()
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.geometry_locked_nuclei == set()
+        QTest.keyClick(canvas, Qt.Key_2)
+        qapp.processEvents()
+        _select_parasite(win, 3, qapp)
+        canvas.setFocus()
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.locked_parasites == {3}
+        assert state.locked_nuclei == set()
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.locked_parasites == set()
+        QTest.keyClick(canvas, Qt.Key_3)
+        qapp.processEvents()
+        _select_nucleus(win, nucleus.id, qapp)
+        canvas.setFocus()
+
+        if qapp.platformName() != "offscreen":
+            for key in (Qt.Key_L, Qt.Key_S, Qt.Key_E, Qt.Key_K, Qt.Key_R):
+                links = _button(win, "prototype_links").isChecked()
+                mask = _button(win, "prototype_mask").isChecked()
+                excluded = set(state.excluded_nuclei)
+                locks = (
+                    set(state.locked_nuclei),
+                    set(state.geometry_locked_nuclei),
+                    set(state.locked_parasites),
+                )
+                stats = result.stats.to_dict()
+                QTest.keyClick(canvas, key, Qt.AltModifier)
+                QTest.qWait(130)
+                assert _button(win, "prototype_links").isChecked() == links
+                assert _button(win, "prototype_mask").isChecked() == mask
+                assert set(state.excluded_nuclei) == excluded
+                assert (
+                    set(state.locked_nuclei),
+                    set(state.geometry_locked_nuclei),
+                    set(state.locked_parasites),
+                ) == locks
+                assert result.stats.to_dict() == stats
+    finally:
+        _close_window(win, qapp)
+
+
+def test_bare_r_recalculates_pending_association_and_shift_r_reviews_only(
+    tmp_path: Path, qapp
+):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+
+        _tool(win, "add_amastigote", qapp)
+        _scene_click(canvas, 90, 75, qapp)
+        added = max(result.parasites, key=lambda parasite: parasite.id)
+        _recalculate(win, qapp)
+        assert added.assigned_cell_id == 1
+
+        _select_parasite(win, added.id, qapp)
+        _tool(win, "move_parasite", qapp)
+        _scene_click(canvas, 240, 90, qapp)
+        assert added.assigned_cell_id == 1, "move must stay pending until recalculation"
+
+        _select_nucleus(win, 3, qapp)
+        canvas.setFocus()
+        QTest.keyClick(canvas, Qt.Key_E)
+        qapp.processEvents()
+        assert result.stats.n_cells_total == 2
+        assert added.assigned_cell_id == 1, "bare E must only change exclusion"
+
+        _tool(win, "edit", qapp)
+        assert "nuclei (n)" in _tool_target_text(win).lower()
+        QTest.keyClick(canvas, Qt.Key_R, Qt.ShiftModifier)
+        qapp.processEvents()
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+
+        QTest.keyClick(canvas, Qt.Key_R)
+        qapp.processEvents()
+        assert added.assigned_cell_id == 2
+        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.n_cells_total == 2
+    finally:
+        _close_window(win, qapp)
+
+
+_CLASS_SLOT_ANGLES = {"amastigote": 90.0, "trypomastigote": 45.0, "extracellular": 0.0}
+
+
+def _widget_center(widget: QWidget, window: QWidget) -> QPoint:
+    return widget.mapTo(window, widget.rect().center())
+
+
+def test_radial_sector_hit_regions_and_round_delete(qapp):
+    parent = QWidget()
+    parent.resize(480, 480)
+    parent.show()
+    chosen = []
+    actions = [
+        (f"prototype_radial_{name}", label, lambda name=name: chosen.append(name))
+        for name, label in (
+            ("add_amastigote", "Add amastigote"),
+            ("add_trypomastigote", "Add trypomastigote"),
+            ("delete", "Delete"),
+        )
+    ]
+
+    def open_menu():
+        menu = RadialMenu(parent, QPoint(240, 240), actions, lambda: None, center_label="+")
+        menu.show()
+        qapp.processEvents()
+        return menu
+
+    try:
+        menu = open_menu()
+        center = menu.center_label_widget.geometry().center()
+        add = menu.buttons["prototype_radial_add_amastigote"]
+        delete = menu.buttons["prototype_radial_delete"]
+        radius = center.y() - add.geometry().center().y()
+
+        def on_ring(angle):
+            theta = math.radians(angle)
+            return center + QPoint(round(radius * math.sin(theta)), -round(radius * math.cos(theta)))
+
+        assert not menu.activate_at(menu.mapToParent(center))
+        assert not menu.activate_at(menu.mapToParent(on_ring(22.5)))  # Gap between actions.
+        assert not menu.activate_at(menu.mapToParent(delete.geometry().topLeft()))
+        assert chosen == []
+        sector = on_ring(18)
+        assert not add.geometry().contains(sector)
+        QTest.mouseClick(menu, Qt.LeftButton, pos=sector)
+        assert chosen == ["add_amastigote"]
+
+        menu = open_menu()
+        delete = menu.buttons["prototype_radial_delete"]
+        assert menu.activate_at(menu.mapToParent(delete.geometry().center()))
+        assert chosen == ["add_amastigote", "delete"]
+    finally:
+        parent.close()
+
+
+@pytest.mark.parametrize("kind", _CLASS_SLOT_ANGLES)
+def test_radial_class_slots_stay_fixed_when_adding_then_reclassifying(tmp_path: Path, qapp, kind):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        x, y = 350.0, 24.0  # Near the top, both action menus must clamp identically.
+        ids = {p.id for p in result.parasites}
+        _scene_click(canvas, x, y, qapp, button=Qt.RightButton)
+        center = _widget_center(_visible_widgets(win, QLabel, "prototype_radial_center")[0], win)
+        positions = {}
+        for name, angle in _CLASS_SLOT_ANGLES.items():
+            action = _visible_widgets(win, QPushButton, f"prototype_radial_add_{name}")[0]
+            pos = positions[name] = _widget_center(action, win)
+            delta = pos - center
+            assert math.degrees(math.atan2(-delta.y(), delta.x())) == pytest.approx(angle, abs=2)
+        canvas.scale(1.5, 1.5)
+        qapp.processEvents()
+        assert {p.id for p in result.parasites} == ids
+        _click_radial(win, f"prototype_radial_add_{kind}", qapp)
+        added, = [p for p in result.parasites if p.id not in ids]
+        assert added.kind == kind
+        assert (added.x, added.y) == pytest.approx((x, y), abs=1.0)
+
+        win.fit_view()
+        qapp.processEvents()
+        _scene_click(canvas, x, y, qapp, button=Qt.RightButton)
+        alternatives = _CLASS_SLOT_ANGLES.keys() - {kind}
+        for name in _CLASS_SLOT_ANGLES:
+            assert not _visible_widgets(win, QPushButton, f"prototype_radial_add_{name}")
+            buttons = _visible_widgets(win, QPushButton, f"prototype_radial_reclassify_{name}")
+            if name in alternatives:
+                button, = buttons
+                assert _widget_center(button, win) == positions[name]
+            else:
+                assert not buttons
+        alternative = "extracellular" if kind != "extracellular" else "amastigote"
+        xy = added.x, added.y
+        _click_radial(win, f"prototype_radial_reclassify_{alternative}", qapp)
+        assert {p.id for p in result.parasites} == ids | {added.id}
+        assert added.kind == alternative and (added.x, added.y) == xy
+        _undo(win, qapp)
+        assert next(p.kind for p in result.parasites if p.id == added.id) == kind
+        _undo(win, qapp)
+        assert {p.id for p in result.parasites} == ids
+    finally:
+        _close_window(win, qapp)
+
+
+def _dismiss_radial(canvas, qapp) -> None:
+    QTest.keyClick(canvas, Qt.Key_Escape)
+    qapp.processEvents()
+
+
+def test_default_launch_right_click_selects_under_cursor_and_opens_radial(
+    tmp_path: Path, qapp
+):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+
+        p4 = next(p for p in result.parasites if p.id == 4)
+        _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
+        assert canvas.selection == ("parasite", 4), (
+            f"right-click over parasite #4 left selection {canvas.selection!r}"
+        )
+        discard = [
+            b for b in win.findChildren(QPushButton, "prototype_radial_discard") if b.isVisible()
+        ]
+        assert discard, "right-click over a parasite did not open a visible contextual radial"
+
+        _dismiss_radial(canvas, qapp)
+        n2 = next(n for n in result.nuclei if n.id == 2)
+        _scene_click(canvas, n2.x, n2.y, qapp, button=Qt.RightButton)
+        assert canvas.selection == ("nucleus", 2), (
+            f"right-click over nucleus #2 left selection {canvas.selection!r}"
+        )
+        lock = [
+            b for b in win.findChildren(QPushButton, "prototype_radial_lock") if b.isVisible()
+        ]
+        assert lock, "right-click over a nucleus did not open a visible contextual radial"
+    finally:
+        _close_window(win, qapp)
+
+
+def _visible_widgets(win, cls, name: str):
+    return [w for w in win.findChildren(cls, name) if w.isVisible()]
+
+
+def _visible_text(win, name: str) -> str:
+    chunks: list[str] = []
+    for widget in win.findChildren(QWidget, name):
+        if not widget.isVisible():
+            continue
+        text = str(getattr(widget, "text", lambda: "")())
+        chunks.append(text.lower())
+        for label in widget.findChildren(QLabel):
+            if label.isVisible():
+                chunks.append(label.text().lower())
+    return " ".join(chunks)
+
+
+def test_overlap_chooser_proposes_parasite_then_explicit_target_actions(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        p1 = next(p for p in result.parasites if p.id == 1)
+        p2 = next(p for p in result.parasites if p.id == 2)
+        initial_stats = result.stats.to_dict()
+        assert _combo(win, "prototype_channel").currentText() == "CH4"
+        assert canvas.scope == "CH4"
+
+        # Mixed left-click asks first: no immediate selection, mutation or actions.
+        _scene_click(canvas, p1.x, p1.y, qapp)
+        assert canvas.selection is None
+        assert result.stats.to_dict() == initial_stats
+        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_delete")
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_lock")
+        proposed = _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
+        nucleus_pill = _visible_widgets(win, QPushButton, "prototype_radial_choose_nucleus")
+        assert len(proposed) == 1 and len(nucleus_pill) == 1
+        assert proposed[0].property("proposed") is True
+        assert nucleus_pill[0].property("proposed") is False
+        assert "parasite #1" in proposed[0].text().lower()
+        assert "nucleus #1" in nucleus_pill[0].text().lower()
+        assert "proposed" in proposed[0].toolTip().lower()
+        assert "proposed" not in nucleus_pill[0].toolTip().lower()
+        center = _visible_text(win, "prototype_radial_center")
+        hint = _visible_text(win, "prototype_radial_hint")
+        assert "?" in center
+        assert "overlap" in hint and "nucl" in hint and "parasite" in hint
+
+        # Explicit left choice selects only that class and closes without mutations.
+        QTest.mouseClick(nucleus_pill[0], Qt.LeftButton)
+        qapp.processEvents()
+        assert canvas.selection == ("nucleus", 1)
+        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert result.stats.to_dict() == initial_stats
+
+        # Right-click overlap: choosing parasite rebuilds its action menu.
+        _scene_click(canvas, p1.x, p1.y, qapp, button=Qt.RightButton)
+        _click_radial(win, "prototype_radial_choose_parasite", qapp)
+        assert canvas.selection == ("parasite", 1)
+        assert _visible_widgets(win, QPushButton, "prototype_radial_move_parasite")
+        assert not [b for b in win.findChildren(QPushButton) if b.isVisible() and b.objectName().startswith("prototype_radial_add_")]
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_delete")
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_exclude")
+        assert result.stats.to_dict() == initial_stats
+        _dismiss_radial(canvas, qapp)
+
+        # Right-click overlap again: choose nucleus, hover reveals label, exclude acts.
+        _scene_click(canvas, p1.x, p1.y, qapp, button=Qt.RightButton)
+        _click_radial(win, "prototype_radial_choose_nucleus", qapp)
+        assert canvas.selection == ("nucleus", 1)
+        assert _visible_widgets(win, QPushButton, "prototype_radial_exclude")
+        assert not [b for b in win.findChildren(QPushButton) if b.isVisible() and b.objectName().startswith("prototype_radial_add_")]
+        assert result.stats.to_dict() == initial_stats
+        lock = _visible_widgets(win, QPushButton, "prototype_radial_lock")[0]
+        ring_buttons = [
+            b for b in win.findChildren(QPushButton) if b.isVisible() and b.property("role") == "ring"
+        ]
+        assert ring_buttons and all(b.text() == "" for b in ring_buttons), (
+            "ring actions must be icon-only; labels belong to hover tooltips"
+        )
+        assert all(b.toolTip().strip() for b in ring_buttons)
+        assert lock.toolTip().lower() == "lock"
+        _click_radial(win, "prototype_radial_exclude", qapp)
+        assert result.stats.n_cells_total == 2
+        assert result.stats.n_amas == 0
+        assert result.stats.n_cells_infected == 0
+        assert result.stats.n_cells_uninfected == 2
+        assert result.stats.n_extracellular == 1
+        assert result.stats.n_total_parasites == 1
+        assert p1 in result.parasites and p2 in result.parasites
+        assert p1.assigned_cell_id == 1 and p2.assigned_cell_id == 1
+        assert p1.kind == "amastigote" and p2.kind == "amastigote"
+        assert p1.count_state == "excluded_manual"
+        assert p2.count_state == "excluded_manual"
+    finally:
+        _close_window(win, qapp)
+
+
+def _drag_right_move(viewport, pos: QPoint, qapp) -> None:
+    """Forward a held right-button move to the viewport like Qt's mouse capture."""
+    event = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(pos),
+        QPointF(viewport.mapToGlobal(pos)),
+        Qt.NoButton,
+        Qt.RightButton,
+        Qt.NoModifier,
+    )
+    QApplication.sendEvent(viewport, event)
+    qapp.processEvents()
+
+
+def _outside_menu_point(viewport, menu, start: QPoint) -> QPoint:
+    corners = (
+        QPoint(3, 3),
+        QPoint(viewport.width() - 4, 3),
+        QPoint(3, viewport.height() - 4),
+        QPoint(viewport.width() - 4, viewport.height() - 4),
+    )
+    outside = [pt for pt in corners if not menu.geometry().contains(pt)]
+    assert outside, "no viewport corner lies outside the radial menu"
+    point = max(outside, key=lambda pt: math.hypot(pt.x() - start.x(), pt.y() - start.y()))
+    assert math.hypot(point.x() - start.x(), point.y() - start.y()) >= 4.0
+    return point
+
+
+def test_right_hold_drag_previews_labels_and_releases_once(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        viewport = canvas.viewport()
+        before = result.stats.to_dict()
+        commands: list[str] = []
+        canvas.command_requested.connect(lambda command, _arg: commands.append(command))
+        n2 = next(n for n in result.nuclei if n.id == 2)
+        start = _view_pos(canvas, n2.x, n2.y)
+
+        QTest.mousePress(viewport, Qt.RightButton, Qt.NoModifier, start)
+        qapp.processEvents()
+        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert canvas.selection is None, "right press must defer target selection until release"
+        assert result.stats.to_dict() == before
+
+        menu = _visible_widgets(win, QWidget, "prototype_radial_menu")[0]
+        exclude = _visible_widgets(win, QPushButton, "prototype_radial_exclude")[0]
+        lock = _visible_widgets(win, QPushButton, "prototype_radial_lock")[0]
+        exclude_pt = exclude.mapTo(viewport, exclude.rect().center())
+        lock_pt = lock.mapTo(viewport, lock.rect().center())
+
+        _drag_right_move(viewport, exclude_pt, qapp)
+        hover = _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        assert len(hover) == 1, "hovered action did not show its label"
+        assert hover[0].text() == exclude.property("label")
+        assert hover[0].text().casefold() == "exclude"
+        assert commands == [] and result.stats.to_dict() == before
+        assert canvas.selection is None
+
+        _drag_right_move(viewport, lock_pt, qapp)
+        hover = _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        assert len(hover) == 1 and hover[0].text() == lock.property("label")
+        assert hover[0].text().casefold() != "exclude"
+        assert commands == [] and result.stats.to_dict() == before
+
+        outside = _outside_menu_point(viewport, menu, start)
+        _drag_right_move(viewport, outside, qapp)
+        assert not _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        assert commands == [] and result.stats.to_dict() == before
+
+        _drag_right_move(viewport, exclude_pt, qapp)
+        hover = _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        assert len(hover) == 1 and hover[0].text().casefold() == "exclude"
+        QTest.mouseRelease(viewport, Qt.RightButton, Qt.NoModifier, exclude_pt)
+        qapp.processEvents()
+        assert commands == ["exclude"]
+        assert result.stats.n_cells_total == 2
+        assert result.stats.n_amas == 2 and result.stats.n_extracellular == 1
+        assert result.stats.to_dict() != before
+        assert canvas.selection == ("nucleus", 2)
+        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert not _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+
+        # Releasing a meaningful drag outside cancels without mutating or reselecting.
+        after_exclude = result.stats.to_dict()
+        n3 = next(n for n in result.nuclei if n.id == 3)
+        start3 = _view_pos(canvas, n3.x, n3.y)
+        QTest.mousePress(viewport, Qt.RightButton, Qt.NoModifier, start3)
+        qapp.processEvents()
+        menu3 = _visible_widgets(win, QWidget, "prototype_radial_menu")[0]
+        outside3 = _outside_menu_point(viewport, menu3, start3)
+        _drag_right_move(viewport, outside3, qapp)
+        assert not _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+        commands.clear()
+        QTest.mouseRelease(viewport, Qt.RightButton, Qt.NoModifier, outside3)
+        qapp.processEvents()
+        assert commands == []
+        assert result.stats.to_dict() == after_exclude
+        assert canvas.selection == ("nucleus", 2)
+        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert not _visible_widgets(win, QLabel, "prototype_radial_hover_label")
+    finally:
+        _close_window(win, qapp)
+
+
+def test_stationary_right_click_esc_and_left_release_action(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        viewport = canvas.viewport()
+        before = result.stats.to_dict()
+        commands: list[str] = []
+        canvas.command_requested.connect(lambda command, _arg: commands.append(command))
+        n2 = next(n for n in result.nuclei if n.id == 2)
+        start = _view_pos(canvas, n2.x, n2.y)
+
+        QTest.mousePress(viewport, Qt.RightButton, Qt.NoModifier, start)
+        qapp.processEvents()
+        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert canvas.selection is None and result.stats.to_dict() == before
+        QTest.mouseRelease(viewport, Qt.RightButton, Qt.NoModifier, start)
+        qapp.processEvents()
+        assert _visible_widgets(win, QWidget, "prototype_radial_menu"), (
+            "stationary right click must leave the radial open for a left click"
+        )
+        assert canvas.selection == ("nucleus", 2)
+        assert commands == [] and result.stats.to_dict() == before
+
+        exclude = _visible_widgets(win, QPushButton, "prototype_radial_exclude")[0]
+        QTest.mousePress(exclude, Qt.LeftButton)
+        qapp.processEvents()
+        assert result.stats.to_dict() == before, "button press alone must not run the action"
+        assert commands == []
+        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        QTest.mouseRelease(exclude, Qt.LeftButton)
+        qapp.processEvents()
+        assert commands == ["exclude"]
+        assert result.stats.n_cells_total == 2
+        assert result.stats.to_dict() != before
+        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+
+        # Esc closes a stationary-opened radial without mutating or dispatching.
+        n3 = next(n for n in result.nuclei if n.id == 3)
+        after_exclude = result.stats.to_dict()
+        _scene_click(canvas, n3.x, n3.y, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert canvas.selection == ("nucleus", 3)
+        commands.clear()
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+        assert commands == []
+        assert result.stats.to_dict() == after_exclude
+
+        # The mixed-overlap chooser remains usable after the mark gesture changes.
+        p1 = next(p for p in result.parasites if p.id == 1)
+        _scene_click(canvas, p1.x, p1.y, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
+        assert _visible_widgets(win, QPushButton, "prototype_radial_choose_nucleus")
+        assert result.stats.to_dict() == after_exclude
+        _click_radial(win, "prototype_radial_choose_nucleus", qapp)
+        assert canvas.selection == ("nucleus", 1)
+        assert _visible_widgets(win, QPushButton, "prototype_radial_exclude")
+        assert result.stats.to_dict() == after_exclude
+    finally:
+        _close_window(win, qapp)
+
+
+def test_idle_rmb_with_armed_placement_tool_opens_radial(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        parasites_before = len(result.parasites)
+        _tool(win, "add_amastigote", qapp)
+
+        _scene_click(canvas, 350, 160, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QPushButton, "prototype_radial_fit"), (
+            "idle right-click with armed placement tool did not open the radial"
+        )
+        assert len(result.parasites) == parasites_before
+        _dismiss_radial(canvas, qapp)
+
+        p1 = next(p for p in result.parasites if p.id == 1)
+        _scene_click(canvas, p1.x, p1.y, qapp, button=Qt.RightButton)
+        assert canvas.selection is None, (
+            f"armed-tool right-click over mixed overlap selected {canvas.selection!r}"
+        )
+        assert _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_move_parasite")
+        _click_radial(win, "prototype_radial_choose_parasite", qapp)
+        assert canvas.selection == ("parasite", 1)
+        assert _visible_widgets(win, QPushButton, "prototype_radial_move_parasite")
+        assert len(result.parasites) == parasites_before
+    finally:
+        _close_window(win, qapp)
+
+
+def test_placing_and_drawing_then_ordinary_left_click_selects(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+
+        initial_nuclei = {n.id for n in result.nuclei}
+
+        _tool(win, "add_amastigote", qapp)
+        _scene_click(canvas, 300, 280, qapp)
+        placed = max(result.parasites, key=lambda p: p.id)
+        assert placed.manual and placed.kind == "amastigote"
+        assert "mark amastigote (4)" in _tool_target_text(win).lower()
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+        _scene_click(canvas, placed.x, placed.y, qapp)
+        assert canvas.selection == ("parasite", placed.id), (
+            f"ordinary LMB after placing selected {canvas.selection!r}"
+        )
+        _tool(win, "edit", qapp)
+        for x, y in ((150, 260), (190, 260), (190, 300), (150, 300)):
+            _scene_click(canvas, x, y, qapp)
+        QTest.keyClick(canvas, Qt.Key_Return)
+        qapp.processEvents()
+        new_ids = {n.id for n in result.nuclei} - initial_nuclei
+        assert len(new_ids) == 1
+        new_id = new_ids.pop()
+        assert "nuclei (n)" in _tool_target_text(win).lower()
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+        _scene_click(canvas, 170, 280, qapp)
+        assert canvas.selection == ("nucleus", new_id), (
+            f"ordinary LMB after drawing selected {canvas.selection!r}"
+        )
+    finally:
+        _close_window(win, qapp)
+
+
+def test_default_window_shows_quick_legend_and_tool_target(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        hint = _visible_text(win, "prototype_hint")
+        assert "right-click" in hint and "space+drag" in hint, (
+            f"quick legend not visible with expected controls: {hint!r}"
+        )
+        assert _visible_widgets(win, QWidget, "prototype_tool_target"), (
+            "active mode/target indicator is not visible"
+        )
+        assert [n.id for n in result.nuclei] == [1, 2, 3]
+        assert [
+            (p.id, p.kind, p.assigned_cell_id) for p in result.parasites
+        ] == [
+            (1, "amastigote", 1),
+            (2, "amastigote", 1),
+            (3, "trypomastigote", None),
+            (4, "extracellular", None),
+        ]
+        assert result.stats.n_cells_total == 3
+        assert result.stats.n_amas == 2
+        assert result.stats.n_tripos == 1
+        assert result.stats.n_extracellular == 1
+        assert result.stats.per_cell_ama_counts[1] == 2
+
+        p4 = next(p for p in result.parasites if p.id == 4)
+        _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
+        picked = _visible_text(win, "prototype_tool_target")
+        assert "4" in picked, f"picked target not reported: {picked!r}"
+    finally:
+        _close_window(win, qapp)
+
+
+def _review_state(win: ContourPrototypeWindow):
+    return win._review[win.current_index]
+
+
+def _visible_scene_items(canvas: ContourCanvas):
+    return [item for item in canvas.scene().items() if item.isVisible()]
+
+
+def _grab(canvas: ContourCanvas):
+    return canvas.viewport().grab().toImage()
+
+
+def _rgb(image, x: int, y: int) -> tuple[int, int, int]:
+    color = image.pixelColor(int(x), int(y))
+    return (color.red(), color.green(), color.blue())
+
+
+def _near_white(image, x: int, y: int, spread: int = 3) -> bool:
+    for dx in range(-spread, spread + 1):
+        for dy in range(-spread, spread + 1):
+            if min(_rgb(image, x + dx, y + dy)) >= 235:
+                return True
+    return False
+
+
+def _draw_polygon_nucleus(win, canvas, qapp, points):
+    _tool(win, "edit", qapp)
+    for x, y in points:
+        _scene_click(canvas, x, y, qapp)
+    x0, y0 = points[0]
+    _scene_click(canvas, x0 + 2, y0 + 2, qapp)
+    assert not canvas.has_gesture, "polygon draft did not close by clicking the start handle"
+    result = win.current_result()
+    return max(result.nuclei, key=lambda nucleus: nucleus.id)
+
+
+def _wait_v_hold(canvas, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not canvas.v_hold_active and time.monotonic() < deadline:
+        QTest.qWait(20)
+    assert canvas.v_hold_active, "holding V did not activate the magnifier lens"
+
+
+def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        state = _review_state(win)
+        _tool(win, "add_extracellular", qapp)
+        _scene_click(canvas, 350, 160, qapp)
+        added = max(result.parasites, key=lambda p: p.id)
+        before_stats = result.stats.to_dict()
+
+        _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
+        assert canvas.selection == ("parasite", added.id)
+        menu = _visible_widgets(win, QWidget, "prototype_radial_menu")[0]
+        move = _visible_widgets(win, QPushButton, "prototype_radial_move_parasite")[0]
+        lock = _visible_widgets(win, QPushButton, "prototype_radial_lock")[0]
+        delete = _visible_widgets(win, QPushButton, "prototype_radial_delete")[0]
+        assert lock.property("lockState") == "unlocked"
+        assert lock.property("iconKind") == "lock_open"
+        assert delete.property("danger") == "true"
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_assign")
+        menu_center = menu.rect().center()
+
+        def dist(button):
+            mapped = button.mapTo(menu, button.rect().center())
+            return math.hypot(mapped.x() - menu_center.x(), mapped.y() - menu_center.y())
+
+        assert dist(delete) > dist(move) + 8.0, "delete must sit on the farther outer orbit"
+        assert dist(move) > 0.0
+
+        _click_radial(win, "prototype_radial_lock", qapp)
+        assert added.id in state.locked_parasites
+        assert canvas.armed_command == "lock"
+        assert "lock / unlock (k)" in _tool_target_text(win).lower()
+        assert result.stats.to_dict() == before_stats
+        assert not _visible_widgets(win, QWidget, "prototype_radial_menu")
+
+        _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
+        lock = _visible_widgets(win, QPushButton, "prototype_radial_lock")[0]
+        assert lock.property("lockState") == "locked"
+        assert lock.property("iconKind") == "lock_closed"
+        assert lock.toolTip().lower() == "unlock"
+        _click_radial(win, "prototype_radial_lock", qapp)
+        assert added.id not in state.locked_parasites
+        assert canvas.armed_command == "lock"
+
+        # Escape drops the armed action so ordinary left-click selects again.
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert canvas.armed_command is None
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+
+        QTest.keyClick(canvas, Qt.Key_2)
+        qapp.processEvents()
+        assert canvas.scope == "CH2"
+        _scene_click(canvas, added.x, added.y, qapp)
+        assert canvas.selection == ("parasite", added.id)
+        _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QPushButton, "prototype_radial_lock")
+        _click_radial(win, "prototype_radial_lock", qapp)
+        assert added.id in state.locked_parasites
+        assert state.geometry_locked_nuclei == set()
+        assert state.locked_nuclei == set()
+        assert result.stats.to_dict() == before_stats
+    finally:
+        _close_window(win, qapp)
+
+
+def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        p3 = next(p for p in result.parasites if p.id == 3)
+        n2 = next(n for n in result.nuclei if n.id == 2)
+        channel = _combo(win, "prototype_channel")
+        assert channel.currentText() == "CH4"
+        assert canvas.scope == "CH4"
+
+        _select_parasite(win, 3, qapp)
+        QTest.keyClick(canvas, Qt.Key_1)
+        qapp.processEvents()
+        assert canvas.scope == "CH1" and channel.currentText() == "CH1"
+        assert canvas.selection is None
+        _scene_click(canvas, p3.x, p3.y, qapp)
+        assert canvas.selection is None
+        _scene_click(canvas, n2.x, n2.y, qapp)
+        assert canvas.selection == ("nucleus", 2)
+
+        QTest.keyClick(canvas, Qt.Key_2)
+        qapp.processEvents()
+        assert canvas.scope == "CH2" and channel.currentText() == "CH2"
+        assert canvas.selection is None
+        _scene_click(canvas, n2.x, n2.y, qapp)
+        assert canvas.selection is None
+        _scene_click(canvas, p3.x, p3.y, qapp)
+        assert canvas.selection == ("parasite", 3)
+
+        QTest.keyClick(canvas, Qt.Key_3)
+        qapp.processEvents()
+        assert canvas.scope == "CH4" and channel.currentText() == "CH4"
+        assert canvas.selection == ("parasite", 3)
+        _scene_click(canvas, p3.x, p3.y, qapp)
+        assert canvas.selection == ("parasite", 3)
+        _scene_click(canvas, n2.x, n2.y, qapp)
+        assert canvas.selection == ("nucleus", 2)
+
+        channel.setCurrentText("CH2")
+        qapp.processEvents()
+        assert canvas.scope == "CH2" and canvas.selection is None
+        channel.setCurrentText("CH4")
+        qapp.processEvents()
+        assert canvas.scope == "CH4"
+
+        # Nucleus editor shortcut is independent of channel; CH2 refuses it cleanly.
+        QTest.keyClick(canvas, Qt.Key_N)
+        qapp.processEvents()
+        assert "nuclei (n)" in _tool_target_text(win).lower()
+        QTest.keyClick(canvas, Qt.Key_R, Qt.ShiftModifier)
+        qapp.processEvents()
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+        QTest.keyClick(canvas, Qt.Key_2)
+        qapp.processEvents()
+        QTest.keyClick(canvas, Qt.Key_N)
+        qapp.processEvents()
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+        QTest.keyClick(canvas, Qt.Key_R, Qt.ShiftModifier)
+        qapp.processEvents()
+        QTest.keyClick(canvas, Qt.Key_1)
+        qapp.processEvents()
+        QTest.keyClick(canvas, Qt.Key_N)
+        qapp.processEvents()
+        assert "nuclei (n)" in _tool_target_text(win).lower()
+
+        # Leaving CH1 cancels an in-progress contour draft and clears edit mode.
+        _scene_click(canvas, 350, 280, qapp)
+        _scene_click(canvas, 390, 300, qapp)
+        assert canvas.has_gesture
+        QTest.keyClick(canvas, Qt.Key_2)
+        qapp.processEvents()
+        assert not canvas.has_gesture
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+        QTest.keyClick(canvas, Qt.Key_1)
+        qapp.processEvents()
+        QTest.keyClick(canvas, Qt.Key_N)
+        qapp.processEvents()
+        _scene_click(canvas, 350, 280, qapp)
+        _scene_click(canvas, 390, 300, qapp)
+        assert canvas.has_gesture
+        channel.setCurrentText("CH2")
+        qapp.processEvents()
+        assert not canvas.has_gesture
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+    finally:
+        _close_window(win, qapp)
+
+
+def test_ch1_geometry_lock_isolated_from_assigned_parasite_and_undo(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        state = _review_state(win)
+        QTest.keyClick(canvas, Qt.Key_1)
+        qapp.processEvents()
+        _select_nucleus(win, 1, qapp)
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+
+        assert state.geometry_locked_nuclei == {1}
+        assert state.locked_nuclei == set()
+        assert state.locked_parasites == set()
+        assert state.is_geometry_locked(("nucleus", 1), result)
+        assert not state.is_geometry_locked(("parasite", 1), result)
+        assert result.stats.n_amas == 2
+        assert result.stats.per_cell_ama_counts[1] == 2
+
+        QTest.keyClick(canvas, Qt.Key_2)
+        qapp.processEvents()
+        _select_parasite(win, 1, qapp)
+        _tool(win, "move_parasite", qapp)
+        _scene_click(canvas, 200, 150, qapp)
+        p1 = next(p for p in result.parasites if p.id == 1)
+        assert abs(p1.x - 200.0) <= 2.0 and abs(p1.y - 150.0) <= 2.0
+
+        QTest.keyClick(canvas, Qt.Key_3)
+        qapp.processEvents()
+        _select_nucleus(win, 1, qapp)
+        _apply_action(win, "lock", qapp)
+        assert 1 in state.locked_nuclei
+        _select_parasite(win, 1, qapp)
+        _tool(win, "move_parasite", qapp)
+        before = (p1.x, p1.y)
+        _scene_click(canvas, 300, 300, qapp)
+        assert (p1.x, p1.y) == before, "full CH4 lock must freeze an owned parasite"
+
+        _undo(win, qapp)
+        state = _review_state(win)
+        assert 1 not in state.locked_nuclei and 1 in state.geometry_locked_nuclei
+        p1 = next(p for p in result.parasites if p.id == 1)
+        assert abs(p1.x - 200.0) <= 2.0 and abs(p1.y - 150.0) <= 2.0
+        _undo(win, qapp)
+        state = _review_state(win)
+        p1 = next(p for p in result.parasites if p.id == 1)
+        assert abs(p1.x - 102.0) <= 2.0 and abs(p1.y - 94.0) <= 2.0
+        assert p1.assigned_cell_id == 1
+        _undo(win, qapp)
+        state = _review_state(win)
+        assert state.geometry_locked_nuclei == set()
+        assert state.locked_nuclei == set()
+        assert result.stats.per_cell_ama_counts[1] == 2
+    finally:
+        _close_window(win, qapp)
+
+
+def test_ch1_geometry_lock_and_parasite_lock_undo_steps(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        state = _review_state(win)
+        QTest.keyClick(canvas, Qt.Key_1)
+        qapp.processEvents()
+        _select_nucleus(win, 1, qapp)
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.geometry_locked_nuclei == {1}
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.geometry_locked_nuclei == set()
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.geometry_locked_nuclei == {1}
+        _undo(win, qapp)
+        state = _review_state(win)
+        assert state.geometry_locked_nuclei == set()
+        assert not state.is_geometry_locked(("nucleus", 1), result)
+        _undo(win, qapp)
+        state = _review_state(win)
+        assert state.geometry_locked_nuclei == {1}
+        _undo(win, qapp)
+        state = _review_state(win)
+        assert state.geometry_locked_nuclei == set()
+
+        QTest.keyClick(canvas, Qt.Key_2)
+        qapp.processEvents()
+        p3 = next(p for p in result.parasites if p.id == 3)
+        before = result.stats.to_dict()
+        _scene_click(canvas, p3.x, p3.y, qapp)
+        assert canvas.selection == ("parasite", 3)
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.locked_parasites == {3}
+        assert state.geometry_locked_nuclei == set()
+        assert state.locked_nuclei == set()
+        assert result.stats.to_dict() == before
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.locked_parasites == set()
+        QTest.keyClick(canvas, Qt.Key_K)
+        qapp.processEvents()
+        assert state.locked_parasites == {3}
+        _undo(win, qapp)
+        state = _review_state(win)
+        assert state.locked_parasites == set()
+    finally:
+        _close_window(win, qapp)
+
+
+def test_midpoint_insert_adjacent_merge_and_invalid_edits(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        win.one_to_one()
+        qapp.processEvents()
+        result = win.current_result()
+        canvas = _canvas(win)
+        commits: list[tuple[int, list[tuple[float, float]]]] = []
+        canvas.geometry_committed.connect(
+            lambda nid, pts: commits.append((int(nid), [(float(x), float(y)) for x, y in pts]))
+        )
+        nucleus = _draw_polygon_nucleus(
+            win, canvas, qapp, ((200, 270), (270, 270), (270, 330), (200, 330))
+        )
+        nid = nucleus.id
+        assert len(nucleus.contour_xy) == 4
+        assert abs(nucleus.x - 235.0) <= 4.0 and abs(nucleus.y - 300.0) <= 4.0
+        _tool(win, "edit", qapp)
+        _scene_click(canvas, nucleus.x, nucleus.y, qapp)
+        assert canvas.selection == ("nucleus", nid)
+        viewport = canvas.viewport()
+        interior_cursor = viewport.cursor().pixmap().toImage()
+        mid = _view_pos(canvas, 235.0, 270.0)
+        QTest.mouseMove(viewport, mid)
+        qapp.processEvents()
+        assert viewport.cursor().shape() == Qt.BitmapCursor
+        assert canvas.cursor_action_icon == ("contour", None, False)
+        assert viewport.cursor().pixmap().toImage() != interior_cursor
+
+        before_vertices = len(nucleus.contour_xy)
+        before_commits = len(commits)
+        QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, mid)
+        qapp.processEvents()
+        nucleus = next(n for n in result.nuclei if n.id == nid)
+        assert len(nucleus.contour_xy) == before_vertices + 1
+        inserted = min(
+            nucleus.contour_xy,
+            key=lambda p: (float(p[0]) - 235.0) ** 2 + (float(p[1]) - 270.0) ** 2,
+        )
+        assert math.hypot(float(inserted[0]) - 235.0, float(inserted[1]) - 270.0) <= 2.0
+        assert len(commits) == before_commits + 1 and commits[-1][0] == nid
+        dest = (float(inserted[0]), float(inserted[1]))
+
+        # Dragging adjacent A onto the inserted vertex merges only A, keeps dest.
+        _scene_drag(canvas, 200.0, 270.0, dest[0], dest[1], qapp)
+        nucleus = next(n for n in result.nuclei if n.id == nid)
+        assert len(nucleus.contour_xy) == before_vertices
+        assert min(
+            math.hypot(float(px) - dest[0], float(py) - dest[1])
+            for px, py in nucleus.contour_xy
+        ) <= 1.0
+        assert min(
+            math.hypot(float(px) - 200.0, float(py) - 270.0)
+            for px, py in nucleus.contour_xy
+        ) > 5.0
+        assert len(commits) == before_commits + 2
+
+        _undo(win, qapp)
+        nucleus = next(n for n in result.nuclei if n.id == nid)
+        assert len(nucleus.contour_xy) == before_vertices + 1
+        assert min(
+            math.hypot(float(px) - 200.0, float(py) - 270.0)
+            for px, py in nucleus.contour_xy
+        ) <= 1.0
+        _scene_click(canvas, nucleus.x, nucleus.y, qapp)
+        assert canvas.selection == ("nucleus", nid)
+
+        # Dragging A near a non-adjacent vertex only moves it, never merges.
+        _scene_drag(canvas, 200.0, 270.0, 265.0, 324.0, qapp)
+        nucleus = next(n for n in result.nuclei if n.id == nid)
+        assert len(nucleus.contour_xy) == before_vertices + 1
+        assert min(
+            math.hypot(float(px) - 265.0, float(py) - 324.0)
+            for px, py in nucleus.contour_xy
+        ) <= 2.0
+        assert min(
+            math.hypot(float(px) - 270.0, float(py) - 330.0)
+            for px, py in nucleus.contour_xy
+        ) <= 1.0
+        assert len(commits) == before_commits + 3
+        _undo(win, qapp)
+
+        # A press with tiny movement is selection-safe and leaves geometry alone.
+        nucleus = next(n for n in result.nuclei if n.id == nid)
+        _scene_click(canvas, nucleus.x, nucleus.y, qapp)
+        assert canvas.selection == ("nucleus", nid)
+        contour_before = [(float(px), float(py)) for px, py in nucleus.contour_xy]
+        commits_before = len(commits)
+        start = _view_pos(canvas, 200.0, 270.0)
+        nudged = QPoint(start.x() + 2, start.y())
+        QTest.mousePress(viewport, Qt.LeftButton, Qt.NoModifier, start)
+        QTest.mouseMove(viewport, nudged)
+        qapp.processEvents()
+        QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, nudged)
+        qapp.processEvents()
+        nucleus = next(n for n in result.nuclei if n.id == nid)
+        assert [(float(px), float(py)) for px, py in nucleus.contour_xy] == contour_before
+        assert len(commits) == commits_before
+        assert not canvas.has_gesture
+
+        # Merging two vertices of a triangle would leave <3 vertices: revert all.
+        triangle = _draw_polygon_nucleus(
+            win, canvas, qapp, ((320, 40), (400, 40), (400, 110))
+        )
+        _tool(win, "edit", qapp)
+        _scene_click(canvas, 373, 63, qapp)
+        assert canvas.selection == ("nucleus", triangle.id)
+        tri_before = [(float(px), float(py)) for px, py in triangle.contour_xy]
+        assert len(tri_before) == 3
+        commits_before = len(commits)
+        _scene_drag(canvas, 320.0, 40.0, 400.0, 40.0, qapp)
+        triangle = next(n for n in result.nuclei if n.id == triangle.id)
+        assert [(float(px), float(py)) for px, py in triangle.contour_xy] == tri_before
+        assert len(commits) == commits_before
+        assert not canvas.has_gesture
+    finally:
+        _close_window(win, qapp)
+
+
+def test_edit_press_over_parasite_keeps_nucleus_edit_context(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        commits: list[int] = []
+        canvas.geometry_committed.connect(lambda nid, _pts: commits.append(int(nid)))
+        nucleus = _draw_polygon_nucleus(
+            win, canvas, qapp, ((430, 60), (510, 60), (510, 130), (430, 130))
+        )
+        _tool(win, "edit", qapp)
+        _scene_click(canvas, nucleus.x, nucleus.y, qapp)
+        assert canvas.selection == ("nucleus", nucleus.id)
+        before_vertices = len(nucleus.contour_xy)
+        p4 = next(p for p in result.parasites if p.id == 4)
+        _scene_click(canvas, p4.x, p4.y, qapp)
+        assert canvas.selection == ("nucleus", nucleus.id)
+        assert not _visible_widgets(win, QPushButton, "prototype_radial_choose_parasite")
+        nucleus = next(n for n in result.nuclei if n.id == nucleus.id)
+        assert len(nucleus.contour_xy) == before_vertices + 1
+        assert commits == [nucleus.id]
+        assert any(p.id == 4 for p in result.parasites)
+        assert result.stats.n_extracellular == 1
+    finally:
+        _close_window(win, qapp)
+
+
+def test_v_tap_hides_markup_and_hold_lens_hides_only_inside_white_circle(
+    tmp_path: Path, qapp
+):
+    win = _make_window(tmp_path, qapp)
+    try:
+        win.one_to_one()
+        qapp.processEvents()
+        result = win.current_result()
+        canvas = _canvas(win)
+        viewport = canvas.viewport()
+        p3 = next(p for p in result.parasites if p.id == 3)
+        p4 = next(p for p in result.parasites if p.id == 4)
+        p4_view = _view_pos(canvas, p4.x, p4.y)
+        p3_view = _view_pos(canvas, p3.x, p3.y)
+        visible_before = len(_visible_scene_items(canvas))
+        before = _grab(canvas)
+
+        # V tap toggles all markup off and back on; H no longer hides anything.
+        QTest.keyClick(canvas, Qt.Key_V)
+        qapp.processEvents()
+        assert canvas.annotations_hidden is True
+        assert len(_visible_scene_items(canvas)) < visible_before
+        bare = _grab(canvas)
+        QTest.keyClick(canvas, Qt.Key_V)
+        qapp.processEvents()
+        assert canvas.annotations_hidden is False
+        assert len(_visible_scene_items(canvas)) == visible_before
+
+        # Pick the strongest visible marker pixel near p4 as the lens centre.
+        best = (-1, p4_view.x(), p4_view.y())
+        for yy in range(p4_view.y() - 14, p4_view.y() + 15):
+            for xx in range(p4_view.x() - 14, p4_view.x() + 15):
+                diff = sum(abs(a - b) for a, b in zip(_rgb(before, xx, yy), _rgb(bare, xx, yy)))
+                if diff > best[0]:
+                    best = (diff, xx, yy)
+        assert best[0] >= 120, f"no bright p4 marker found near {p4_view}: {best[0]}"
+        px, py = best[1], best[2]
+        before_px = _rgb(before, px, py)
+        bare_px = _rgb(bare, px, py)
+        QTest.mouseMove(viewport, QPoint(px, py))
+        qapp.processEvents()
+
+        QTest.keyPress(canvas, Qt.Key_V)
+        _wait_v_hold(canvas)
+        assert canvas.annotations_hidden is False
+        assert len(_visible_scene_items(canvas)) == visible_before
+        held = _grab(canvas)
+        center = _rgb(held, px, py)
+        assert max(before_px) >= 180 and max(center) <= 120
+        assert center == bare_px, f"lens shows different pixels from the bare image: {center} vs {bare_px}"
+        for step in range(8):
+            angle = step * math.pi / 4.0
+            rx = px + int(round(72.0 * math.cos(angle)))
+            ry = py + int(round(72.0 * math.sin(angle)))
+            assert _near_white(held, rx, ry), f"missing white lens boundary near {(rx, ry)}"
+        p3x, p3y = p3_view.x(), p3_view.y()
+        assert math.hypot(p3x - px, p3y - py) > 90.0
+        assert _rgb(held, p3x, p3y) == _rgb(before, p3x, p3y), (
+            "V hold changed markup outside the lens circle"
+        )
+
+        QTest.keyRelease(canvas, Qt.Key_V)
+        qapp.processEvents()
+        assert not canvas.v_hold_active
+        assert canvas.annotations_hidden is False
+        assert _rgb(_grab(canvas), px, py) == before_px
+
+        # Hold temporarily reveals markup even from the hidden tap state, then
+        # release restores the prior hidden toggle.
+        QTest.keyClick(canvas, Qt.Key_V)
+        qapp.processEvents()
+        assert canvas.annotations_hidden is True
+        QTest.keyPress(canvas, Qt.Key_V)
+        _wait_v_hold(canvas)
+        assert canvas.annotations_hidden is False
+        assert len(_visible_scene_items(canvas)) == visible_before
+        hidden_hold = _grab(canvas)
+        assert _rgb(hidden_hold, px, py) != before_px
+        QTest.keyRelease(canvas, Qt.Key_V)
+        qapp.processEvents()
+        assert not canvas.v_hold_active
+        assert canvas.annotations_hidden is True
+        QTest.keyClick(canvas, Qt.Key_V)
+        qapp.processEvents()
+        assert canvas.annotations_hidden is False
+        restored = _grab(canvas)
+        assert _rgb(restored, px, py) == before_px
+        assert _rgb(restored, p3x, p3y) == _rgb(before, p3x, p3y)
+    finally:
+        _close_window(win, qapp)
+
+
+def test_radial_sticky_add_cursor_glyphs_and_click_semantics(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        viewport = canvas.viewport()
+        original_ids = {p.id for p in result.parasites}
+
+        _scene_click(canvas, 350, 160, qapp, button=Qt.RightButton)
+        ring = [
+            b
+            for b in win.findChildren(QPushButton)
+            if b.isVisible() and b.property("role") == "ring"
+        ]
+        assert ring, "right-click did not open radial ring actions"
+        assert all(not b.icon().isNull() for b in ring), (
+            "radial actions must render custom bitmap icons"
+        )
+        _click_radial(win, "prototype_radial_add_amastigote", qapp)
+
+        first_ids = {p.id for p in result.parasites} - original_ids
+        assert len(first_ids) == 1, "sticky radial add must apply once immediately"
+        first = next(p for p in result.parasites if p.id in first_ids)
+        assert first.manual and first.kind == "amastigote"
+        assert (first.x, first.y) == pytest.approx((350.0, 160.0), abs=1.0)
+        assert "mark amastigote (4)" in _tool_target_text(win).lower()
+        assert canvas.armed_command is None
+
+        # Cursor glyphs are custom pixmap cursors per (glyph, badge, danger).
+        QTest.mouseMove(viewport, _view_pos(canvas, 300, 300))
+        qapp.processEvents()
+        assert canvas.cursor_action_icon == ("amastigote", "add", False)
+        add_cursor = viewport.cursor()
+        add_key = ("cross", "amastigote", "add", False)
+        assert add_key in canvas._mode_cursors
+        assert not add_cursor.pixmap().isNull()
+        assert (
+            add_cursor.pixmap().cacheKey()
+            == canvas._mode_cursors[add_key].pixmap().cacheKey()
+        )
+
+        # The armed kind stays active: the next empty click adds another mark.
+        second_ids = {p.id for p in result.parasites} - original_ids - first_ids
+        assert not second_ids
+        _scene_click(canvas, 320, 300, qapp)
+        second_ids = {p.id for p in result.parasites} - original_ids - first_ids
+        assert len(second_ids) == 1, "sticky add did not stay armed after first click"
+        second = next(p for p in result.parasites if p.id in second_ids)
+        assert second.kind == "amastigote" and second.manual
+        assert (second.x, second.y) == pytest.approx((320.0, 300.0), abs=1.0)
+        after_adds = {p.id for p in result.parasites}
+
+        # Hovering another kind shows the swap badge; click replaces in place.
+        p3 = next(p for p in result.parasites if p.id == 3)
+        QTest.mouseMove(viewport, _view_pos(canvas, p3.x, p3.y))
+        qapp.processEvents()
+        assert canvas.cursor_action_icon == ("amastigote", "swap", False)
+        swap_cursor = viewport.cursor()
+        assert swap_cursor.pixmap().cacheKey() != add_cursor.pixmap().cacheKey()
+        count_before_swap = len(result.parasites)
+        _scene_click(canvas, p3.x, p3.y, qapp)
+        assert p3.kind == "amastigote"
+        assert len(result.parasites) == count_before_swap
+        assert {p.id for p in result.parasites} == after_adds
+
+        # Hovering the same kind is a plain glyph with no badge; click no-ops.
+        QTest.mouseMove(viewport, _view_pos(canvas, p3.x, p3.y))
+        qapp.processEvents()
+        assert canvas.cursor_action_icon == ("amastigote", None, False)
+        plain_cursor = viewport.cursor()
+        assert not plain_cursor.pixmap().isNull()
+        assert plain_cursor.pixmap().cacheKey() not in (
+            add_cursor.pixmap().cacheKey(),
+            swap_cursor.pixmap().cacheKey(),
+        )
+        stats_before_noop = result.stats.to_dict()
+        selection_before_noop = canvas.selection
+        _scene_click(canvas, p3.x, p3.y, qapp)
+        assert {p.id for p in result.parasites} == after_adds
+        assert result.stats.to_dict() == stats_before_noop
+        assert canvas.selection == selection_before_noop
+
+        # Clicks on blank canvas outside the image never add a clamped mark.
+        outside = _view_pos(canvas, -20.0, 180.0)
+        assert viewport.rect().contains(outside)
+        QTest.mouseMove(viewport, outside)
+        qapp.processEvents()
+        assert canvas.cursor_action_icon == ("amastigote", None, False)
+        _scene_click(canvas, -20.0, 180.0, qapp)
+        assert {p.id for p in result.parasites} == after_adds
+        assert result.stats.to_dict() == stats_before_noop
+
+        # V hold takes precedence over the armed tool without cancelling it.
+        QTest.mouseMove(viewport, _view_pos(canvas, 300, 300))
+        qapp.processEvents()
+        assert canvas.cursor_action_icon == ("amastigote", "add", False)
+        QTest.keyPress(canvas, Qt.Key_V)
+        _wait_v_hold(canvas)
+        assert canvas.v_hold_active
+        assert canvas.cursor_action_icon is None
+        QTest.keyRelease(canvas, Qt.Key_V)
+        qapp.processEvents()
+        assert not canvas.v_hold_active
+        QTest.mouseMove(viewport, _view_pos(canvas, 300, 300))
+        qapp.processEvents()
+        assert canvas.cursor_action_icon == ("amastigote", "add", False)
+        assert "mark amastigote (4)" in _tool_target_text(win).lower()
+
+        # Escape resets an idle armed tool; in a draft it cancels only gesture.
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+        assert canvas.cursor_action_icon is None
+
+        _tool(win, "edit", qapp)
+        _scene_click(canvas, 300, 140, qapp)
+        _scene_click(canvas, 340, 140, qapp)
+        assert canvas.has_gesture
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert not canvas.has_gesture
+        assert "nuclei (n)" in _tool_target_text(win).lower()
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+    finally:
+        _close_window(win, qapp)
+
+
+def test_armed_radial_review_action_persists_until_escape_or_channel_reset(
+    tmp_path: Path, qapp
+):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        n1 = next(n for n in result.nuclei if n.id == 1)
+        _scene_click(canvas, 240, 90, qapp, button=Qt.RightButton)
+        _click_radial(win, "prototype_radial_exclude", qapp)
+        assert result.stats.n_cells_total == 2
+        assert canvas.armed_command == "exclude"
+        assert "exclude (e)" in _tool_target_text(win).lower()
+
+        # Armed review commands stay active for subsequent left clicks.
+        _scene_click(canvas, n1.x, n1.y, qapp)
+        assert result.stats.n_cells_total == 1
+        assert canvas.armed_command == "exclude"
+
+        QTest.keyClick(canvas, Qt.Key_Escape)
+        qapp.processEvents()
+        assert canvas.armed_command is None
+        assert "review (shift+r)" in _tool_target_text(win).lower()
+
+        # Arm again by restoring nucleus #2 through the radial, then switch to
+        # an incompatible channel: armed exclude must clear while stats hold.
+        _scene_click(canvas, 240, 90, qapp, button=Qt.RightButton)
+        _click_radial(win, "prototype_radial_exclude", qapp)
+        assert result.stats.n_cells_total == 2
+        assert canvas.armed_command == "exclude"
+        stats_before_channel = result.stats.to_dict()
+        QTest.keyClick(canvas, Qt.Key_2)
+        qapp.processEvents()
+        assert canvas.scope == "CH2"
+        assert canvas.armed_command is None
+        target_text = _tool_target_text(win).lower()
+        assert "review (shift+r)" in target_text and "parasites" in target_text
+        assert result.stats.to_dict() == stats_before_channel
+        _scene_click(canvas, 180, 230, qapp)
+        assert canvas.selection == ("parasite", 3)
+        assert result.stats.to_dict() == stats_before_channel
+    finally:
+        _close_window(win, qapp)
+
+
+class _CursorInfo(ctypes.Structure):
+    _fields_ = [
+        ("size", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("handle", wintypes.HANDLE),
+        ("point", wintypes.POINT),
+    ]
+
+
+@pytest.fixture
+def native_user32(qapp):
+    if qapp.platformName() != "windows":
+        pytest.skip("requires native Windows QPA; run with QT_QPA_PLATFORM=windows")
+    user32 = ctypes.windll.user32
+    user32.GetCursorInfo.argtypes = [ctypes.POINTER(_CursorInfo)]
+    user32.GetCursorInfo.restype = wintypes.BOOL
+    user32.mouse_event.argtypes = [wintypes.DWORD] * 4 + [ctypes.c_size_t]
+    user32.mouse_event.restype = None
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    return user32
+
+
+def _native_cursor_handle(user32):
+    info = _CursorInfo(size=ctypes.sizeof(_CursorInfo))
+    assert user32.GetCursorInfo(ctypes.byref(info))
+    assert info.flags & 1 and info.handle
+    return info.handle
+
+
+@pytest.mark.parametrize("mark_with_rmb", [True, False], ids=["drag-release", "click-then-choose"])
+def test_native_windows_radial_activates_parasite_cursor(tmp_path, qapp, native_user32, mark_with_rmb):
+    # QTest.mouseClick bypasses the Windows release/context-menu sequence.
+    left_down, left_up, right_down, right_up = 0x0002, 0x0004, 0x0008, 0x0010
+    saved_pos = QCursor.pos()
+    win = _make_window(tmp_path, qapp)
+    held_buttons = 0
+
+    def button_event(flag):
+        nonlocal held_buttons
+        if flag in (left_down, right_down):
+            held_buttons |= flag
+        else:
+            held_buttons &= ~(flag >> 1)
+        native_user32.mouse_event(flag, 0, 0, 0, 0)
+        QTest.qWait(80)
+
+    try:
+        win.activateWindow()
+        win.raise_()
+        hwnd = int(win.winId())
+        native_user32.SetForegroundWindow(hwnd)
+        canvas = _canvas(win)
+        viewport = canvas.viewport()
+        _combo(win, "prototype_channel").setCurrentText("CH2")
+        QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 320, 160)))
+        QTest.qWait(80)
+        QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 350, 160)))
+        QTest.qWait(80)
+        assert native_user32.GetForegroundWindow() == hwnd
+        arrow = _native_cursor_handle(native_user32)
+        result = win.current_result()
+        original_ids = {p.id for p in result.parasites}
+
+        button_event(right_down)
+        if not mark_with_rmb:
+            button_event(right_up)
+        sectors = _visible_widgets(win, QPushButton, "prototype_radial_add_amastigote")
+        assert sectors, "native RMB did not leave the add sector available"
+        sector, = sectors
+        QCursor.setPos(sector.mapToGlobal(sector.rect().center()))
+        QTest.qWait(80)
+        if mark_with_rmb:
+            button_event(right_up)
+        else:
+            button_event(left_down)
+            button_event(left_up)
+
+        added, = [p for p in result.parasites if p.id not in original_ids]
+        assert added.manual and added.kind == "amastigote"
+        assert (added.x, added.y) == pytest.approx((350.0, 160.0), abs=1.0)
+        assert _native_cursor_handle(native_user32) != arrow
+
+        QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 300, 300)))
+        QTest.qWait(80)
+        assert canvas.cursor_action_icon == ("amastigote", "add", False)
+        add_cursor = _native_cursor_handle(native_user32)
+        assert add_cursor != arrow
+
+        QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 180, 230)))
+        QTest.qWait(80)
+        assert canvas.cursor_action_icon == ("amastigote", "swap", False)
+        assert _native_cursor_handle(native_user32) not in (arrow, add_cursor)
+    finally:
+        if held_buttons:
+            native_user32.mouse_event(held_buttons << 1, 0, 0, 0, 0)
+            QTest.qWait(80)
+        _close_window(win, qapp)
+        QCursor.setPos(saved_pos)

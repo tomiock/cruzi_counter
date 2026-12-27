@@ -218,7 +218,7 @@ def test_benchmark_json_exports_groups_timings_and_missing_gt(tmp_path: Path, ca
     )
     out = capsys.readouterr().out
     assert code == 0
-    assert "sin GT" in out
+    assert "no GT" in out
     assert json_path.exists()
 
     report = json.loads(json_path.read_text(encoding="utf-8"))
@@ -236,12 +236,12 @@ def test_benchmark_json_exports_groups_timings_and_missing_gt(tmp_path: Path, ca
     missing = fields["MOI10/Old/24hpi_2"]
     assert missing["has_gt"] is False
     assert missing["gt"] is None
-    assert missing["gt_status"] == "sin GT"
+    assert missing["gt_status"] == "no GT"
     for key in ("load", "nuclei", "parasites", "association", "total"):
         assert key in missing["timings_ms"]
         assert missing["timings_ms"][key] >= 0.0
     assert fields["MOI10/New/4hpi_1"]["has_gt"] is True
-    assert fields["MOI10/New/4hpi_1"]["gt_status"] == "con GT"
+    assert fields["MOI10/New/4hpi_1"]["gt_status"] == "with GT"
 
     groups = report["subgroups"]
     for dimension in ("condition", "timepoint", "moi", "population"):
@@ -337,9 +337,9 @@ def test_benchmark_without_matching_gt_analyzes_all_fields_and_gate_fails_missin
     )
     out = capsys.readouterr().out
     assert code == 0
-    assert "sin GT" in out
+    assert "no GT" in out
     assert "Evaluated 0 matched GT samples" in out
-    assert "Evaluated 3 total fields (0 con GT, 3 sin GT)" in out
+    assert "Evaluated 3 total fields (0 with GT, 3 no GT)" in out
     assert "MAE%: Cells=N/A | Amas=N/A | Tripos=N/A | InfCells=N/A" in out
     assert "--- Subgroup breakdown ---" in out
     assert "mean_total_ms=" in out
@@ -362,7 +362,7 @@ def test_benchmark_without_matching_gt_analyzes_all_fields_and_gate_fails_missin
     for field in fields.values():
         assert field["has_gt"] is False
         assert field["gt"] is None
-        assert field["gt_status"] == "sin GT"
+        assert field["gt_status"] == "no GT"
         assert not any(
             key.endswith("_mae") or key.endswith("_mae_pct") for key in field["metrics"]
         )

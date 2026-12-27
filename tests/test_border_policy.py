@@ -215,7 +215,7 @@ def test_geometric_2px_fallback_marks_uncertain_and_excludes_sliver():
     assert diag.border_eval_state == "fallback_geometric_2px_unknown"
     assert diag.membrane_unknown is True
     assert diag.border_warning == BORDER_FALLBACK_WARNING
-    assert "M_far sin referencia: corte geometrico 2 px" == BORDER_FALLBACK_WARNING
+    assert "M_far without reference: geometric 2 px cut" == BORDER_FALLBACK_WARNING
     assert nucleus.border_state == "in"
     assert nucleus.membrane_unknown is True
     assert nucleus.border_uncertain_reason is None
