@@ -116,8 +116,8 @@ Right-click a nucleus, parasite, empty image area or overlap to open the radial 
 | Action | Shortcut / Mouse |
 |---|---|
 | **Review / select** *(default mode)* | `Shift+R`; **Left-click** selects a nucleus or parasite and opens its radial actions on **Right-click** |
-| **Nuclei contour tool** | `N`: **Left-click** inside a nucleus to edit its contour, outside to start drawing a new nucleus contour, or on a contour edge to insert a vertex; **drag** a vertex to move it, drag between two nuclei to merge; **Enter** or click the start point closes a contour; **`Esc`** cancels |
-| **Draw estimated territory** | Choose **Territory** from a nucleus radial menu (or draw territory when armed) |
+| **Nuclei contour tool** | `N`: **Left-click** inside an active nucleus to edit its contour, outside active nuclei to draw a new contour, or on an active contour edge to insert a vertex; **drag** a vertex to move it, drag between two nuclei to merge; **Enter** or click the start point closes a contour; **`Esc`** cancels |
+| **Draw or edit an estimated territory** | In CH1 or Combined, right-click an interior nucleus and choose **Territory** to draw, or **Edit territory** to edit. Click an edge to insert a vertex, drag to move it, or press `X` to remove it. Choose **Delete territory** to remove only the territory. |
 | **Move a parasite** | Choose **Move** from its radial menu, then **Left-click** its new center (or drag it when the move tool is active) |
 | **Switch parasite class** | Right-click it and choose **Switch to amastigote / trypomastigote / extracellular** |
 | **Add a parasite** | Right-click empty image area and choose **Add amastigote / trypomastigote / extracellular here**, or press `4` / `5` / `6` and click the image |
@@ -137,6 +137,17 @@ Right-click a nucleus, parasite, empty image area or overlap to open the radial 
 | **Overlays** | `L` toggles parasite-to-nucleus links; `S` toggles the segmented border of the selected nucleus |
 | **Mark Reviewed & jump to next** | Click **Mark Reviewed & Next** or press `Ctrl+Enter`; use `←` / `→` to browse fields |
 | **Save / Export / Close** | `Ctrl+S` saves the session; `Ctrl+E` exports Excel; `Esc` cancels the active gesture/menu or an active batch; closing prompts for unsaved changes |
+
+If two nuclei were detected as one, discard the merged detection, then use `N`
+to draw two separate contours in its place. To restore the original, first
+remove or discard any replacements that overlap it.
+
+A nucleus can have one estimated territory or none. It must enclose the entire
+nucleus without covering any other active nucleus. A territory affects automatic
+assignment when you recalculate; it does not change the nuclear contour.
+Discarding a nucleus suspends its territory until the nucleus is restored.
+Older territories that break these rules are kept for editing but do not affect
+recalculation until repaired.
 
 > **Tip:** Remember that cells partially cut off by the image borders are automatically excluded (along with their surrounding parasites) so `% Infected` stays unbiased.
 

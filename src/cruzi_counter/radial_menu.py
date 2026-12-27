@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 from typing import Callable, Sequence
 
@@ -59,6 +60,7 @@ _GLYPHS = {
     "lock_closed": '<rect x="6.4" y="10.6" width="11.2" height="9" rx="2"/><path d="M9 10.6C9 5.4 15 5.4 15 10.6"/><circle cx="12" cy="14.2" r="1.3" fill="{c}" stroke="none"/><path d="M12 15.3V17.4"/>',
     "lock_open": '<rect x="6.4" y="10.6" width="11.2" height="9" rx="2"/><path d="M9 10.6V8.6C9 4.6 14.2 4.2 15.4 7.4"/><circle cx="12" cy="14.2" r="1.3" fill="{c}" stroke="none"/><path d="M12 15.3V17.4"/>',
     "delete": '<path d="M5 7.2H19M9.4 7.2V4.6H14.6V7.2M6.8 7.2L7.9 20H16.1L17.2 7.2M10.4 10.2L10.9 17.4M13.6 10.2L13.1 17.4"/>',
+    "delete_territory": '<polygon points="4.6,8.6 10,4.4 19,7.2 18.4,16.6 9.6,19.4 4.4,14.4"/><path d="M8.2 12H15.8"/>',
     "move": '<path d="M12 4.2V19.8M4.2 12H19.8M9.6 6.8L12 4.2L14.4 6.8M9.6 17.2L12 19.8L14.4 17.2M6.8 9.6L4.2 12L6.8 14.4M17.2 9.6L19.8 12L17.2 14.4"/>',
     "assign": '<g transform="rotate(-35 12 12)"><rect x="1.8" y="8.8" width="12.2" height="6.4" rx="3.2"/><rect x="10" y="8.8" width="12.2" height="6.4" rx="3.2"/></g>',
     "unassign": '<g transform="rotate(-35 12 12)"><rect x="1.6" y="8.8" width="8.2" height="6.4" rx="3.2"/><rect x="14.2" y="8.8" width="8.2" height="6.4" rx="3.2"/></g><path d="M5.2 18.8L18.8 5.2"/>',
@@ -74,8 +76,8 @@ _BADGES = {
 def _icon_spec(name: str, label: str) -> tuple[str, str | None]:
     """Map a stable action identifier to (glyph_kind, optional_badge)."""
     command = name.removeprefix("review_radial_")
-    if command == "delete":
-        return ("delete", None)
+    if command in ("delete", "delete_territory"):
+        return (command, None)
     if command == "lock":
         unlock = label.strip().lower().startswith("unlock")
         return ("lock_closed" if unlock else "lock_open", None)
@@ -150,6 +152,33 @@ def _ring_slot(name: str) -> int:
     if command.startswith(("add_", "reclassify_")):
         command = command.rsplit("_", 1)[-1]
     return _RING_SLOT[command]
+
+
+_HOVER_SHORTCUTS = {
+    "fit": "F", "contour": "N", "draw_nucleus": "N",
+    "exclude": "E", "discard": "D", "lock": "K",
+    "assign": "A", "unassign": "Shift+A", "delete": "Del",
+    "add_amastigote": "4", "add_trypomastigote": "5", "add_extracellular": "6",
+    "reclassify_amastigote": "4", "reclassify_trypomastigote": "5",
+    "reclassify_extracellular": "6",
+}
+
+
+def _hover_markup(button: QPushButton) -> str:
+    text = str(button.property("label") or button.toolTip() or button.accessibleName() or "")
+    if not text:
+        return ""
+    name = button.objectName()
+    prefix = "review_radial_"
+    key = _HOVER_SHORTCUTS.get(name.removeprefix(prefix)) if name.startswith(prefix) else None
+    if key is None:
+        return html.escape(text)
+    index = text.lower().find(key.lower())
+    if index < 0:
+        return f"{html.escape(text)} (<u>{html.escape(key)}</u>)"
+    end = index + len(key)
+    return (f"{html.escape(text[:index])}<u>{html.escape(text[index:end])}</u>"
+            f"{html.escape(text[end:])}")
 
 
 def _angle_delta(angle: float, target: float) -> float:
@@ -255,7 +284,7 @@ class RadialMenu(QWidget):
 
         ring, deletes = [], []
         for action in actions:
-            if action[0] == "review_radial_delete":
+            if action[0] in ("review_radial_delete", "review_radial_delete_territory"):
                 deletes.append(action)
             else:
                 ring.append((_ring_slot(action[0]), action))
@@ -304,7 +333,9 @@ class RadialMenu(QWidget):
         if not self.rect().contains(local):
             return None
         point = QPointF(local)
-        for button in self._owned_buttons:
+        # Later-owned buttons paint above earlier ones (outer danger buttons
+        # above ring slots), so hit-test in reverse to keep overlaps reachable.
+        for button in reversed(self._owned_buttons):
             if not button.isVisible() or not button.isEnabled():
                 continue
             if isinstance(button, _RingButton):
@@ -322,6 +353,7 @@ class RadialMenu(QWidget):
         label.setAttribute(Qt.WA_ShowWithoutActivating, True)
         label.setFocusPolicy(Qt.NoFocus)
         label.setAlignment(Qt.AlignCenter)
+        label.setTextFormat(Qt.RichText)
         label.setStyleSheet(
             "#review_radial_hover_label { background: rgba(14,20,28,248); "
             "color: #eaf7ff; border: 1px solid rgba(120,186,218,220); "
@@ -361,7 +393,7 @@ class RadialMenu(QWidget):
         container = label.parentWidget() if label is not None else None
         if label is None or container is None:
             return
-        text = str(button.property("label") or button.toolTip() or button.accessibleName() or "")
+        text = _hover_markup(button)
         if not text:
             self._hide_hover_label()
             return
@@ -431,12 +463,24 @@ class RadialMenu(QWidget):
             for width in target_w:
                 target_pos.append((left, min_y))
                 left += width + _TARGET_GAP
+        delete_centers = []
+        delete_count = len(self._delete_actions)
+        if delete_count:
+            spacing = btn_d + 6.0 * scale
+            # One delete keeps the historical exact centre; multiple split
+            # side-by-side around it.
+            start = -(delete_count - 1) * spacing / 2.0
+            delete_centers = [(start + i * spacing, delete_r) for i in range(delete_count)]
+            half_span = abs(start) + btn_r
+            min_x = min(min_x, -half_span)
+            max_x = max(max_x, half_span)
         min_x, max_x, min_y, max_y = min_x - _MARGIN, max_x + _MARGIN, min_y - _MARGIN, max_y + _MARGIN
         return {
             "w": max(1, int(math.ceil(max_x - min_x))), "h": max(1, int(math.ceil(max_y - min_y))),
             "ox": -min_x, "oy": -min_y, "btn_r": btn_r, "btn_d": btn_d, "ring_r": ring_r,
             "disc_r": disc_r, "center_r": center_r, "ring_pos": ring_pos,
-            "delete_r": delete_r, "target_pos": target_pos, "target_w": target_w,
+            "delete_r": delete_r, "delete_centers": delete_centers,
+            "target_pos": target_pos, "target_w": target_w,
         }
 
     def _build(self, anchor: QPoint) -> None:
@@ -473,9 +517,9 @@ class RadialMenu(QWidget):
             button.move(int(round(ox + pos[0] - btn_r)), int(round(oy + pos[1] - btn_r)))
             self.buttons.setdefault(action[0], button)
             self._sector_buttons.append(button)
-        for action in self._delete_actions:
+        for action, (dcx, dcy) in zip(self._delete_actions, geo["delete_centers"]):
             button = self._ring_button(*action, danger=True)
-            button.move(int(round(ox - btn_r)), int(round(oy + geo["delete_r"] - btn_r)))
+            button.move(int(round(ox + dcx - btn_r)), int(round(oy + dcy - btn_r)))
             self.buttons.setdefault(action[0], button)
         for index, (action, pos) in enumerate(zip(self._targets, geo["target_pos"])):
             button = self._target_button(*action, proposed=index == 0)
@@ -585,14 +629,21 @@ class RadialMenu(QWidget):
             etype = event.type()
             if etype == QEvent.ToolTip:
                 return True
-            if etype == QEvent.Enter:
-                if self._pointer_on(obj):
-                    self._set_hover(obj)
-                elif self._hovered is obj:
-                    self._set_hover(None)
-            elif etype == QEvent.MouseMove and isinstance(obj, _RingButton):
-                local = event.position().toPoint()
-                self._set_hover(obj if self._pointer_on(obj, local) else None)
+            if isinstance(obj, _RingButton) and etype in (QEvent.Enter, QEvent.MouseMove):
+                if etype == QEvent.MouseMove:
+                    self._set_hover(
+                        self._button_local(obj.mapToParent(event.position().toPoint()))
+                    )
+                else:
+                    parent = self.parentWidget()
+                    if parent is not None:
+                        self._set_hover(
+                            self._button_at(parent.mapFromGlobal(QCursor.pos()))
+                        )
+                    else:
+                        self._set_hover(obj if self._pointer_on(obj) else None)
+            elif etype == QEvent.Enter:
+                self._set_hover(obj if self._pointer_on(obj) else None)
             elif etype == QEvent.Leave and self._hovered is obj:
                 self._set_hover(None)
         return super().eventFilter(obj, event)

@@ -224,9 +224,12 @@ class ImageAnalysisResult:
         self.invalidate_nuclei_labels()
         if shape is None:
             return None
-        labels = rasterize_nuclei_labels(
-            self.nuclei, self.border_nuclei, shape, config
-        )
+        nuclei, border_nuclei = self.nuclei, self.border_nuclei
+        if self.review_state and self.review_state.discarded_nucleus_runs:
+            archived = self.review_state.discarded_nucleus_runs
+            nuclei = [n for n in nuclei if n.id not in archived]
+            border_nuclei = [n for n in border_nuclei if n.id not in archived]
+        labels = rasterize_nuclei_labels(nuclei, border_nuclei, shape, config)
         self.nuclei_labels = labels
         return labels
 
@@ -353,16 +356,19 @@ class ImageAnalysisResult:
             border_warning=d.get("border_warning"),
         )
         if review_state is not None:
-            review_state.validate_against(res)
+            # Bind first so legacy territory repair checks rasterize labels
+            # with archived discarded footprints skipped.
             res.review_state = review_state
+            review_state.validate_against(res)
             review_state.update_stats(res)
         else:
             res.recompute_stats_only(config)
         return res
 
 
-SESSION_VERSION = 2
-SUPPORTED_SESSION_VERSIONS = (1, SESSION_VERSION)
+# Version 2 readers would drop archived masks on save, losing exact restoration.
+SESSION_VERSION = 3
+SUPPORTED_SESSION_VERSIONS = (1, 2, SESSION_VERSION)
 
 
 @dataclass

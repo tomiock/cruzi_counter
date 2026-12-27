@@ -1367,22 +1367,38 @@ def test_right_hold_drag_previews_labels_and_releases_once(tmp_path: Path, qapp)
         menu = _visible_widgets(win, QWidget, "review_radial_menu")[0]
         exclude = _visible_widgets(win, QPushButton, "review_radial_exclude")[0]
         lock = _visible_widgets(win, QPushButton, "review_radial_lock")[0]
+        territory = _visible_widgets(win, QPushButton, "review_radial_draw_territory")[0]
         exclude_pt = exclude.mapTo(viewport, exclude.rect().center())
         lock_pt = lock.mapTo(viewport, lock.rect().center())
+        territory_pt = territory.mapTo(viewport, territory.rect().center())
 
         _drag_right_move(viewport, exclude_pt, qapp)
         hover = _visible_widgets(win, QLabel, "review_radial_hover_label")
         assert len(hover) == 1, "hovered action did not show its label"
-        assert hover[0].text() == exclude.property("label")
-        assert hover[0].text().casefold() == "exclude"
+        assert hover[0].textFormat() == Qt.RichText
+        assert hover[0].text() == "<u>E</u>xclude"
+        assert exclude.property("label") == "Exclude"
+        assert exclude.accessibleName() == "Exclude"
+        assert exclude.toolTip() == "Exclude"
         assert commands == [] and result.stats.to_dict() == before
         assert canvas.selection is None
 
         _drag_right_move(viewport, lock_pt, qapp)
         hover = _visible_widgets(win, QLabel, "review_radial_hover_label")
-        assert len(hover) == 1 and hover[0].text() == lock.property("label")
-        assert hover[0].text().casefold() != "exclude"
+        assert len(hover) == 1 and hover[0].text() == "Loc<u>k</u>"
+        assert lock.property("label") == "Lock"
+        assert lock.accessibleName() == "Lock"
         assert commands == [] and result.stats.to_dict() == before
+
+        # Territory has no keyboard shortcut: its hover label stays plain.
+        _drag_right_move(viewport, territory_pt, qapp)
+        hover = _visible_widgets(win, QLabel, "review_radial_hover_label")
+        assert len(hover) == 1 and hover[0].text() == "Territory"
+        assert "<u>" not in hover[0].text()
+        assert territory.property("label") == "Territory"
+        assert territory.accessibleName() == "Territory"
+        assert commands == [] and result.stats.to_dict() == before
+        assert canvas.selection is None
 
         outside = _outside_menu_point(viewport, menu, start)
         _drag_right_move(viewport, outside, qapp)
@@ -1391,7 +1407,7 @@ def test_right_hold_drag_previews_labels_and_releases_once(tmp_path: Path, qapp)
 
         _drag_right_move(viewport, exclude_pt, qapp)
         hover = _visible_widgets(win, QLabel, "review_radial_hover_label")
-        assert len(hover) == 1 and hover[0].text().casefold() == "exclude"
+        assert len(hover) == 1 and hover[0].text() == "<u>E</u>xclude"
         QTest.mouseRelease(viewport, Qt.RightButton, Qt.NoModifier, exclude_pt)
         qapp.processEvents()
         assert commands == ["exclude"]
@@ -1420,6 +1436,66 @@ def test_right_hold_drag_previews_labels_and_releases_once(tmp_path: Path, qapp)
         assert canvas.selection == ("nucleus", 2)
         assert not _visible_widgets(win, QWidget, "review_radial_menu")
         assert not _visible_widgets(win, QLabel, "review_radial_hover_label")
+    finally:
+        _close_window(win, qapp)
+
+
+def test_radial_hover_label_underlines_shortcut_fallbacks_and_compound_keys(
+    tmp_path: Path, qapp
+):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        original_ids = {p.id for p in result.parasites}
+
+        def assert_hover(button_name: str, expected: str, plain: str) -> None:
+            button = _visible_widgets(win, QPushButton, button_name)[0]
+            assert button.property("label") == plain
+            assert button.accessibleName() == plain
+            assert button.toolTip() == plain
+            menu = button.parentWidget()
+            local = button.mapTo(menu, button.rect().center())
+            QApplication.sendEvent(
+                menu,
+                QMouseEvent(
+                    QEvent.MouseMove, QPointF(local), QPointF(menu.mapToGlobal(local)),
+                    Qt.NoButton, Qt.NoButton, Qt.NoModifier,
+                ),
+            )
+            qapp.processEvents()
+            hover = _visible_widgets(win, QLabel, "review_radial_hover_label")
+            assert len(hover) == 1, f"hover on {button_name} did not show a label"
+            assert hover[0].textFormat() == Qt.RichText
+            assert hover[0].text() == expected
+
+        # Empty-area radial: numeric shortcut is not in the plain action name.
+        _scene_click(canvas, 350, 160, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QWidget, "review_radial_menu")
+        assert_hover(
+            "review_radial_add_amastigote",
+            "Add amastigote here (<u>4</u>)",
+            "Add amastigote here",
+        )
+        _click_radial(win, "review_radial_add_amastigote", qapp)
+        added, = [p for p in result.parasites if p.id not in original_ids]
+        assert added.kind == "amastigote"
+        assert (added.x, added.y) == pytest.approx((350.0, 160.0), abs=1.0)
+
+        # Created amastigote radial: compound Shift+A and Delete-key fallbacks.
+        _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
+        assert canvas.selection == ("parasite", added.id)
+        assert_hover("review_radial_unassign", "Unassign (<u>Shift+A</u>)", "Unassign")
+        assert_hover("review_radial_delete", "<u>Del</u>ete", "Delete")
+        _dismiss_radial(canvas, qapp)
+
+        # Discarded target switches Discard to Restore: missing letter D appends.
+        _select_parasite(win, added.id, qapp)
+        _apply_action(win, "discard", qapp)
+        added = next(p for p in result.parasites if p.id == added.id)
+        assert added.count_state == "excluded_manual"
+        _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
+        assert_hover("review_radial_discard", "Restore (<u>D</u>)", "Restore")
     finally:
         _close_window(win, qapp)
 
@@ -2417,6 +2493,8 @@ def test_native_windows_radial_activates_parasite_cursor(tmp_path, qapp, native_
         sector, = sectors
         QCursor.setPos(sector.mapToGlobal(sector.rect().center()))
         QTest.qWait(80)
+        hover, = _visible_widgets(win, QLabel, "review_radial_hover_label")
+        assert hover.text() == "Add amastigote here (<u>4</u>)"
         if mark_with_rmb:
             button_event(right_up)
         else:
@@ -2561,5 +2639,457 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
         assert current.review_state is not None
         assert current.review_state.discarded_parasites == {3}
         assert current.review_state.excluded_nuclei == {2}
+    finally:
+        _close_window(win, qapp)
+
+
+def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
+    ch1 = _write_image(tmp_path / "merged_ch1.png", 30)
+    ch2 = _write_image(tmp_path / "merged_ch2.png", 50)
+    merged = _nucleus(1, 260.0, 180.0, radius=80.0)
+    field = ImageAnalysisResult(
+        sample_id="merged",
+        condition="synthetic",
+        field_label="merged",
+        field_number=1,
+        timepoint="0hpi",
+        ch1_path=ch1,
+        ch2_path=ch2,
+        ch4_path=None,
+        nuclei=[merged],
+        parasites=[],
+        border_nuclei=[],
+        reviewed=False,
+        image_width=WIDTH,
+        image_height=HEIGHT,
+        review_state=ReviewState(),
+    )
+    field.stats = compute_stats(field.nuclei, field.parasites)
+    original_labels = field.ensure_nuclei_labels()
+    assert original_labels is not None
+    # A hole distinguishes exact restoration from rebuilding the radius-80 disk.
+    original_labels[172:175, 253:257] = 0
+    session = SessionData(
+        root_dir=str(tmp_path),
+        config=DetectionConfig(),
+        results=[field],
+    )
+    win = _make_window(tmp_path, qapp, session=session)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        assert result.stats.n_cells_total == 1
+        assert result.parasites == []
+
+        # Target nuclei (CH1), select the merged detection and discard it.
+        QTest.keyClick(canvas, Qt.Key_1)
+        qapp.processEvents()
+        _select_nucleus(win, 1, qapp)
+        _apply_action(win, "discard", qapp)
+        state = _review_state(win)
+        assert state.discarded_nuclei == {1}
+        assert merged in result.nuclei
+        assert result.stats.n_cells_total == 0
+
+        # Two disjoint squares wholly inside the merged detection's r=80 disk.
+        polygon_a = [(215.0, 165.0), (245.0, 165.0), (245.0, 200.0), (215.0, 200.0)]
+        polygon_b = [(275.0, 165.0), (305.0, 165.0), (305.0, 200.0), (275.0, 200.0)]
+        first = _draw_polygon_nucleus(win, canvas, qapp, polygon_a)
+        second = _draw_polygon_nucleus(win, canvas, qapp, polygon_b)
+
+        new_ids = {n.id for n in result.nuclei if n.id != 1}
+        assert len(new_ids) == 2, (
+            "expected two new nuclei inside the discarded detection, "
+            f"got ids {sorted(n.id for n in result.nuclei)}"
+        )
+        assert first.id in new_ids and second.id in new_ids and first.id != second.id
+        assert state.created_nuclei == new_ids
+        assert state.discarded_nuclei == {1}
+        assert merged in result.nuclei
+        assert result.stats.n_cells_total == 2
+        assert result.stats.n_cells_uninfected == 2
+        assert result.stats.n_cells_infected == 0
+        assert result.stats.n_amas == 0
+        assert result.stats.n_tripos == 0
+        assert result.stats.n_extracellular == 0
+
+        drawn = {n.id: n for n in result.nuclei if n.id in new_ids}
+        for nid, polygon in ((first.id, polygon_a), (second.id, polygon_b)):
+            nucleus = drawn[nid]
+            assert nucleus.manual
+            assert nucleus.contour_xy is not None
+            assert len(nucleus.contour_xy) == len(polygon)
+            for (px, py), (qx, qy) in zip(nucleus.contour_xy, polygon):
+                assert math.hypot(px - qx, py - qy) <= 1.0
+
+        labels = result.nuclei_labels
+        assert labels is not None
+        # Both masks survive recalculation without claiming the gap.
+        _recalculate(win, qapp)
+        assert result.stats.n_cells_total == 2
+        np.testing.assert_array_equal(result.nuclei_labels, labels)
+        assert not np.any(labels == 1)
+        assert int(labels[180, 260]) == 0
+        assert int(labels[180, 230]) == first.id
+        assert int(labels[180, 290]) == second.id
+
+        # The old center remains selectable for Restore, but restoring into
+        # either replacement must not change the result.
+        _select_nucleus(win, 1, qapp)
+        _apply_action(win, "discard", qapp)
+        assert "overlap" in win.status_bar.currentMessage().lower()
+        assert _review_state(win).discarded_nuclei == {1}
+        assert result.stats.n_cells_total == 2
+        np.testing.assert_array_equal(result.nuclei_labels, labels)
+
+        path = tmp_path / "split.json"
+        session.save(path)
+        loaded_session = SessionData.load(path)
+        loaded = loaded_session.results[0]
+        np.testing.assert_array_equal(loaded.nuclei_labels, labels)
+        assert loaded.stats.n_cells_total == 2
+        # Even a rebuild must not bring the archived nucleus back into the raster.
+        loaded.invalidate_nuclei_labels()
+        rebuilt = loaded.ensure_nuclei_labels()
+        assert rebuilt[180, 260] == 0
+        np.testing.assert_array_equal(rebuilt[180, [230, 290]], [first.id, second.id])
+
+        # Undo from the original live field returns the exact prior raster.
+        _undo(win, qapp)
+        _undo(win, qapp)
+        assert {n.id for n in result.nuclei} == {1}
+        assert _review_state(win).discarded_nuclei == {1}
+        np.testing.assert_array_equal(result.nuclei_labels, original_labels)
+
+        # Restore must also work in a reopened session with no undo history.
+        win._load_session_object(loaded_session, session_path=path, dirty=False)
+        qapp.processEvents()
+        QTest.keyClick(canvas, Qt.Key_1)
+        qapp.processEvents()
+        first_mask = loaded.nuclei_labels == first.id
+        _select_nucleus(win, first.id, qapp)
+        _apply_action(win, "discard", qapp)
+        _select_nucleus(win, second.id, qapp)
+        _apply_action(win, "delete", qapp)
+        _select_nucleus(win, 1, qapp)
+        _apply_action(win, "discard", qapp)
+        assert loaded.stats.n_cells_total == 1
+        assert _review_state(win).discarded_nuclei == {first.id}
+        np.testing.assert_array_equal(loaded.nuclei_labels, original_labels)
+
+        # A discarded enclosing mask must not hide a smaller archived contour.
+        _select_nucleus(win, 1, qapp)
+        _apply_action(win, "discard", qapp)
+        _select_nucleus(win, first.id, qapp)
+        _apply_action(win, "discard", qapp)
+        assert _review_state(win).discarded_nuclei == {1}
+        np.testing.assert_array_equal(loaded.nuclei_labels == first.id, first_mask)
+    finally:
+        _close_window(win, qapp)
+
+
+def _draw_territory_region(win, points, qapp) -> None:
+    canvas = _canvas(win)
+    _tool(win, "draw_territory", qapp)
+    for x, y in points:
+        _scene_click(canvas, x, y, qapp)
+    QTest.keyClick(canvas, Qt.Key_Return)
+    qapp.processEvents()
+
+
+def _nucleus_shape_snapshot(nucleus) -> tuple:
+    contour = (
+        None
+        if nucleus.contour_xy is None
+        else [(float(x), float(y)) for x, y in nucleus.contour_xy]
+    )
+    return (
+        int(nucleus.id),
+        float(nucleus.x),
+        float(nucleus.y),
+        int(nucleus.area),
+        float(nucleus.equiv_radius),
+        float(nucleus.solidity),
+        contour,
+    )
+
+
+def _nearest_point_distance(points, target: tuple[float, float]) -> float:
+    return min(
+        (math.hypot(float(x) - target[0], float(y) - target[1]) for x, y in points),
+        default=float("inf"),
+    )
+
+
+def test_territory_draw_starts_at_click_and_shared_edit_helpers(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        state = _review_state(win)
+        nucleus1 = next(n for n in result.nuclei if n.id == 1)
+        original_labels = result.ensure_nuclei_labels(DetectionConfig()).copy()
+        original_shape = _nucleus_shape_snapshot(nucleus1)
+
+        # With no territory, radial Territory starts a draft from the user's
+        # first click outside the nucleus; nothing is seeded at the nucleus/RMB.
+        _select_nucleus(win, 1, qapp)
+        _open_radial_for_selection(win, canvas, qapp, "nucleus")
+        draw_button = _visible_widgets(win, QPushButton, "review_radial_draw_territory")[0]
+        assert draw_button.accessibleName() == "Territory"
+        _click_radial(win, "review_radial_draw_territory", qapp)
+        expected = [(50.0, 50.0), (140.0, 50.0), (140.0, 140.0), (50.0, 140.0)]
+        for x, y in expected:
+            _scene_click(canvas, x, y, qapp)
+            assert state.territories == {}
+        QTest.keyClick(canvas, Qt.Key_Return)
+        qapp.processEvents()
+        points = state.territories[1]
+        assert len(points) == 4
+        for actual, target in zip(points, expected):
+            assert math.hypot(float(actual[0]) - target[0], float(actual[1]) - target[1]) <= 2.0
+        assert _nearest_point_distance(points, (90.0, 90.0)) > 5.0
+        assert _nucleus_shape_snapshot(
+            next(n for n in result.nuclei if n.id == 1)
+        ) == original_shape
+        np.testing.assert_array_equal(
+            result.ensure_nuclei_labels(DetectionConfig()), original_labels
+        )
+        pending_after_draw = state.pending_edits
+
+        # Existing territory uses the same radial action as an editor with
+        # shared vertex drag/insert/X helpers, not as a replacement draft.
+        _select_nucleus(win, 1, qapp)
+        _open_radial_for_selection(win, canvas, qapp, "nucleus")
+        edit_button = _visible_widgets(win, QPushButton, "review_radial_draw_territory")[0]
+        assert edit_button.accessibleName() == "Edit territory"
+        _click_radial(win, "review_radial_draw_territory", qapp)
+
+        _scene_drag(canvas, 50.0, 50.0, 40.0, 40.0, qapp)
+        points = state.territories[1]
+        assert len(points) == 4
+        assert _nearest_point_distance(points, (40.0, 40.0)) <= 2.0
+        assert _nearest_point_distance(points, (50.0, 50.0)) > 5.0
+        assert state.pending_edits > pending_after_draw
+
+        right_pts = sorted(
+            [p for p in points if float(p[0]) > 100.0], key=lambda p: float(p[1])
+        )
+        assert len(right_pts) == 2
+        right_mid = (
+            (float(right_pts[0][0]) + float(right_pts[1][0])) / 2.0,
+            (float(right_pts[0][1]) + float(right_pts[1][1])) / 2.0,
+        )
+        _scene_click(canvas, right_mid[0], right_mid[1], qapp)
+        points = state.territories[1]
+        assert len(points) == 5
+        assert _nearest_point_distance(points, right_mid) <= 2.0
+
+        left_pts = sorted(
+            [p for p in points if float(p[0]) < 100.0], key=lambda p: float(p[1])
+        )
+        assert len(left_pts) == 2
+        left_mid = (
+            (float(left_pts[0][0]) + float(left_pts[1][0])) / 2.0,
+            (float(left_pts[0][1]) + float(left_pts[1][1])) / 2.0,
+        )
+        viewport = canvas.viewport()
+        pos = _view_pos(canvas, *left_mid)
+        QApplication.sendEvent(
+            viewport,
+            QMouseEvent(
+                QEvent.MouseMove, QPointF(pos), QPointF(viewport.mapToGlobal(pos)),
+                Qt.NoButton, Qt.NoButton, Qt.NoModifier,
+            ),
+        )
+        qapp.processEvents()
+        QTest.keyClick(canvas, Qt.Key_C)
+        qapp.processEvents()
+        points = state.territories[1]
+        assert len(points) == 6
+        assert _nearest_point_distance(points, left_mid) <= 2.0
+
+        _scene_click(canvas, left_mid[0], left_mid[1], qapp)
+        QTest.keyClick(canvas, Qt.Key_X)
+        qapp.processEvents()
+        points = state.territories[1]
+        assert len(points) == 5
+        assert _nearest_point_distance(points, left_mid) > 2.0
+        assert _nearest_point_distance(points, right_mid) <= 2.0
+        assert state.pending_edits > pending_after_draw
+        assert _nucleus_shape_snapshot(
+            next(n for n in result.nuclei if n.id == 1)
+        ) == original_shape
+        assert next(n for n in result.nuclei if n.id == 1).contour_xy is None
+    finally:
+        _close_window(win, qapp)
+
+
+def test_territory_radial_delete_undo_and_production_roundtrip(tmp_path: Path, qapp, monkeypatch):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        state = _review_state(win)
+        nucleus1 = next(n for n in result.nuclei if n.id == 1)
+        nucleus_shape = _nucleus_shape_snapshot(nucleus1)
+        nuclei_ids = [int(n.id) for n in result.nuclei]
+
+        _select_nucleus(win, 1, qapp)
+        _draw_territory_region(
+            win, [(50, 50), (140, 50), (140, 140), (50, 140)], qapp
+        )
+        saved_points = [(float(x), float(y)) for x, y in state.territories[1]]
+        assert len(saved_points) == 4
+
+        saved_path = tmp_path / "territory-session.json"
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *_args, **_kwargs: (str(saved_path), "JSON Files (*.json)"),
+        )
+        win._on_save_session()
+        qapp.processEvents()
+        assert saved_path.exists()
+        assert win._session_path == saved_path
+        assert win._dirty is False
+
+        monkeypatch.setattr(
+            QFileDialog,
+            "getOpenFileName",
+            lambda *_args, **_kwargs: (str(saved_path), "JSON Files (*.json)"),
+        )
+        win._on_load_session()
+        qapp.processEvents()
+        win.editor.fit_view()
+        qapp.processEvents()
+        reloaded_result = win.current_result()
+        reloaded_state = _review_state(win)
+        assert reloaded_state.territories == {1: saved_points}
+        assert [int(n.id) for n in reloaded_result.nuclei] == nuclei_ids
+        assert _nucleus_shape_snapshot(
+            next(n for n in reloaded_result.nuclei if n.id == 1)
+        ) == nucleus_shape
+
+        # Explicit radial Delete territory removes only the region, keeping the
+        # owner nucleus and its distinct outline.
+        canvas = _canvas(win)
+        _select_nucleus(win, 1, qapp)
+        _open_radial_for_selection(win, canvas, qapp, "nucleus")
+        delete_button = _visible_widgets(
+            win, QPushButton, "review_radial_delete_territory"
+        )[0]
+        assert delete_button.accessibleName() == "Delete territory"
+        _click_radial(win, "review_radial_delete_territory", qapp)
+        assert reloaded_state.territories == {}
+        assert [int(n.id) for n in reloaded_result.nuclei] == nuclei_ids
+        assert _nucleus_shape_snapshot(
+            next(n for n in reloaded_result.nuclei if n.id == 1)
+        ) == nucleus_shape
+
+        # Ctrl+Z restores the deleted region through the shared snapshot.
+        undo_action = win.editor.act_undo
+        assert undo_action.shortcut().toString() == "Ctrl+Z"
+        undo_action.trigger()
+        qapp.processEvents()
+        restored_state = _review_state(win)
+        restored_result = win.current_result()
+        assert restored_state.territories == {1: saved_points}
+        assert _nucleus_shape_snapshot(
+            next(n for n in restored_result.nuclei if n.id == 1)
+        ) == nucleus_shape
+    finally:
+        _close_window(win, qapp)
+
+
+def test_territory_illegal_shrink_and_owner_move_rejected_without_undo(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        state = _review_state(win)
+        cfg = DetectionConfig()
+
+        _select_nucleus(win, 1, qapp)
+        _draw_territory_region(
+            win, [(50, 50), (140, 50), (140, 140), (50, 140)], qapp
+        )
+        assert set(state.territories) == {1}
+
+        # Shrinking the territory over the owner nucleus is rejected, with no
+        # state/label/undo change and a readable status reason.
+        _select_nucleus(win, 1, qapp)
+        _tool(win, "draw_territory", qapp)
+        before_points = {1: list(state.territories[1])}
+        before_labels = result.ensure_nuclei_labels(cfg).copy()
+        before_pending = state.pending_edits
+        before_shape = _nucleus_shape_snapshot(
+            next(n for n in result.nuclei if n.id == 1)
+        )
+        _scene_drag(canvas, 50.0, 50.0, 90.0, 90.0, qapp)
+        state = _review_state(win)
+        assert state.territories == before_points
+        np.testing.assert_array_equal(result.ensure_nuclei_labels(cfg), before_labels)
+        assert state.pending_edits == before_pending
+        assert _nucleus_shape_snapshot(
+            next(n for n in result.nuclei if n.id == 1)
+        ) == before_shape
+        message = win.statusBar().currentMessage().lower()
+        assert "estimated territory" in message and "whole nucleus" in message
+        _undo(win, qapp)
+        assert _review_state(win).territories == {}
+
+        # Redraw owner 1's territory, add a new nucleus and its own territory.
+        _select_nucleus(win, 1, qapp)
+        _draw_territory_region(
+            win, [(50, 50), (140, 50), (140, 140), (50, 140)], qapp
+        )
+        state = _review_state(win)
+        result = win.current_result()
+        territory1_points = list(state.territories[1])
+
+        new_nucleus = _draw_polygon_nucleus(
+            win, canvas, qapp, ((330, 40), (390, 40), (390, 100), (330, 100))
+        )
+        nid = int(new_nucleus.id)
+        assert nid == 4
+        _select_nucleus(win, nid, qapp)
+        _draw_territory_region(
+            win, [(320, 30), (400, 30), (400, 110), (320, 110)], qapp
+        )
+        state = _review_state(win)
+        result = win.current_result()
+        assert set(state.territories) == {1, nid}
+
+        # Moving the owner nucleus contour outside its territory is rejected.
+        _tool(win, "edit", qapp)
+        current_new = next(n for n in result.nuclei if n.id == nid)
+        _scene_click(canvas, float(current_new.x), float(current_new.y), qapp)
+        assert canvas.selection == ("nucleus", nid)
+        before_points = {owner: list(points) for owner, points in state.territories.items()}
+        before_labels = result.ensure_nuclei_labels(cfg).copy()
+        before_pending = state.pending_edits
+        before_shape = _nucleus_shape_snapshot(current_new)
+        start_x, start_y = current_new.contour_xy[0]
+        _scene_drag(canvas, float(start_x), float(start_y), 300.0, float(start_y), qapp)
+        state = _review_state(win)
+        assert state.territories == before_points
+        np.testing.assert_array_equal(result.ensure_nuclei_labels(cfg), before_labels)
+        assert state.pending_edits == before_pending
+        assert _nucleus_shape_snapshot(
+            next(n for n in result.nuclei if n.id == nid)
+        ) == before_shape
+        message = win.statusBar().currentMessage().lower()
+        assert "estimated territory" in message and "whole nucleus" in message
+
+        # The failed edit recorded no undo step: one Undo removes the last legal
+        # territory draw and leaves owner 1's region and nucleus #4 untouched.
+        _undo(win, qapp)
+        after_undo = _review_state(win)
+        after_result = win.current_result()
+        assert after_undo.territories == {1: territory1_points}
+        assert _nucleus_shape_snapshot(
+            next(n for n in after_result.nuclei if n.id == nid)
+        ) == before_shape
     finally:
         _close_window(win, qapp)

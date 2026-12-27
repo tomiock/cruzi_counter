@@ -57,8 +57,8 @@ TOOLS = {
         "Click empty to add; click another kind to replace it.",
     ),
     "draw_territory": (
-        "Draw estimated territory",
-        "Draws the selected nucleus territory; not a measured boundary.",
+        "Estimated territory",
+        "Click empty to draw or edit vertices to adjust; not a measured boundary.",
     ),
     "move_parasite": (
         "Move parasite",
@@ -94,6 +94,8 @@ HINT_DETAILS = (
     "F fits the view; Shift+F shows actual size 1:1; Ctrl+Z undoes. R recalculates; Shift+R review mode. "
     "V tap toggles marks, hold for a loupe without marks. "
     "Nuclei (N): click inside to edit, outside to draw, click an edge to insert a vertex, drag to merge. "
+    "Territory: click empty to draw the selected nucleus's estimated territory, or drag/edit its vertices when present; "
+    "right-click the nucleus to edit or delete its estimated territory. "
     "Enter or clicking the start point closes a contour; Esc cancels the gesture then returns to Review. "
     "1/2/3 channels (Nuclei/Parasites/Combined); 4–6 arm a parasite kind; A/Shift+A assign/unassign in Combined; "
     "L shows links; S shows the segmented border; E excludes; K locks/unlocks. "
@@ -103,6 +105,8 @@ HINT_DETAILS = (
 
 
 def _channel_allows(channel: str, action: str) -> bool:
+    if action == "delete_territory":
+        return channel in {"CH1", "CH4"}
     if channel == "CH4":
         return True
     if action in {"assign", "unassign"}:
@@ -547,6 +551,9 @@ class ReviewEditor(QWidget):
 
     def _connect_canvas(self) -> None:
         self.canvas.geometry_committed.connect(self._on_geometry_committed)
+        self.canvas.territory_geometry_committed.connect(
+            self._on_territory_geometry_committed
+        )
         self.canvas.recalculate_requested.connect(
             lambda: self.recalculate(from_canvas=True)
         )
@@ -785,7 +792,9 @@ class ReviewEditor(QWidget):
         )
         state = result.review_state
         if state is None:
-            self.canvas.set_review_marks((), (), (), (), redraw=False)
+            self.canvas.set_review_marks(
+                (), (), (), (), redraw=False, territories_needing_repair=()
+            )
         else:
             self.canvas.set_review_marks(
                 state.excluded_nuclei,
@@ -798,6 +807,7 @@ class ReviewEditor(QWidget):
                 geometry_locked_nuclei=state.geometry_locked_nuclei,
                 created_nuclei=state.created_nuclei,
                 created_parasites=state.created_parasites,
+                territories_needing_repair=state.territories_needing_repair,
             )
         self.canvas.draw_detections(
             result,
@@ -821,7 +831,18 @@ class ReviewEditor(QWidget):
             message = "Switch to a compatible channel: 1 Nuclei, 2 Parasites, 3 Combined."
         elif tool == "draw_territory":
             if selection is None or selection[0] != "nucleus" or selection[1] < 0:
-                message = "Select an interior nucleus to draw an estimated territory."
+                message = "Select an interior nucleus to draw or edit its estimated territory."
+            else:
+                result = self.current_result()
+                state = result.review_state if result is not None else None
+                if state is not None and selection[1] in state.discarded_nuclei:
+                    message = "Restore the discarded nucleus before editing its territory."
+                elif (
+                    result is not None
+                    and state is not None
+                    and state.is_geometry_locked(selection, result)
+                ):
+                    message = "Unlock the nucleus before editing its territory."
         elif tool in {"move_parasite", "assign"}:
             if selection is None or selection[0] != "parasite":
                 message = "Select a parasite first."
@@ -905,6 +926,9 @@ class ReviewEditor(QWidget):
             if not state.apply(result, command, selection, payload):
                 if created_state:
                     result.review_state = None
+                if command == "delete_territory":
+                    self._refresh_overlays()
+                    self.status.showMessage("No estimated territory to delete.")
                 return
             state.update_stats(result)
         except Exception as exc:
@@ -989,6 +1013,15 @@ class ReviewEditor(QWidget):
 
         self._record_edit(result, snapshot, index)
 
+    def _on_territory_geometry_committed(
+        self, nucleus_id: int, contour: Any
+    ) -> None:
+        if self.canvas.selection != ("nucleus", int(nucleus_id)):
+            return
+        if not _channel_allows(self._scope, "draw_territory"):
+            return
+        self._dispatch("draw_territory", contour)
+
     def _contour_is_unchanged(
         self,
         nucleus: NucleusDetection,
@@ -1014,6 +1047,10 @@ class ReviewEditor(QWidget):
         labels = result.ensure_nuclei_labels(self.config)
         if labels is None:
             raise ValueError("field has no label map shape")
+        state = result.review_state
+        if state is None:
+            state = self._state_for(result)
+        labels = state.copy_active_nuclei_labels(labels)
         # Replace only this footprint; re-rasterizing the field would turn untouched
         # nuclei without stored contours into circles. Existing neighbors win overlap.
         footprint = np.zeros(labels.shape, dtype=np.uint8)
@@ -1041,9 +1078,9 @@ class ReviewEditor(QWidget):
             if np.any((adjacent != 0) & (labels < 0) & (labels != nucleus.id)):
                 raise ValueError("The contour would touch another border nucleus.")
             radius = min(radius, self.config.border_blocker_max_radius_px)
-        labels = labels.copy()
         labels[labels == nucleus.id] = 0
         labels[mask] = nucleus.id
+        state.validate_nucleus_territories(labels, nucleus.id)
         nucleus.contour_xy = points
         nucleus.manual = True
         center_x = float(xs.mean())
@@ -1054,7 +1091,7 @@ class ReviewEditor(QWidget):
         nucleus.equiv_radius = radius
         nucleus.solidity = solidity
         # Replace the raster so undo snapshots keep the previous geometry.
-        result.nuclei_labels = labels
+        state.commit_nuclei_labels(result, labels)
 
     # ------------------------------------------------------------- timer
 

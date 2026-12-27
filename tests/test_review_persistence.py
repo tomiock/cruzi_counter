@@ -152,7 +152,7 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
     session.save(session_path)
 
     raw = json.loads(session_path.read_text(encoding="utf-8"))
-    assert raw["version"] == SESSION_VERSION == 2
+    assert raw["version"] == SESSION_VERSION == 3
     review_payload = raw["results"][0]["review"]
     assert review_payload["pending_edits"] == 4
     assert "config" not in review_payload
@@ -231,7 +231,9 @@ def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
     payload["review"] = ReviewState(config=cfg).to_dict()
     del payload["review"]["pending_edits"]
 
-    loaded = ImageAnalysisResult.from_dict(payload, cfg)
+    path = tmp_path / "old-review.json"
+    path.write_text(json.dumps({"version": 2, "results": [payload]}), encoding="utf-8")
+    loaded = SessionData.load(path).results[0]
     assert loaded.review_state is not None
     assert loaded.review_state.pending_edits == 0
 
@@ -242,6 +244,7 @@ def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
         "non-object",
         "missing-required",
         "unknown-nucleus",
+        "orphan-territory",
         "unknown-parasite",
         "bool-id",
         "string-id",
@@ -257,7 +260,9 @@ def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
         "bad-coordinate",
         "short-territory",
         "nonfinite-coordinate",
-        "unknown-territory",
+        "archive-for-active-nucleus",
+        "overlapping-archive-runs",
+        "archive-outside-image",
     ],
 )
 def test_bad_review_payload_fails_load(tmp_path, label):
@@ -315,16 +320,22 @@ def test_bad_review_payload_fails_load(tmp_path, label):
         review["territories"] = {
             "1": [[1, 2], [3, "x"], [4, 5]]
         }
+    elif label == "orphan-territory":
+        review["territories"] = {"99": [[60, 60], [120, 60], [120, 120]]}
     elif label == "short-territory":
         review["territories"] = {"1": [[1, 2], [3, 4]]}
     elif label == "nonfinite-coordinate":
         review["territories"] = {
             "1": [[1, 2], [3, float("nan")], [4, 5]]
         }
-    elif label == "unknown-territory":
-        review["territories"] = {
-            "99": [[1, 2], [3, 4], [5, 6]]
-        }
+    elif label == "archive-for-active-nucleus":
+        review["discarded_nucleus_runs"] = {"1": [[0, 0, 1]]}
+    elif label == "overlapping-archive-runs":
+        review["discarded_nuclei"] = [1]
+        review["discarded_nucleus_runs"] = {"1": [[0, 0, 2], [0, 1, 3]]}
+    elif label == "archive-outside-image":
+        review["discarded_nuclei"] = [1]
+        review["discarded_nucleus_runs"] = {"1": [[result.image_height, 0, 1]]}
 
     with pytest.raises(ValueError, match="Review"):
         ImageAnalysisResult.from_dict(payload, cfg)
@@ -454,3 +465,241 @@ def test_excel_overlay_hides_discarded_and_unlinks_non_counted(tmp_path, monkeyp
     assert captured["parasites"][2].assigned_cell_id is None
     assert captured["parasites"][3].assigned_cell_id is None
     assert captured["parasites"][5].assigned_cell_id is None
+
+
+def test_draw_territory_validates_whole_owner_and_no_other_active_labels(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    state = ReviewState(config=cfg)
+    result.review_state = state
+    original_labels = result.ensure_nuclei_labels(cfg).copy()
+    original_ids = [int(n.id) for n in result.nuclei]
+
+    with pytest.raises(ValueError, match="must contain the whole nucleus"):
+        state.apply(
+            result,
+            "draw_territory",
+            ("nucleus", 1),
+            [(300, 20), (340, 20), (340, 60), (300, 60)],
+        )
+    with pytest.raises(ValueError, match="must contain the whole nucleus"):
+        state.apply(
+            result,
+            "draw_territory",
+            ("nucleus", 1),
+            [(70, 70), (130, 70), (130, 130), (70, 130)],
+        )
+
+    valid = [(50, 50), (140, 50), (140, 140), (50, 140)]
+    valid_points = [(float(x), float(y)) for x, y in valid]
+    assert state.apply(result, "draw_territory", ("nucleus", 1), valid)
+    assert state.territories == {1: valid_points}
+    assert not state.territories_needing_repair
+
+    # A polygon enclosing a second nucleus, or merely touching its pixels, is rejected.
+    with pytest.raises(ValueError, match="cannot include pixels of another active nucleus"):
+        state.apply(
+            result,
+            "draw_territory",
+            ("nucleus", 1),
+            [(50, 50), (300, 50), (300, 140), (50, 140)],
+        )
+    with pytest.raises(ValueError, match="cannot include pixels of another active nucleus"):
+        state.apply(
+            result,
+            "draw_territory",
+            ("nucleus", 1),
+            [(50, 50), (218, 50), (218, 140), (50, 140)],
+        )
+
+    # Redrawing the same owner replaces its region in place, never duplicates it.
+    replacement = [(40, 40), (150, 40), (150, 150), (40, 150)]
+    replacement_points = [(float(x), float(y)) for x, y in replacement]
+    assert state.apply(result, "draw_territory", ("nucleus", 1), replacement)
+    assert state.territories == {1: replacement_points}
+    assert list(state.to_dict()["territories"]) == ["1"]
+    assert [int(n.id) for n in result.nuclei] == original_ids
+    assert state.created_nuclei == set()
+    assert np.array_equal(result.ensure_nuclei_labels(cfg), original_labels)
+
+    # A locked neighbour still counts as active: its pixels remain forbidden and
+    # the locked owner cannot receive a new territory.
+    assert state.apply(result, "lock", ("nucleus", 2))
+    with pytest.raises(ValueError, match="cannot include pixels of another active nucleus"):
+        state.apply(
+            result,
+            "draw_territory",
+            ("nucleus", 1),
+            [(50, 50), (300, 50), (300, 140), (50, 140)],
+        )
+    with pytest.raises(ValueError, match="locked"):
+        state.apply(
+            result,
+            "draw_territory",
+            ("nucleus", 2),
+            [(200, 50), (280, 50), (280, 140), (200, 140)],
+        )
+    assert state.territories == {1: replacement_points}
+    assert np.array_equal(result.ensure_nuclei_labels(cfg), original_labels)
+
+
+def test_territory_blocks_new_nucleus_inside_and_conflicting_restore(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    result.parasites.append(_parasite(6, 170, 170))
+    state = ReviewState(config=cfg)
+    result.review_state = state
+    territory = [(50, 50), (200, 50), (200, 190), (50, 190)]
+    territory_points = [(float(x), float(y)) for x, y in territory]
+    assert state.apply(result, "draw_territory", ("nucleus", 1), territory)
+
+    original_ids = [int(n.id) for n in result.nuclei]
+    original_watermark = state.to_dict()["next_nucleus_id"]
+    original_labels = result.ensure_nuclei_labels(cfg).copy()
+    inside = [(125, 140), (150, 140), (150, 165), (125, 165)]
+    with pytest.raises(ValueError, match="would intrude into the estimated territory"):
+        state.apply(result, "draw_nucleus", None, inside)
+    assert [int(n.id) for n in result.nuclei] == original_ids
+    assert state.to_dict()["next_nucleus_id"] == original_watermark
+    assert np.array_equal(result.ensure_nuclei_labels(cfg), original_labels)
+    assert state.created_nuclei == set()
+    assert state.territories == {1: territory_points}
+
+    # Discarding the owner suspends its territory for association and lets a new
+    # nucleus occupy the freed pixels; restoring the owner must then conflict.
+    assert state.apply(result, "discard", ("nucleus", 1))
+    assert state.territories == {1: territory_points}
+    assert 1 not in state.territories_needing_repair
+    state.recalculate(result, cfg)
+    parasite = next(p for p in result.parasites if int(p.id) == 6)
+    assert parasite.assigned_cell_id is None
+    assert parasite.kind == "extracellular"
+
+    assert state.apply(result, "draw_nucleus", None, inside)
+    new_nucleus = result.nuclei[-1]
+    assert int(new_nucleus.id) == 4
+    assert state.created_nuclei == {4}
+    with pytest.raises(ValueError, match="cannot include pixels of another active nucleus"):
+        state.apply(result, "discard", ("nucleus", 1))
+    assert 1 in state.discarded_nuclei
+    assert state.territories[1] == territory_points
+
+    # Deleting only the region is allowed for a discarded owner and unblocks restore.
+    assert state.apply(result, "delete_territory", ("nucleus", 1))
+    assert state.territories == {}
+    assert 1 in state.discarded_nuclei
+    assert state.apply(result, "discard", ("nucleus", 1))
+    assert 1 not in state.discarded_nuclei
+    assert any(int(n.id) == 4 for n in result.nuclei)
+
+
+def test_valid_territory_reassigns_parasite_and_owner_delete_removes_territory(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    result.parasites.append(_parasite(6, 170, 170))
+    state = ReviewState(config=cfg)
+    result.review_state = state
+    territory = [(50, 50), (200, 50), (200, 190), (50, 190)]
+    territory_points = [(float(x), float(y)) for x, y in territory]
+    assert state.apply(result, "draw_territory", ("nucleus", 1), territory)
+    state.recalculate(result, cfg)
+    parasite = next(p for p in result.parasites if int(p.id) == 6)
+    assert parasite.assigned_cell_id == 1
+    assert parasite.kind == "amastigote"
+
+    assert state.apply(result, "discard", ("nucleus", 1))
+    assert state.territories[1] == territory_points
+    state.recalculate(result, cfg)
+    parasite = next(p for p in result.parasites if int(p.id) == 6)
+    assert parasite.assigned_cell_id is None
+    assert parasite.kind == "extracellular"
+
+    assert state.apply(result, "discard", ("nucleus", 1))
+    assert 1 not in state.discarded_nuclei
+    state.recalculate(result, cfg)
+    parasite = next(p for p in result.parasites if int(p.id) == 6)
+    assert parasite.assigned_cell_id == 1
+
+    new_nucleus_points = [(330, 60), (390, 60), (390, 120), (330, 120)]
+    assert state.apply(result, "draw_nucleus", None, new_nucleus_points)
+    new_id = int(result.nuclei[-1].id)
+    assert new_id == 4
+    new_territory = [(320, 50), (400, 50), (400, 130), (320, 130)]
+    new_territory_points = [(float(x), float(y)) for x, y in new_territory]
+    assert state.apply(result, "draw_territory", ("nucleus", new_id), new_territory)
+    assert state.territories == {1: territory_points, new_id: new_territory_points}
+    assert state.apply(result, "delete", ("nucleus", new_id))
+    assert new_id not in state.territories
+    assert all(int(n.id) != new_id for n in result.nuclei)
+    assert state.territories == {1: territory_points}
+
+
+def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_association(tmp_path):
+    cfg = DetectionConfig()
+    result = _make_result(tmp_path)
+    result.parasites.append(_parasite(6, 170, 170))
+    invalid_owner = [(150.0, 150.0), (195.0, 150.0), (195.0, 195.0), (150.0, 195.0)]
+    state = ReviewState(config=cfg)
+    state.territories = {1: invalid_owner}
+    result.review_state = state
+
+    session_path = tmp_path / "legacy_invalid_territories.json"
+    SessionData(
+        root_dir=str(tmp_path),
+        config=cfg,
+        results=[result],
+        errors=[],
+        cancelled=False,
+    ).save(session_path)
+    raw = json.loads(session_path.read_text(encoding="utf-8"))
+    assert "territories_needing_repair" not in raw["results"][0]["review"]
+    assert raw["results"][0]["review"]["territories"]["1"] == [
+        [150.0, 150.0],
+        [195.0, 150.0],
+        [195.0, 195.0],
+        [150.0, 195.0],
+    ]
+
+    loaded = SessionData.load(session_path)
+    loaded_result = loaded.results[0]
+    loaded_state = loaded_result.review_state
+    assert loaded_state is not None
+    assert loaded_state.territories == {1: invalid_owner}
+    assert loaded_state.territories_needing_repair == {1}
+    assert "territories_needing_repair" not in loaded_state.to_dict()
+    loaded_state.recalculate(loaded_result, cfg)
+    assert loaded_state.territories == {1: invalid_owner}
+    assert loaded_state.territories_needing_repair == {1}
+    parasite = next(p for p in loaded_result.parasites if int(p.id) == 6)
+    assert parasite.assigned_cell_id is None
+    assert parasite.kind == "extracellular"
+
+    # Saving the loaded legacy invalid state is lossless; flags re-derive on load.
+    resaved_path = tmp_path / "legacy_invalid_resaved.json"
+    SessionData(
+        root_dir=str(tmp_path),
+        config=cfg,
+        results=[loaded_result],
+        errors=[],
+        cancelled=False,
+    ).save(resaved_path)
+    reloaded_result = SessionData.load(resaved_path).results[0]
+    reloaded_state = reloaded_result.review_state
+    assert reloaded_state is not None
+    assert reloaded_state.territories == {1: invalid_owner}
+    assert reloaded_state.territories_needing_repair == {1}
+
+    # Old invalid polygons remain deletable and repairable by a legal replacement.
+    assert reloaded_state.apply(reloaded_result, "delete_territory", ("nucleus", 1))
+    assert not reloaded_state.territories
+    assert not reloaded_state.territories_needing_repair
+    repaired = [(50, 50), (200, 50), (200, 190), (50, 190)]
+    repaired_points = [(float(x), float(y)) for x, y in repaired]
+    assert reloaded_state.apply(
+        reloaded_result, "draw_territory", ("nucleus", 1), repaired
+    )
+    assert reloaded_state.territories == {1: repaired_points}
+    assert not reloaded_state.territories_needing_repair
+    reloaded_state.recalculate(reloaded_result, cfg)
+    parasite = next(p for p in reloaded_result.parasites if int(p.id) == 6)
+    assert parasite.assigned_cell_id == 1

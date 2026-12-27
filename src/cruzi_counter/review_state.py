@@ -86,6 +86,67 @@ def _parse_id_map(value: Any, label: str) -> dict[int, Any]:
     return parsed
 
 
+def _parse_discarded_nucleus_runs(
+    value: Any, discarded_ids: set[int]
+) -> dict[int, tuple[tuple[int, int, int], ...]]:
+    raw = _parse_id_map(value, "discarded_nucleus_runs")
+    parsed: dict[int, tuple[tuple[int, int, int], ...]] = {}
+    for nucleus_id, entries in raw.items():
+        label = f"discarded_nucleus_runs[{nucleus_id}]"
+        if not isinstance(entries, (list, tuple)) or not entries:
+            raise ValueError(
+                f"Review '{label}' must be a non-empty list of [row, start, end] runs."
+            )
+        runs: list[tuple[int, int, int]] = []
+        prev_row = -1
+        prev_end = -1
+        for index, run in enumerate(entries):
+            if not isinstance(run, (list, tuple)) or len(run) != 3:
+                raise ValueError(
+                    f"Review '{label}[{index}]' must be [row, start, end]."
+                )
+            row = _parse_review_int(run[0], f"{label}[{index}].row")
+            start = _parse_review_int(run[1], f"{label}[{index}].start")
+            end = _parse_review_int(run[2], f"{label}[{index}].end")
+            if row < 0 or start < 0:
+                raise ValueError(
+                    f"Review '{label}[{index}]' must have non-negative row and start."
+                )
+            if end <= start:
+                raise ValueError(
+                    f"Review '{label}[{index}]' must have end > start."
+                )
+            if row < prev_row or (row == prev_row and start < prev_end):
+                raise ValueError(
+                    f"Review '{label}' runs must be sorted by row and start "
+                    "without overlap."
+                )
+            runs.append((row, start, end))
+            prev_row = row
+            prev_end = end
+        parsed[nucleus_id] = tuple(runs)
+    stray = sorted(set(parsed) - discarded_ids)
+    if stray:
+        raise ValueError(
+            "Review 'discarded_nucleus_runs' contains nucleus ID(s) that are not "
+            f"discarded: {stray}."
+        )
+    return parsed
+
+
+def _mask_to_runs(mask: np.ndarray) -> tuple[tuple[int, int, int], ...]:
+    """Encode a binary mask as sorted non-overlapping horizontal [start, end) runs."""
+    runs: list[tuple[int, int, int]] = []
+    rows = np.flatnonzero(np.any(mask, axis=1))
+    for row in rows.tolist():
+        row_mask = np.asarray(mask[row], dtype=np.uint8)
+        padded = np.concatenate(([0], row_mask, [0]))
+        changes = np.flatnonzero(np.diff(padded))
+        for start, end in zip(changes[0::2].tolist(), changes[1::2].tolist()):
+            runs.append((int(row), int(start), int(end)))
+    return tuple(runs)
+
+
 def _parse_review_object(value: Any, label: str) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"Review '{label}' must be a JSON object.")
@@ -191,6 +252,43 @@ def _shape(result: Any) -> Optional[tuple[int, int]]:
     return None
 
 
+def _rasterize_polygon_crop(
+    points: Any, shape: tuple[int, int]
+) -> Optional[tuple[np.ndarray, int, int]]:
+    """Rasterize within the image using the contour editor's fixed-point grid."""
+    height, width = int(shape[0]), int(shape[1])
+    if height <= 0 or width <= 0:
+        return None
+    pts = np.asarray(points, dtype=np.float64)
+    if pts.ndim != 2 or pts.shape[0] < 3 or pts.shape[1] != 2:
+        return None
+    xs = pts[:, 0]
+    ys = pts[:, 1]
+    if not np.all(np.isfinite(pts)) or np.max(np.abs(pts)) > (2**31 - 1) / 256:
+        return None
+    x0 = max(0, int(math.floor(float(xs.min()))))
+    x1 = min(width, int(math.ceil(float(xs.max()))) + 1)
+    y0 = max(0, int(math.floor(float(ys.min()))))
+    y1 = min(height, int(math.ceil(float(ys.max()))) + 1)
+    if x0 >= x1 or y0 >= y1:
+        return None
+    fixed = np.rint(pts * 256)
+    fixed -= (x0 * 256, y0 * 256)
+    if fixed.min() < -(2**31) or fixed.max() >= 2**31:
+        return None
+    crop = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
+    try:
+        cv2.fillPoly(
+            crop,
+            [fixed.astype(np.int32).reshape(-1, 1, 2)],
+            1,
+            shift=8,
+        )
+    except cv2.error:
+        return None
+    return crop != 0, x0, y0
+
+
 def _edge_distance(x: float, y: float, width: int, height: int) -> float:
     return float(min(x, y, (width - 1) - x, (height - 1) - y))
 
@@ -202,6 +300,11 @@ class ReviewState:
     config: DetectionConfig = field(default_factory=DetectionConfig)
     excluded_nuclei: set[int] = field(default_factory=set)
     discarded_nuclei: set[int] = field(default_factory=set)
+    # Sparse immutable original label footprints of discarded nuclei, archived
+    # when a geometry edit first replaces the legacy intact label mask.
+    discarded_nucleus_runs: dict[int, tuple[tuple[int, int, int], ...]] = field(
+        default_factory=dict
+    )
     discarded_parasites: set[int] = field(default_factory=set)
     # Reviewer-created origin for this review session only.  Origin is
     # tracked here, never inferred from the manual display flag; imported and
@@ -209,6 +312,12 @@ class ReviewState:
     created_nuclei: set[int] = field(default_factory=set)
     created_parasites: set[int] = field(default_factory=set)
     territories: dict[int, list[tuple[float, float]]] = field(default_factory=dict)
+    # Active territories whose persisted polygon fails the topology gate (for
+    # example a legacy outline that no longer contains its nucleus or covers
+    # another active object).  They stay editable/deletable but are suspended:
+    # excluded from association and ordinary topology checks until repaired or
+    # removed.  Derived on load, never serialized.
+    territories_needing_repair: set[int] = field(default_factory=set)
     locked_nuclei: set[int] = field(default_factory=set)
     # Geometry-only nucleus locks (CH1): protect shape/territory/delete/discard
     # without freezing associations, membership, counts or border state.
@@ -257,7 +366,7 @@ class ReviewState:
         intentionally excluded: load rebuilds counts from the session config
         and the stored decisions.
         """
-        return {
+        payload = {
             "pending_edits": int(self.pending_edits),
             "excluded_nuclei": sorted(int(v) for v in self.excluded_nuclei),
             "discarded_nuclei": sorted(int(v) for v in self.discarded_nuclei),
@@ -300,6 +409,16 @@ class ReviewState:
             "next_nucleus_id": int(self._next_nucleus_id),
             "next_parasite_id": int(self._next_parasite_id),
         }
+        if self.discarded_nucleus_runs:
+            payload["discarded_nucleus_runs"] = {
+                str(int(nucleus_id)): [
+                    [int(row), int(start), int(end)] for row, start, end in runs
+                ]
+                for nucleus_id, runs in sorted(
+                    self.discarded_nucleus_runs.items()
+                )
+            }
+        return payload
 
     @classmethod
     def from_dict(
@@ -384,11 +503,21 @@ class ReviewState:
         if pending_edits < 0:
             raise ValueError("Review 'pending_edits' must be >= 0.")
 
+        discarded_nuclei = _parse_id_list(payload, "discarded_nuclei")
+        discarded_nucleus_runs = (
+            _parse_discarded_nucleus_runs(
+                payload["discarded_nucleus_runs"], discarded_nuclei
+            )
+            if "discarded_nucleus_runs" in payload
+            else {}
+        )
+
         return cls(
             config=config if config is not None else DetectionConfig(),
             pending_edits=pending_edits,
             excluded_nuclei=_parse_id_list(payload, "excluded_nuclei"),
-            discarded_nuclei=_parse_id_list(payload, "discarded_nuclei"),
+            discarded_nuclei=discarded_nuclei,
+            discarded_nucleus_runs=discarded_nucleus_runs,
             discarded_parasites=_parse_id_list(payload, "discarded_parasites"),
             created_nuclei=_parse_id_list(payload, "created_nuclei"),
             created_parasites=_parse_id_list(payload, "created_parasites"),
@@ -466,6 +595,45 @@ class ReviewState:
                 "Review 'pre_discard_count_states' contains parasite ID(s) "
                 f"that are not discarded: {stray_discarded}."
             )
+
+        stray_archived = sorted(
+            set(self.discarded_nucleus_runs) - self.discarded_nuclei
+        )
+        if stray_archived:
+            raise ValueError(
+                "Review 'discarded_nucleus_runs' contains nucleus ID(s) that "
+                f"are not discarded: {stray_archived}."
+            )
+        shape = _shape(result)
+        if self.discarded_nucleus_runs and shape is None:
+            raise ValueError(
+                "Review 'discarded_nucleus_runs' requires an image shape."
+            )
+        if shape is not None:
+            height, width = shape
+            for nucleus_id, runs in sorted(
+                self.discarded_nucleus_runs.items()
+            ):
+                if not runs:
+                    raise ValueError(
+                        "Review 'discarded_nucleus_runs"
+                        f"[{nucleus_id}]' must contain at least one run."
+                    )
+                for row, start, end in runs:
+                    if not (
+                        0 <= row < height and 0 <= start < end <= width
+                    ):
+                        raise ValueError(
+                            "Review 'discarded_nucleus_runs"
+                            f"[{nucleus_id}]' run ({row}, {start}, {end}) "
+                            f"is outside the image ({height}, {width})."
+                        )
+
+        self.refresh_territories_needing_repair(result)
+        if self.territories_needing_repair and int(self.pending_edits) < 1:
+            # Legacy invalid polygons are excluded from relation calculations.
+            # Request a lazy deterministic recalculation on load/export.
+            self.pending_edits = 1
 
     # ------------------------------------------------------------------ lookups
 
@@ -550,13 +718,11 @@ class ReviewState:
             or int(nucleus_id) in self.geometry_locked_nuclei
         )
 
-    def _new_nucleus_id(self, result: Any) -> int:
+    def _peek_new_nucleus_id(self, result: Any) -> int:
         highest = max(
             (int(n.id) for n in result.nuclei if int(n.id) > 0), default=0
         )
-        new_id = max(int(self._next_nucleus_id), highest + 1)
-        self._next_nucleus_id = new_id + 1
-        return new_id
+        return max(int(self._next_nucleus_id), highest + 1)
 
     def _new_parasite_id(self, result: Any) -> int:
         highest = max(
@@ -598,6 +764,153 @@ class ReviewState:
                 f"The nucleus is locked; unlock it with K before {action}."
             )
 
+    # ------------------------------------------------------------- territories
+
+    def _territory_other_active(
+        self,
+        crop_labels: np.ndarray,
+        owner_id: int,
+        ignored_discarded: set[int],
+    ) -> np.ndarray:
+        other = (crop_labels != 0) & (crop_labels != int(owner_id))
+        if ignored_discarded:
+            ignored = sorted(int(v) for v in ignored_discarded)
+            other &= ~np.isin(crop_labels, ignored)
+        return other
+
+    def _validate_territory_polygon(
+        self,
+        labels: np.ndarray,
+        owner_id: int,
+        points: list[tuple[float, float]],
+        ignored_discarded: set[int],
+    ) -> None:
+        owner = int(owner_id)
+        if owner < 0:
+            raise ValueError(
+                "Border blockers do not support an estimated territory; "
+                "they are not accepted nuclei."
+            )
+        raster = _rasterize_polygon_crop(points, labels.shape)
+        if raster is None:
+            raise ValueError(
+                f"The estimated territory must contain the whole nucleus "
+                f"#{owner}; the polygon does not overlap its nucleus."
+            )
+        mask, x0, y0 = raster
+        owner_mask = labels == owner
+        total_owner = int(np.count_nonzero(owner_mask))
+        if total_owner == 0:
+            raise ValueError(
+                f"Nucleus #{owner} has no pixels in the label map; its "
+                "estimated territory cannot be valid."
+            )
+        inside = int(
+            np.count_nonzero(
+                owner_mask[y0 : y0 + mask.shape[0], x0 : x0 + mask.shape[1]]
+                & mask
+            )
+        )
+        if inside != total_owner:
+            raise ValueError(
+                f"The estimated territory must contain the whole nucleus "
+                f"#{owner}; expand it to enclose every nucleus pixel."
+            )
+        crop_labels = labels[y0 : y0 + mask.shape[0], x0 : x0 + mask.shape[1]]
+        other = self._territory_other_active(crop_labels, owner, ignored_discarded)
+        if bool(np.any(mask & other)):
+            raise ValueError(
+                f"The estimated territory of nucleus #{owner} cannot include "
+                "pixels of another active nucleus or border blocker."
+            )
+
+    def validate_nucleus_territories(
+        self,
+        labels: np.ndarray,
+        nucleus_id: int,
+        *,
+        restoring: bool = False,
+    ) -> None:
+        """Validate topology after an edited nucleus contour/add/restore.
+
+        Enforces that an active territory still contains the entire positive
+        mask of its nucleus and no other active label (including excluded
+        nuclei and border blockers), and that the edited nucleus does not
+        intrude into another active territory.  Raw labels belonging to
+        discarded nuclei are ignored, except the restored nucleus itself when
+        ``restoring`` is true.  Suspended invalid legacy territories and
+        territories of discarded owners do not participate in unrelated
+        checks.  Raises ``ValueError`` with a readable reason; never mutates.
+        """
+        if not self.territories:
+            return
+        owner = int(nucleus_id)
+        own_points = self.territories.get(owner)
+        if own_points is not None and (
+            restoring
+            or (
+                owner not in self.discarded_nuclei
+                and owner not in self.territories_needing_repair
+            )
+        ):
+            ignored = self.discarded_nuclei - {owner} if restoring else self.discarded_nuclei
+            self._validate_territory_polygon(labels, owner, own_points, ignored)
+        for other, points in sorted(self.territories.items()):
+            if (
+                other == owner
+                or other <= 0
+                or other in self.discarded_nuclei
+                or other in self.territories_needing_repair
+            ):
+                continue
+            raster = _rasterize_polygon_crop(points, labels.shape)
+            if raster is None:
+                continue
+            mask, x0, y0 = raster
+            crop = labels[y0 : y0 + mask.shape[0], x0 : x0 + mask.shape[1]]
+            if np.any((crop == owner) & mask):
+                raise ValueError(
+                    f"Nucleus #{owner} would intrude into the estimated "
+                    f"territory of nucleus #{other}."
+                )
+
+    def refresh_territories_needing_repair(self, result: Any) -> set[int]:
+        """Derive suspended active territories that fail the topology gate.
+
+        Geometry is preserved in ``territories``; the returned IDs are excluded
+        from association and ordinary topology checks until edited/deleted.
+        Discarded owners are suspended separately and never flagged here.
+        """
+        if not self.territories:
+            self.territories_needing_repair.clear()
+            return self.territories_needing_repair
+        labels = result.ensure_nuclei_labels(self.config)
+        arr = np.asarray(labels) if labels is not None else None
+        active_nuclei = {
+            int(nucleus.id)
+            for nucleus in result.nuclei
+            if int(nucleus.id) not in self.discarded_nuclei
+        }
+        ignored = {int(v) for v in self.discarded_nuclei}
+        flagged: set[int] = set()
+        for owner_id, points in sorted(self.territories.items()):
+            owner = int(owner_id)
+            if owner in self.discarded_nuclei:
+                continue
+            if (
+                owner not in active_nuclei
+                or arr is None
+                or arr.ndim != 2
+            ):
+                flagged.add(owner)
+                continue
+            try:
+                self._validate_territory_polygon(arr, owner, points, ignored)
+            except ValueError:
+                flagged.add(owner)
+        self.territories_needing_repair = flagged
+        return flagged
+
     # --------------------------------------------------------------- commands
 
     def apply(
@@ -621,6 +934,8 @@ class ReviewState:
             return self._add_parasite(result, _ADD_KINDS[name], payload)
         if name == "draw_territory":
             return self._draw_territory(result, selection, payload)
+        if name == "delete_territory":
+            return self._delete_territory(result, selection)
         if name == "move_parasite":
             return self._move_parasite(result, selection, payload)
         if name in _RECLASSIFY_KINDS:
@@ -641,23 +956,57 @@ class ReviewState:
             return self._lock_geometry(result, selection)
         raise ValueError(f"Unknown review command: {name}")
 
+    def copy_active_nuclei_labels(self, labels: np.ndarray) -> np.ndarray:
+        """Return a private int32 label copy with all discarded IDs cleared."""
+        copied = np.asarray(labels, dtype=np.int32).copy()
+        if self.discarded_nuclei:
+            discarded = tuple(int(v) for v in self.discarded_nuclei)
+            copied[np.isin(copied, discarded)] = 0
+        return copied
+
+    def commit_nuclei_labels(self, result: Any, labels: np.ndarray) -> None:
+        """Archive original discarded footprints, then replace the result labels."""
+        previous = getattr(result, "nuclei_labels", None)
+        if previous is not None:
+            previous_labels = np.asarray(previous)
+            for nucleus_id in sorted(
+                int(v) for v in self.discarded_nuclei
+            ):
+                if nucleus_id in self.discarded_nucleus_runs:
+                    continue
+                mask = previous_labels == nucleus_id
+                if not bool(mask.any()):
+                    continue
+                self.discarded_nucleus_runs[nucleus_id] = _mask_to_runs(mask)
+        result.nuclei_labels = labels
+
+    def discarded_nucleus_mask(
+        self, nucleus_id: int
+    ) -> Optional[tuple[np.ndarray, int, int]]:
+        """Return (cropped binary uint8 mask, x0, y0) for an archived nucleus."""
+        runs = self.discarded_nucleus_runs.get(int(nucleus_id))
+        if not runs:
+            return None
+        y0 = min(row for row, _, _ in runs)
+        y1 = max(row for row, _, _ in runs)
+        x0 = min(start for _, start, _ in runs)
+        x1 = max(end for _, _, end in runs)
+        mask = np.zeros((y1 - y0 + 1, x1 - x0), dtype=np.uint8)
+        for row, start, end in runs:
+            mask[row - y0, start - x0 : end - x0] = 1
+        return mask, x0, y0
+
     def _draw_nucleus(self, result: Any, payload: Any) -> bool:
         points = _normalize_points(payload, "nucleus")
         shape = _shape(result)
         if shape is None:
             raise ValueError("No image is loaded to draw the nucleus.")
         height, width = shape
-        if result.nuclei_labels is not None:
-            labels = np.asarray(result.nuclei_labels, dtype=np.int32).copy()
-        else:
-            base = rasterize_nuclei_labels(
-                result.nuclei, result.border_nuclei, shape, self.config
-            )
-            labels = (
-                base.astype(np.int32, copy=True)
-                if base is not None
-                else np.zeros(shape, dtype=np.int32)
-            )
+        previous_labels = result.nuclei_labels
+        original = result.ensure_nuclei_labels(self.config)
+        if original is None:
+            raise ValueError("No image is loaded to draw the nucleus.")
+        labels = self.copy_active_nuclei_labels(original)
         polygon_mask = np.zeros(shape, dtype=np.uint8)
         fixed = np.rint(np.asarray(points, dtype=np.float64) * 256.0).astype(np.int32)
         cv2.fillPoly(polygon_mask, [fixed.reshape(-1, 1, 2)], 1, shift=8)
@@ -680,8 +1029,16 @@ class ReviewState:
         touches = bool(
             np.any((ys == 0) | (ys == height - 1) | (xs == 0) | (xs == width - 1))
         )
-        nucleus_id = self._new_nucleus_id(result)
+        nucleus_id = self._peek_new_nucleus_id(result)
         labels[free] = nucleus_id
+        # Reject before touching the result, ID watermark, or model.
+        try:
+            self.validate_nucleus_territories(labels, nucleus_id)
+        except ValueError:
+            if result.nuclei_labels is not previous_labels:
+                result.nuclei_labels = previous_labels
+            raise
+        self._next_nucleus_id = nucleus_id + 1
         nucleus = NucleusDetection(
             id=nucleus_id,
             x=center_x,
@@ -696,8 +1053,7 @@ class ReviewState:
             contour_xy=list(points),
         )
         result.nuclei.append(nucleus)
-        # Never mutate the cached array in place: snapshots may share it.
-        result.nuclei_labels = labels
+        self.commit_nuclei_labels(result, labels)
         self.created_nuclei.add(nucleus_id)
         return True
 
@@ -733,9 +1089,58 @@ class ReviewState:
             )
         self._ensure_nucleus_geometry_editable(nucleus, "drawing its territory")
         points = _normalize_points(payload, "territory")
-        if self.territories.get(nucleus_id) == points:
+        previous_labels = result.nuclei_labels
+        labels = result.ensure_nuclei_labels(self.config)
+        if labels is None:
+            raise ValueError("No image is loaded to draw the territory.")
+        arr = np.asarray(labels)
+        if arr.ndim != 2:
+            raise ValueError("No valid label map is loaded to draw the territory.")
+        ignored = {int(v) for v in self.discarded_nuclei}
+        try:
+            self._validate_territory_polygon(
+                arr, int(nucleus_id), points, ignored
+            )
+        except ValueError:
+            if result.nuclei_labels is not previous_labels:
+                result.nuclei_labels = previous_labels
+            raise
+        existing = self.territories.get(nucleus_id)
+        if existing == points:
+            if nucleus_id in self.territories_needing_repair:
+                self.territories_needing_repair.discard(nucleus_id)
+                return True
+            if result.nuclei_labels is not previous_labels:
+                result.nuclei_labels = previous_labels
             return False
         self.territories[nucleus_id] = list(points)
+        self.territories_needing_repair.discard(nucleus_id)
+        return True
+
+    def _delete_territory(self, result: Any, selection: Any) -> bool:
+        """Delete one owner's estimated territory without touching the nucleus.
+
+        A suspended territory belonging to a discarded nucleus may be deleted
+        so a restore conflict cannot become permanent; geometry/full locks
+        still guard the owner.
+        """
+        _, nucleus_id, _ = self._require_selection(result, selection, "nucleus")
+        had_territory = nucleus_id in self.territories
+        had_flag = nucleus_id in self.territories_needing_repair
+        if nucleus_id < 0 and not (had_territory or had_flag):
+            raise ValueError(
+                "Border blockers do not support an estimated territory; "
+                "they are not accepted nuclei."
+            )
+        if self._nucleus_locked(int(nucleus_id)):
+            raise ValueError(
+                "The nucleus is locked; unlock it with K before deleting "
+                "its estimated territory."
+            )
+        if not had_territory and not had_flag:
+            return False
+        self.territories.pop(nucleus_id, None)
+        self.territories_needing_repair.discard(nucleus_id)
         return True
 
     def _move_parasite(
@@ -898,7 +1303,63 @@ class ReviewState:
         kind, object_id, target = self._require_selection(result, selection)
         if kind == "nucleus":
             if object_id in self.discarded_nuclei:
+                archived = self.discarded_nucleus_runs.get(object_id)
+                original = result.ensure_nuclei_labels(self.config)
+                candidate: Optional[np.ndarray] = None
+                if archived:
+                    if original is not None:
+                        labels = self.copy_active_nuclei_labels(original)
+                        mask_info = self.discarded_nucleus_mask(object_id)
+                        if mask_info is not None:
+                            mask, x0, y0 = mask_info
+                            height, width = labels.shape
+                            if (
+                                y0 + mask.shape[0] > height
+                                or x0 + mask.shape[1] > width
+                            ):
+                                raise ValueError(
+                                    "Review 'discarded_nucleus_runs' footprint "
+                                    "does not fit the current image."
+                                )
+                            region = labels[
+                                y0 : y0 + mask.shape[0],
+                                x0 : x0 + mask.shape[1],
+                            ]
+                            if np.any((mask != 0) & (region != 0)):
+                                raise ValueError(
+                                    "Cannot restore the discarded nucleus: its "
+                                    "archived pixels overlap active label pixels. "
+                                    "Discard or delete the overlapping "
+                                    "replacement nucleus first, or Undo."
+                                )
+                            region[mask != 0] = object_id
+                            candidate = labels
+                    elif object_id in self.territories:
+                        raise ValueError(
+                            "No image is loaded to validate the restored "
+                            "estimated territory."
+                        )
+                elif original is not None:
+                    # Legacy raw restore: expose the still-stored raw label
+                    # footprint only if topology permits it.
+                    labels = self.copy_active_nuclei_labels(original)
+                    raw_owner = np.asarray(original) == int(object_id)
+                    labels[raw_owner] = int(object_id)
+                    candidate = labels
+                elif object_id in self.territories:
+                    raise ValueError(
+                        "No image is loaded to validate the restored "
+                        "estimated territory."
+                    )
+                if candidate is not None:
+                    self.validate_nucleus_territories(
+                        candidate, int(object_id), restoring=True
+                    )
+                if archived and candidate is not None:
+                    self.commit_nuclei_labels(result, candidate)
+                self.discarded_nucleus_runs.pop(object_id, None)
                 self.discarded_nuclei.remove(object_id)
+                self.territories_needing_repair.discard(object_id)
                 return True
             self._ensure_nucleus_geometry_editable(target, "discarding it")
             for parasite in result.parasites:
@@ -910,6 +1371,9 @@ class ReviewState:
                         "unlock them with K before discarding it."
                     )
             self.discarded_nuclei.add(object_id)
+            # Territory geometry stays saved with the same owner but is
+            # suspended; active repair flags only describe active owners.
+            self.territories_needing_repair.discard(object_id)
             # Discard retains the nucleus for restore, but fully removes it from
             # association.  Automatic owner links are released and stay
             # relinkable; explicit links (including manual owners from legacy
@@ -977,10 +1441,12 @@ class ReviewState:
                 result.nuclei_labels = labels
             self.excluded_nuclei.discard(object_id)
             self.discarded_nuclei.discard(object_id)
+            self.discarded_nucleus_runs.pop(object_id, None)
             self.locked_nuclei.discard(object_id)
             self.geometry_locked_nuclei.discard(object_id)
             self._locked_nucleus_state.pop(object_id, None)
             self.territories.pop(object_id, None)
+            self.territories_needing_repair.discard(object_id)
             self.created_nuclei.discard(object_id)
             return True
 
@@ -1231,20 +1697,16 @@ class ReviewState:
         self, result: Any, config: DetectionConfig, shape: Optional[tuple[int, int]]
     ) -> Optional[np.ndarray]:
         if result.nuclei_labels is not None:
-            labels = np.asarray(result.nuclei_labels, dtype=np.int32).copy()
+            labels = self.copy_active_nuclei_labels(result.nuclei_labels)
         elif shape is not None:
             raster = rasterize_nuclei_labels(
                 result.nuclei, result.border_nuclei, shape, config
             )
             if raster is None:
                 return None
-            labels = np.asarray(raster, dtype=np.int32).copy()
+            labels = self.copy_active_nuclei_labels(raster)
         else:
             return None
-
-        # Discard removes the object fully from association geometry.
-        for nucleus_id in self.discarded_nuclei:
-            labels[labels == int(nucleus_id)] = 0
 
         active_ids = {
             int(n.id)
@@ -1253,21 +1715,33 @@ class ReviewState:
         }
         # Territories are estimated association geometry, never measured
         # membranes: paint them only onto a private association label copy and
-        # never overwrite other nuclei/blocker pixels.
-        for nucleus_id, points in self.territories.items():
-            if nucleus_id not in active_ids or len(points) < 3:
+        # never overwrite other nuclei/blocker pixels.  Deterministic owner
+        # order resolves background overlaps; invalid legacy territories and
+        # territories of discarded owners stay suspended.
+        for raw_id, points in sorted(
+            self.territories.items(), key=lambda item: int(item[0])
+        ):
+            nucleus_id = int(raw_id)
+            if (
+                nucleus_id not in active_ids
+                or nucleus_id in self.territories_needing_repair
+                or len(points) < 3
+            ):
                 continue
-            territory_mask = np.zeros(labels.shape, dtype=np.uint8)
-            fixed = np.rint(
-                np.asarray(points, dtype=np.float64) * 256.0
-            ).astype(np.int32)
-            cv2.fillPoly(
-                territory_mask, [fixed.reshape(-1, 1, 2)], 1, shift=8
+            raster = _rasterize_polygon_crop(points, labels.shape)
+            if raster is None:
+                continue
+            territory_mask, x0, y0 = raster
+            if not bool(np.any(territory_mask)):
+                continue
+            region = labels[
+                y0 : y0 + territory_mask.shape[0],
+                x0 : x0 + territory_mask.shape[1],
+            ]
+            claim = territory_mask & (
+                (region == 0) | (region == nucleus_id)
             )
-            claim = (territory_mask != 0) & (
-                (labels == 0) | (labels == int(nucleus_id))
-            )
-            labels[claim] = int(nucleus_id)
+            region[claim] = nucleus_id
         return labels
 
     def recalculate(self, result: Any, config: Optional[DetectionConfig] = None):

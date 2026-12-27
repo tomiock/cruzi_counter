@@ -50,6 +50,7 @@ _DISCARDED_COLOR = QColor(135, 145, 155, 150)
 _EXCLUDED_COLOR = QColor(255, 170, 60, 235)
 _BORDER_OUT_COLOR = QColor(120, 235, 170, 235)
 _TERRITORY_COLOR = QColor(190, 130, 255, 235)
+_TERRITORY_REPAIR_COLOR = QColor(255, 166, 76, 240)
 _RAW_CONTOUR_COLOR = QColor(255, 255, 255, 170)
 _REVIEW_COLOR = QColor(255, 198, 92, 240)
 _REVIEW_LABEL_COLOR = QColor(255, 214, 130, 255)
@@ -177,6 +178,48 @@ def _raw_contour_from_labels(
     if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-6:
         pts = pts[:-1]
     return pts if len(pts) >= 3 else None
+
+
+def _contour_from_crop_mask(
+    mask: np.ndarray,
+    x0: int,
+    y0: int,
+    *,
+    compact: bool,
+) -> Optional[list[tuple[float, float]]]:
+    """Recover the outer contour of an archived cropped binary mask."""
+    contours, _ = cv2.findContours(
+        np.asarray(mask, dtype=np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
+    )
+    if not contours:
+        return None
+    c = max(contours, key=cv2.contourArea)
+    if compact:
+        compact_pts = compact_polygon(c)
+        if compact_pts is None:
+            return None
+        arr = np.asarray(compact_pts, dtype=np.float64).reshape(-1, 2)
+        if len(arr) < 3:
+            return None
+        pts = [(float(x) + x0, float(y) + y0) for x, y in arr]
+    else:
+        pts = [(float(p[0][0]) + x0, float(p[0][1]) + y0) for p in c]
+    if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-6:
+        pts = pts[:-1]
+    return pts if len(pts) >= 3 else None
+
+
+def _archived_discarded_contour(
+    result, nucleus_id: int, *, compact: bool
+) -> Optional[list[tuple[float, float]]]:
+    state = result.review_state
+    if state is None:
+        return None
+    crop = state.discarded_nucleus_mask(int(nucleus_id))
+    if crop is None:
+        return None
+    mask, x0, y0 = crop
+    return _contour_from_crop_mask(mask, x0, y0, compact=compact)
 
 
 def _all_nuclei(result) -> list:
@@ -333,6 +376,7 @@ class _DragState:
     origin_view_pos: QPointF
     origin_vertex_view: QPointF
     active: bool = False
+    kind: str = "nucleus"
 
 
 class ContourCanvas(QGraphicsView):
@@ -345,6 +389,7 @@ class ContourCanvas(QGraphicsView):
     """
 
     geometry_committed = Signal(int, object)
+    territory_geometry_committed = Signal(int, object)
     recalculate_requested = Signal()
     undo_requested = Signal()
     contour_mode_requested = Signal()
@@ -384,6 +429,7 @@ class ContourCanvas(QGraphicsView):
         self._contours: dict[int, list[tuple[float, float]]] = {}
         self._display_contours: dict[int, list[tuple[float, float]]] = {}
         self._raw_contours: dict[int, list[tuple[float, float]]] = {}
+        self._ghost_nuclei: set[int] = set()
         self._parasite_by_id: dict[int, object] = {}
         self._show_exact_boundary = False
         self._nucleus_review: dict[int, str] = {}
@@ -426,6 +472,7 @@ class ContourCanvas(QGraphicsView):
         self._created_nuclei: set[int] = set()
         self._created_parasites: set[int] = set()
         self._territories: dict[int, list[tuple[float, float]]] = {}
+        self._territories_needing_repair: set[int] = set()
         self._locked_nuclei: set[int] = set()
         self._locked_parasites: set[int] = set()
         self._geometry_locked_nuclei: set[int] = set()
@@ -730,8 +777,10 @@ class ContourCanvas(QGraphicsView):
         geometry_locked_nuclei=(),
         created_nuclei=(),
         created_parasites=(),
+        territories_needing_repair=(),
     ) -> None:
         self._excluded_nuclei = _id_set(excluded_nuclei)
+        self._territories_needing_repair = _id_set(territories_needing_repair)
         self._discarded_nuclei = _id_set(discarded_nuclei)
         self._discarded_parasites = _id_set(discarded_parasites)
         self._created_nuclei = _id_set(created_nuclei)
@@ -825,8 +874,11 @@ class ContourCanvas(QGraphicsView):
         self._contours = {}
         self._display_contours = {}
         self._raw_contours = {}
+        self._ghost_nuclei = set()
         self._parasite_by_id = {int(p.id): p for p in result.parasites}
         labels = getattr(result, "nuclei_labels", None)
+        state = getattr(result, "review_state", None)
+        archived_runs = getattr(state, "discarded_nucleus_runs", None) or {}
         for n in _all_nuclei(result):
             nid = int(n.id)
             pts = None
@@ -839,6 +891,12 @@ class ContourCanvas(QGraphicsView):
                     (float(n.x), float(n.y)),
                     float(getattr(n, "equiv_radius", 0.0)),
                 )
+            if pts is None:
+                pts = _archived_discarded_contour(result, nid, compact=True)
+                if pts is not None:
+                    self._ghost_nuclei.add(nid)
+            if pts is not None and nid in archived_runs:
+                self._ghost_nuclei.add(nid)
             actual = pts is not None
             if not actual:
                 if nid < 0:
@@ -942,20 +1000,30 @@ class ContourCanvas(QGraphicsView):
         # and their own label, never merged into the nucleus count label.
         font_terr = QFont("Sans", 8)
         font_terr.setItalic(True)
-        territory_fill = QColor(
-            _TERRITORY_COLOR.red(), _TERRITORY_COLOR.green(), _TERRITORY_COLOR.blue(), 28
-        )
+        sel_territory_nid = self._selected_editable_territory()
         for nid in sorted(self._territories) if self._scope_allows("nucleus") else ():
+            if nid in discarded_nuclei:
+                continue
             pts = self._territories[nid]
             if len(pts) < 3:
                 continue
+            needs_repair = nid in self._territories_needing_repair
+            color = _TERRITORY_REPAIR_COLOR if needs_repair else _TERRITORY_COLOR
+            territory_fill = QColor(color.red(), color.green(), color.blue(), 28)
             poly = QPolygonF([QPointF(x, y) for x, y in pts])
-            terr = scene.addPolygon(poly, QPen(_TERRITORY_COLOR, 1.8, Qt.DashLine))
+            terr = scene.addPolygon(poly, QPen(color, 1.8, Qt.DashLine))
             terr.setBrush(QBrush(territory_fill))
             terr.setZValue(8)
+            if needs_repair:
+                terr.setToolTip("Estimated territory needs repair; edit or delete it.")
             self._overlay_items.append(terr)
-            txt = scene.addSimpleText("Estimated territory", font_terr)
-            txt.setBrush(QBrush(_TERRITORY_COLOR))
+            if sel_territory_nid == nid:
+                sel_poly = scene.addPolygon(poly, QPen(_SELECT_COLOR, 2.2))
+                sel_poly.setZValue(18)
+                self._overlay_items.append(sel_poly)
+            label = "Estimated territory · needs repair" if needs_repair else "Estimated territory"
+            txt = scene.addSimpleText(label, font_terr)
+            txt.setBrush(QBrush(color))
             br = txt.boundingRect()
             min_x = min(p[0] for p in pts)
             min_y = min(p[1] for p in pts)
@@ -1053,19 +1121,25 @@ class ContourCanvas(QGraphicsView):
             if (
                 self._show_exact_boundary
                 and getattr(n, "contour_xy", None) is None
-                and labels is not None
+                and (labels is not None or nid in self._ghost_nuclei)
             ):
                 raw_pts = self._raw_contours.get(nid)
                 if raw_pts is None:
-                    raw_pts = (
-                        _raw_contour_from_labels(
-                            labels,
-                            nid,
-                            (float(n.x), float(n.y)),
-                            float(getattr(n, "equiv_radius", 0.0)),
+                    raw_pts = []
+                    if labels is not None:
+                        raw_pts = (
+                            _raw_contour_from_labels(
+                                labels,
+                                nid,
+                                (float(n.x), float(n.y)),
+                                float(getattr(n, "equiv_radius", 0.0)),
+                            )
+                            or []
                         )
-                        or []
-                    )
+                    if not raw_pts:
+                        raw_pts = (
+                            _archived_discarded_contour(result, nid, compact=False) or []
+                        )
                     self._raw_contours[nid] = raw_pts
                 if len(raw_pts) >= 3:
                     raw_item = scene.addPolygon(
@@ -1196,11 +1270,14 @@ class ContourCanvas(QGraphicsView):
                 scene.removeItem(item)
         self._handle_items.clear()
 
-    def _selected_editable_nucleus(self) -> Optional[int]:
+    def _editing_target(self) -> Optional[tuple[str, int]]:
+        """Owner whose polygon vertices are editable right now, if any.
+
+        Nucleus outlines use the Contour edit tool; estimated territories share
+        the same vertex machinery through draw_territory once they exist.
+        """
         if not (
-            self._tool == "edit"
-            and self._contour_mode
-            and self._show_overlays
+            self._show_overlays
             and not self._overlays_hidden
             and not self._v_hold_active
             and self._scope_allows("nucleus")
@@ -1209,18 +1286,64 @@ class ContourCanvas(QGraphicsView):
         ):
             return None
         nid = self._selection[1]
-        if nid not in self._contours or nid in self._discarded_nuclei:
+        if nid in self._discarded_nuclei or self._is_nucleus_geometry_locked(nid):
             return None
-        if self._is_nucleus_geometry_locked(nid):
+        tool = self._tool
+        if tool == "draw_territory":
+            if nid in self._territories:
+                return ("territory", nid)
             return None
-        return nid
+        if tool == "edit" and self._contour_mode and nid in self._contours:
+            return ("nucleus", nid)
+        return None
+
+    def _selected_editable_nucleus(self) -> Optional[int]:
+        target = self._editing_target()
+        if target is None or target[0] != "nucleus":
+            return None
+        return target[1]
+
+    def _selected_editable_territory(self) -> Optional[int]:
+        target = self._editing_target()
+        if target is None or target[0] != "territory":
+            return None
+        return target[1]
+
+    def _target_points(
+        self, target: tuple[str, int]
+    ) -> Optional[list[tuple[float, float]]]:
+        kind, nid = target
+        if kind == "territory":
+            return self._territories.get(nid)
+        return self._contours.get(nid)
+
+    def _store_target_points(
+        self, kind: str, nid: int, pts: list[tuple[float, float]]
+    ) -> None:
+        if kind == "territory":
+            self._territories[int(nid)] = pts
+        else:
+            self._contours[int(nid)] = pts
+
+    def _emit_geometry_commit(
+        self, kind: str, nid: int, pts: list[tuple[float, float]]
+    ) -> None:
+        payload = [(float(x), float(y)) for x, y in pts]
+        if kind == "territory":
+            self.territory_geometry_committed.emit(int(nid), payload)
+        else:
+            self.geometry_committed.emit(int(nid), payload)
 
     def _rebuild_handles(self) -> None:
         self._clear_handles()
-        nid = self._selected_editable_nucleus()
-        if nid is None:
+        target = self._editing_target()
+        if target is None:
+            self._selected_vertex = -1
             return
-        pts = self._contours[nid]
+        pts = self._target_points(target)
+        if pts is None:
+            self._selected_vertex = -1
+            return
         scene = self.scene()
         for idx, (x, y) in enumerate(pts):
             item = QGraphicsEllipseItem(
@@ -1463,6 +1586,19 @@ class ContourCanvas(QGraphicsView):
         arr = np.asarray(labels)
         return arr if arr.ndim == 2 else None
 
+    def _ghost_interior_at(self, x: float, y: float) -> Optional[int]:
+        best_id: Optional[int] = None
+        best_area = float("inf")
+        for nid in sorted(self._ghost_nuclei):
+            pts = self._contours.get(nid)
+            if pts is None or not _point_in_polygon(x, y, pts):
+                continue
+            area = abs(_polygon_area(pts))
+            if area < best_area:
+                best_area = area
+                best_id = nid
+        return best_id
+
     def _nucleus_interior_at(self, view_pos: QPointF) -> Optional[int]:
         """Exact label-raster interior hit; manual polygons are rasterized too."""
         labels = self._labels_raster()
@@ -1476,17 +1612,26 @@ class ContourCanvas(QGraphicsView):
             row = int(math.floor(y))
             lbl = int(labels[row, col])
             if lbl != 0 and lbl in self._contours:
+                if lbl in self._discarded_nuclei:
+                    ghost = self._ghost_interior_at(x, y)
+                    if ghost is not None:
+                        return ghost
                 return lbl
-            return None
-        # Fallback for hosts without a label raster: smallest containing polygon.
+            if lbl != 0:
+                return None
+            # Raw labels lose overwritten discarded pixels; archived ghosts
+            # remain selectable only where no active label claims the pixel.
+            return self._ghost_interior_at(x, y)
+        # Fallback for hosts without a label raster: active polygons win over
+        # ghosts, then smallest containing polygon.
         best_id: Optional[int] = None
-        best_area = float("inf")
+        best_key: Optional[tuple[bool, float, int]] = None
         for nid in sorted(self._contours):
             pts = self._contours[nid]
             if _point_in_polygon(x, y, pts):
-                area = abs(_polygon_area(pts))
-                if area < best_area:
-                    best_area = area
+                key = (nid in self._ghost_nuclei, abs(_polygon_area(pts)), nid)
+                if best_key is None or key < best_key:
+                    best_key = key
                     best_id = nid
         return best_id
 
@@ -1518,7 +1663,9 @@ class ContourCanvas(QGraphicsView):
                 best = d
         return best
 
-    def _nucleus_hits_at(self, view_pos: QPointF) -> list[int]:
+    def _nucleus_hits_at(
+        self, view_pos: QPointF, *, skip_discarded: bool = False
+    ) -> list[int]:
         if not (
             self._show_overlays
             and not self._overlays_hidden
@@ -1528,22 +1675,30 @@ class ContourCanvas(QGraphicsView):
             return []
         ordered: list[int] = []
         interior = self._nucleus_interior_at(view_pos)
-        if interior is not None:
+        if interior is not None and not (
+            skip_discarded and interior in self._discarded_nuclei
+        ):
             ordered.append(interior)
-        halo: list[tuple[float, float, int]] = []
+        halo: list[tuple[bool, float, float, int]] = []
         for nid in sorted(self._contours):
             if nid == interior:
+                continue
+            if skip_discarded and nid in self._discarded_nuclei:
                 continue
             pts = self._contours[nid]
             d = self._view_distance_to_contour(view_pos, pts)
             if d <= _CONTOUR_HALO_PX + 1e-9:
-                halo.append((d, abs(_polygon_area(pts)), nid))
+                halo.append(
+                    (nid in self._ghost_nuclei, d, abs(_polygon_area(pts)), nid)
+                )
         halo.sort()
-        ordered.extend(nid for _, _, nid in halo)
+        ordered.extend(item[3] for item in halo)
         return ordered
 
-    def _nucleus_at(self, view_pos: QPointF) -> Optional[int]:
-        hits = self._nucleus_hits_at(view_pos)
+    def _nucleus_at(
+        self, view_pos: QPointF, *, skip_discarded: bool = False
+    ) -> Optional[int]:
+        hits = self._nucleus_hits_at(view_pos, skip_discarded=skip_discarded)
         return hits[0] if hits else None
 
     def _parasite_hits_at(self, view_pos: QPointF) -> list[int]:
@@ -1568,7 +1723,11 @@ class ContourCanvas(QGraphicsView):
         return hits[0] if hits else None
 
     def _targets_at(
-        self, view_pos: QPointF, *, nucleus_only: bool = False
+        self,
+        view_pos: QPointF,
+        *,
+        nucleus_only: bool = False,
+        skip_discarded: bool = False,
     ) -> list[tuple[str, int]]:
         if not (
             self._show_overlays
@@ -1579,18 +1738,33 @@ class ContourCanvas(QGraphicsView):
         targets: list[tuple[str, int]] = []
         if not nucleus_only:
             targets.extend(("parasite", pid) for pid in self._parasite_hits_at(view_pos))
-        targets.extend(("nucleus", nid) for nid in self._nucleus_hits_at(view_pos))
+        targets.extend(
+            ("nucleus", nid)
+            for nid in self._nucleus_hits_at(view_pos, skip_discarded=skip_discarded)
+        )
         return targets
 
-    def _precise_hit(self, view_pos: QPointF, nucleus_only: bool = False) -> Optional[tuple[str, int]]:
-        targets = self._targets_at(view_pos, nucleus_only=nucleus_only)
+    def _precise_hit(
+        self,
+        view_pos: QPointF,
+        nucleus_only: bool = False,
+        *,
+        skip_discarded: bool = False,
+    ) -> Optional[tuple[str, int]]:
+        targets = self._targets_at(
+            view_pos,
+            nucleus_only=nucleus_only,
+            skip_discarded=skip_discarded,
+        )
         return targets[0] if targets else None
 
     def _vertex_at(self, view_pos: QPointF) -> Optional[int]:
-        nid = self._selected_editable_nucleus()
-        if nid is None:
+        target = self._editing_target()
+        if target is None:
             return None
-        pts = self._contours[nid]
+        pts = self._target_points(target)
+        if pts is None:
+            return None
         best_idx = None
         best_d = _HANDLE_HIT_PX
         for idx, (x, y) in enumerate(pts):
@@ -1605,10 +1779,12 @@ class ContourCanvas(QGraphicsView):
         self, view_pos: QPointF
     ) -> Optional[tuple[int, tuple[float, float], float]]:
         """Nearest eligible edge midpoint region: returns (edge_idx, point, t)."""
-        nid = self._selected_editable_nucleus()
-        if nid is None:
+        target = self._editing_target()
+        if target is None:
             return None
-        pts = self._contours[nid]
+        pts = self._target_points(target)
+        if pts is None:
+            return None
         n = len(pts)
         best = None
         best_d = _EDGE_HIT_PX
@@ -1637,11 +1813,14 @@ class ContourCanvas(QGraphicsView):
         return best
 
     def _insert_vertex_on_edge(
-        self, nid: int, edge_idx: int, point: tuple[float, float]
+        self, kind: str, nid: int, edge_idx: int, point: tuple[float, float]
     ) -> bool:
         if not self._scope_allows("nucleus") or self._is_nucleus_geometry_locked(nid):
             return False
-        pts = list(self._contours.get(nid, ()))
+        source = self._target_points((kind, nid))
+        if source is None:
+            return False
+        pts = list(source)
         if edge_idx < 0 or edge_idx >= len(pts):
             return False
         # Avoid duplicating an endpoint when the pointer is near a corner.
@@ -1652,18 +1831,18 @@ class ContourCanvas(QGraphicsView):
         pts.insert(insert_at, (float(point[0]), float(point[1])))
         if not self._valid_polygon(pts):
             return False
-        self._contours[nid] = pts
+        self._store_target_points(kind, nid, pts)
         self._selected_vertex = insert_at
         self._render_overlay()
-        self.geometry_committed.emit(int(nid), [(float(x), float(y)) for x, y in pts])
+        self._emit_geometry_commit(kind, nid, pts)
         self._update_cursor()
         return True
 
     def _adjacent_merge_info(
-        self, nid: int, vertex_index: int, view_pos: QPointF
+        self, kind: str, nid: int, vertex_index: int, view_pos: QPointF
     ) -> tuple[Optional[int], bool]:
         """Return (adjacent destination idx within merge radius, deletion valid)."""
-        pts = self._contours.get(nid)
+        pts = self._target_points((kind, nid))
         if pts is None or not (0 <= vertex_index < len(pts)):
             return None, False
         n = len(pts)
@@ -1689,6 +1868,37 @@ class ContourCanvas(QGraphicsView):
         del candidate[vertex_index]
         valid = len(candidate) >= 3 and self._valid_polygon(candidate)
         return best_j, valid
+
+    def _handle_edit_press(self, pos: QPointF) -> bool:
+        """Start dragging a vertex or insert on an edge for the editable target."""
+        target = self._editing_target()
+        if target is None:
+            return False
+        kind, nid = target
+        idx = self._vertex_at(pos)
+        if idx is not None:
+            self._selected_vertex = idx
+            self._rebuild_handles()
+            pts = self._target_points(target)
+            if pts is None:
+                return False
+            origin = pts[idx]
+            self._drag = _DragState(
+                nucleus_id=int(nid),
+                vertex_index=idx,
+                origin_xy=(float(origin[0]), float(origin[1])),
+                origin_view_pos=QPointF(pos),
+                origin_vertex_view=self._to_view(float(origin[0]), float(origin[1])),
+                kind=kind,
+            )
+            self._update_cursor(pos)
+            return True
+        hit_edge = self._edge_at(pos)
+        if hit_edge is not None:
+            edge_idx, point, _t = hit_edge
+            self._insert_vertex_on_edge(kind, int(nid), edge_idx, point)
+            return True
+        return False
 
     # ----- selection / radial ---------------------------------------------
 
@@ -1937,8 +2147,11 @@ class ContourCanvas(QGraphicsView):
         elif target[0] == "nucleus":
             nid = int(target[1])
             full_locked = nid in self._locked_nuclei
+            geometry_locked = nid in self._geometry_locked_nuclei
+            geometry_locked_effective = full_locked or geometry_locked
+            discarded = nid in self._discarded_nuclei
+            territory_exists = nid in self._territories
             if self._scope == "CH1":
-                geometry_locked = nid in self._geometry_locked_nuclei
                 lock_label = (
                     "Unlock geometry" if geometry_locked else "Lock geometry"
                 )
@@ -1952,7 +2165,7 @@ class ContourCanvas(QGraphicsView):
                     hint += " · Full lock active"
             center = f"#{nid}"
             exclude_label = "Remove exclusion" if nid in self._excluded_nuclei else "Exclude"
-            discard_label = "Restore" if nid in self._discarded_nuclei else "Discard"
+            discard_label = "Restore" if discarded else "Discard"
             # Undo/recalculate remain on the toolbar and keyboard (legacy signals
             # stay available), not duplicated here; this keeps button targets large.
             actions = [
@@ -1961,13 +2174,16 @@ class ContourCanvas(QGraphicsView):
                 ("review_radial_discard", discard_label, lambda: arm_review_command("discard")),
                 ("review_radial_lock", lock_label, lambda: arm_review_command("lock")),
             ]
-            if nid > 0:
+            if nid > 0 and not discarded and not geometry_locked_effective:
+                territory_label = (
+                    "Edit territory" if territory_exists else "Territory"
+                )
                 actions.insert(
                     1,
                     (
                         "review_radial_draw_territory",
-                        "Territory",
-                        lambda: emit_tool("draw_territory", True),
+                        territory_label,
+                        lambda: emit_tool("draw_territory"),
                     ),
                 )
             # Delete is destructive only for marks added in this review; the
@@ -1979,6 +2195,24 @@ class ContourCanvas(QGraphicsView):
             ):
                 actions.append(
                     ("review_radial_delete", "Delete", lambda: arm_review_command("delete"))
+                )
+            # Territory deletion only removes the estimated region, never the
+            # nucleus; it stays available for discarded owners to resolve a
+            # suspended/conflicting legacy territory.
+            if territory_exists and not geometry_locked_effective:
+
+                def delete_territory() -> None:
+                    if target != self._selection:
+                        self._set_selection(target)
+                    self.command_requested.emit("delete_territory", None)
+                    self._update_cursor()
+
+                actions.append(
+                    (
+                        "review_radial_delete_territory",
+                        "Delete territory",
+                        delete_territory,
+                    )
                 )
         else:
             pid = int(target[1])
@@ -2331,7 +2565,7 @@ class ContourCanvas(QGraphicsView):
             if d < _DRAG_THRESHOLD_PX:
                 return
             drag.active = True
-        orig_pts = self._contours.get(drag.nucleus_id)
+        orig_pts = self._target_points((drag.kind, drag.nucleus_id))
         if orig_pts is None or drag.vertex_index >= len(orig_pts):
             return
         scene_pt = self._scene_pos(view_pos)
@@ -2342,7 +2576,7 @@ class ContourCanvas(QGraphicsView):
         if 0 <= drag.vertex_index < len(self._handle_items):
             self._handle_items[drag.vertex_index].setPos(QPointF(cx, cy))
         merge_target, merge_valid = self._adjacent_merge_info(
-            drag.nucleus_id, drag.vertex_index, view_pos
+            drag.kind, drag.nucleus_id, drag.vertex_index, view_pos
         )
         for k, item in enumerate(self._handle_items):
             if k == drag.vertex_index:
@@ -2361,8 +2595,9 @@ class ContourCanvas(QGraphicsView):
             return
         committed = False
         nid = drag.nucleus_id
+        kind = drag.kind
         idx = drag.vertex_index
-        orig_pts = self._contours.get(nid)
+        orig_pts = self._target_points((kind, nid))
         if drag.active and orig_pts is not None and 0 <= idx < len(orig_pts):
             ox, oy = drag.origin_xy
             ox_view = drag.origin_vertex_view
@@ -2370,14 +2605,14 @@ class ContourCanvas(QGraphicsView):
                 math.hypot(view_pos.x() - drag.origin_view_pos.x(), view_pos.y() - drag.origin_view_pos.y()) <= 0.75
                 or math.hypot(view_pos.x() - ox_view.x(), view_pos.y() - ox_view.y()) <= 0.75
             )
-            merge_target, merge_valid = self._adjacent_merge_info(nid, idx, view_pos)
+            merge_target, merge_valid = self._adjacent_merge_info(kind, nid, idx, view_pos)
             if merge_target is not None and not returned_to_origin:
                 # Releasing near an adjacent vertex is a merge: drop the dragged
                 # vertex, keep the destination coordinate; invalid deletion reverts.
                 if merge_valid:
                     candidate = list(orig_pts)
                     del candidate[idx]
-                    self._contours[nid] = candidate
+                    self._store_target_points(kind, nid, candidate)
                     self._selected_vertex = -1
                     committed = True
             else:
@@ -2389,15 +2624,14 @@ class ContourCanvas(QGraphicsView):
                 candidate = list(orig_pts)
                 candidate[idx] = (cx, cy)
                 if candidate != orig and self._valid_polygon(candidate):
-                    self._contours[nid] = candidate
+                    self._store_target_points(kind, nid, candidate)
                     committed = True
         self._clear_preview()
         self._render_overlay()
         self._update_cursor(view_pos)
         if committed:
-            self.geometry_committed.emit(
-                int(nid), [(float(x), float(y)) for x, y in self._contours[nid]]
-            )
+            committed_pts = self._target_points((kind, nid)) or []
+            self._emit_geometry_commit(kind, nid, committed_pts)
         self.gesture_finished.emit()
 
     def _cancel_drag_on_right(self) -> None:
@@ -2412,20 +2646,24 @@ class ContourCanvas(QGraphicsView):
     # ----- editing shortcuts ----------------------------------------------
 
     def _add_vertex_on_edge(self) -> None:
-        nid = self._selected_editable_nucleus()
-        if self.has_gesture or nid is None:
+        target = self._editing_target()
+        if self.has_gesture or target is None:
             return
+        kind, nid = target
         hit = self._edge_at(self._last_view_pos)
         if hit is None:
             return
         edge_idx, point, _t = hit
-        self._insert_vertex_on_edge(int(nid), edge_idx, point)
+        self._insert_vertex_on_edge(kind, int(nid), edge_idx, point)
 
     def _remove_selected_vertex(self) -> None:
-        nid = self._selected_editable_nucleus()
-        if self.has_gesture or nid is None:
+        target = self._editing_target()
+        if self.has_gesture or target is None:
             return
-        pts = self._contours[nid]
+        kind, nid = target
+        pts = self._target_points(target)
+        if pts is None:
+            return
         idx = self._selected_vertex
         if idx < 0:
             # No vertex explicitly selected: fall back to the pointed one.
@@ -2437,10 +2675,10 @@ class ContourCanvas(QGraphicsView):
         del candidate[idx]
         if not self._valid_polygon(candidate):
             return
-        self._contours[nid] = candidate
+        self._store_target_points(kind, nid, candidate)
         self._selected_vertex = -1
         self._render_overlay()
-        self.geometry_committed.emit(int(nid), [(float(x), float(y)) for x, y in candidate])
+        self._emit_geometry_commit(kind, nid, candidate)
         self._update_cursor()
 
     # ----- navigation / events --------------------------------------------
@@ -2570,6 +2808,21 @@ class ContourCanvas(QGraphicsView):
                 return ("arrow", kind, None, False)
             return ("cross", kind, "add", False)
         if tool == "draw_territory":
+            if not self._scope_allows("nucleus"):
+                return None
+            if self._vertex_at(view_pos) is not None:
+                return ("hand", "territory", None, False)
+            if self._edge_at(view_pos) is not None:
+                return ("plus", "territory", None, False)
+            owner = (
+                self._selection[1]
+                if self._selection is not None and self._selection[0] == "nucleus"
+                else None
+            )
+            if owner is None or owner not in self._contours:
+                return ("arrow", "territory", None, False)
+            if owner in self._territories:
+                return ("arrow", "territory", None, False)
             return ("cross", "territory", "add", False)
         if tool == "move_parasite":
             return ("arrow", "move", None, False)
@@ -2583,7 +2836,7 @@ class ContourCanvas(QGraphicsView):
                 return ("hand", "contour", None, False)
             if self._edge_at(view_pos) is not None:
                 return ("plus", "contour", None, False)
-            if self._nucleus_at(view_pos) is not None:
+            if self._nucleus_at(view_pos, skip_discarded=True) is not None:
                 return ("arrow", "contour", None, False)
             scene_pt = self._scene_pos(view_pos)
             in_image = (
@@ -2683,7 +2936,10 @@ class ContourCanvas(QGraphicsView):
         if self._drag is not None:
             if self._drag.active and self._drag.nucleus_id is not None:
                 merge_target, valid = self._adjacent_merge_info(
-                    self._drag.nucleus_id, self._drag.vertex_index, view_pos
+                    self._drag.kind,
+                    self._drag.nucleus_id,
+                    self._drag.vertex_index,
+                    view_pos,
                 )
                 if merge_target is not None and valid:
                     return self._marker_cursor("merge")
@@ -2873,6 +3129,33 @@ class ContourCanvas(QGraphicsView):
             self._update_cursor(pos)
             return
         tool = self._tool
+        if tool == "draw_territory":
+            if not self._scope_allows("nucleus"):
+                return
+            owner = (
+                self._selection[1]
+                if self._selection is not None and self._selection[0] == "nucleus"
+                else None
+            )
+            if owner is None or owner not in self._contours:
+                hit_nid = self._nucleus_at(pos, skip_discarded=True)
+                if hit_nid is not None:
+                    self._set_selection(("nucleus", int(hit_nid)))
+                self._update_cursor(pos)
+                return
+            if owner in self._territories:
+                # Existing territory: share the vertex/edge editing machinery
+                # and never start a replacement draft over it.
+                if self._editing_target() is not None and self._handle_edit_press(pos):
+                    return
+                hit_nid = self._nucleus_at(pos, skip_discarded=True)
+                if hit_nid is not None and int(hit_nid) != int(owner):
+                    self._set_selection(("nucleus", int(hit_nid)))
+                self._update_cursor(pos)
+                return
+            self._add_draft_vertex(pos)
+            self._update_cursor(pos)
+            return
         if tool in _DRAW_TOOLS:
             if not self._scope_allows("nucleus"):
                 return
@@ -2949,36 +3232,23 @@ class ContourCanvas(QGraphicsView):
         if tool == "edit":
             if not self._scope_allows("nucleus"):
                 # CH2: nucleus edits are unavailable; plain selection only.
-                target = self._precise_hit(pos, nucleus_only=nucleus_only)
+                target = self._precise_hit(
+                    pos, nucleus_only=nucleus_only, skip_discarded=True
+                )
                 self._set_selection(target)
                 self._update_cursor(pos)
                 return
             # Unified nucleus gesture: existing nucleus -> edit/select, free image
             # -> new polygon draft. Existing regions always win over parasites and
             # never fall through to a new polygon (even locked/discarded ones).
-            if self._selected_editable_nucleus() is not None:
-                idx = self._vertex_at(pos)
-                if idx is not None:
-                    self._selected_vertex = idx
-                    self._rebuild_handles()
-                    nid = self._selection[1]
-                    origin = self._contours[nid][idx]
-                    self._drag = _DragState(
-                        nucleus_id=int(nid),
-                        vertex_index=idx,
-                        origin_xy=(float(origin[0]), float(origin[1])),
-                        origin_view_pos=QPointF(pos),
-                        origin_vertex_view=self._to_view(float(origin[0]), float(origin[1])),
-                    )
-                    self._update_cursor(pos)
-                    return
-                hit_edge = self._edge_at(pos)
-                if hit_edge is not None:
-                    edge_idx, point, _t = hit_edge
-                    nid = int(self._selection[1])
-                    self._insert_vertex_on_edge(nid, edge_idx, point)
-                    return
-            targets = self._targets_at(pos, nucleus_only=nucleus_only)
+            if (
+                self._selected_editable_nucleus() is not None
+                and self._handle_edit_press(pos)
+            ):
+                return
+            targets = self._targets_at(
+                pos, nucleus_only=nucleus_only, skip_discarded=True
+            )
             kinds = {t[0] for t in targets}
             if "nucleus" in kinds and "parasite" in kinds:
                 # Mixed generic selection: explicit chooser before selecting or
@@ -2986,7 +3256,7 @@ class ContourCanvas(QGraphicsView):
                 self._open_mixed_chooser(pos, targets, for_actions=False)
                 self._update_cursor(pos)
                 return
-            hit_nid = self._nucleus_at(pos)
+            hit_nid = self._nucleus_at(pos, skip_discarded=True)
             if hit_nid is not None:
                 self._set_selection(("nucleus", int(hit_nid)))
                 self._update_cursor(pos)
