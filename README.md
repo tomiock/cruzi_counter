@@ -81,11 +81,19 @@ python -m venv .venv
 ```
 
 ### Building the Windows `.exe` Yourself
-On a Windows machine with Python 3.12 (or `uv`) installed, double-click or run:
-```bat
-scripts\build_windows.bat
+On a Windows machine with [just](https://github.com/casey/just) and Python 3.12 (or `uv`) installed:
+```bash
+just build windows
 ```
-When finished, share the entire **`dist\CruziCounter\`** folder (zipped) with the biologist.
+This builds `dist/CruziCounter/CruziCounter.exe` and packages `dist/CruziCounter-Windows.zip`.
+You can also double-click or run `scripts\build_windows.bat` directly.
+
+To validate and publish a GitHub release (clean tree, pushed commits, new version, tests, Windows build):
+```bash
+just release-check       # preflight checks only
+just release --dry-run   # preflight + tests + build without publishing
+just release             # tag, push tag, and publish GitHub release
+```
 
 ---
 
