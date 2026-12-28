@@ -28,7 +28,8 @@ from biocounter.gui import (
     BiocounterMainWindow,
     ExcelExportWorker,
 )
-from biocounter.io_utils import ImageSet, discover_image_sets
+from biocounter.core.models import ImageSet
+from biocounter.profiles.tcruzi.io import discover_image_sets
 from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
 from biocounter.parasites import ParasiteDetection
 from biocounter.pipeline import (

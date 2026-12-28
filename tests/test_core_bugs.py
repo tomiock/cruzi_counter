@@ -16,13 +16,8 @@ from biocounter.associate import (
     distance_to_nucleus_border,
 )
 from _config_helpers import config_from_dict, load_config, make_config, save_config
-from biocounter.io_utils import (
-    discover_image_sets,
-    load_rgb_image,
-    make_merged_rgb,
-    safe_overlay_filename,
-    validate_image_shapes,
-)
+from biocounter.core.io import load_rgb_image, make_merged_rgb, validate_image_shapes
+from biocounter.profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
 from biocounter.nuclei import NucleusDetection, extract_border_nuclei, segment_nuclei
 from biocounter.parasites import ParasiteDetection, detect_parasites
 from biocounter.pipeline import (

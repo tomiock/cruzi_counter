@@ -15,7 +15,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image
 
-from .io_utils import load_rgb_image, make_merged_rgb
+from .core.io import load_rgb_image, make_merged_rgb
 from .overlay import render_overlay
 
 

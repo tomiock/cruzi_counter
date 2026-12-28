@@ -34,7 +34,7 @@ from skimage.measure import regionprops
 
 from .core.config import ConfigValues
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
-from .io_utils import load_rgb_image, make_merged_rgb
+from .core.io import load_rgb_image, make_merged_rgb
 from .nuclear_review import review_nuclei
 from .nuclei import NucleusDetection
 from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages

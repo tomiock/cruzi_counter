@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 from _config_helpers import make_config
-from biocounter.io_utils import discover_image_sets
+from biocounter.profiles.tcruzi.io import discover_image_sets
 from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
 
 

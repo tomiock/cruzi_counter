@@ -17,14 +17,9 @@ from .core.config import ConfigValues, load_config_file
 from .core.storage import pack_label_map, unpack_label_map
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .export_excel import export_to_excel
-from .io_utils import (
-    ImageSet,
-    discover_image_sets,
-    load_rgb_image,
-    make_merged_rgb,
-    safe_overlay_filename,
-    validate_image_shapes,
-)
+from .core.io import load_rgb_image, make_merged_rgb, validate_image_shapes
+from .core.models import ImageSet
+from .profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
 from .nuclei import (
     NucleusDetection,
     extract_border_nuclei,
@@ -150,15 +145,18 @@ class ImageAnalysisResult:
         return None
 
     def image_set(self) -> ImageSet:
+        channels = {"ch1": self.ch1_path, "ch2": self.ch2_path}
+        if self.ch4_path is not None:
+            channels["ch4"] = self.ch4_path
         return ImageSet(
             sample_id=self.sample_id,
-            condition=self.condition,
-            field_label=self.field_label,
-            field_number=self.field_number,
-            timepoint=self.timepoint,
-            ch1_path=self.ch1_path,
-            ch2_path=self.ch2_path,
-            ch4_path=self.ch4_path,
+            metadata={
+                "condition": self.condition,
+                "field_label": self.field_label,
+                "field_number": self.field_number,
+                "timepoint": self.timepoint,
+            },
+            channels=channels,
         )
 
     def _apply_association_diagnostics(self, diag) -> None:

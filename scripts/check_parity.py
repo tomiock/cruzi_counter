@@ -40,7 +40,7 @@ from PIL import Image
 from biocounter.core.config import ConfigValues
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.export_excel import export_to_excel
-from biocounter.io_utils import ImageSet
+from biocounter.core.models import ImageSet
 from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
 from biocounter.review_state import ReviewState
 
@@ -268,15 +268,18 @@ def _image_set(
     timepoint: str,
 ) -> ImageSet:
     paths = fixtures[fixture]
+    channels = {"ch1": paths["ch1"], "ch2": paths["ch2"]}
+    if paths.get("ch4") is not None:
+        channels["ch4"] = paths["ch4"]
     return ImageSet(
         sample_id=sample_id,
-        condition=condition,
-        field_label=field_label,
-        field_number=field_number,
-        timepoint=timepoint,
-        ch1_path=paths["ch1"],
-        ch2_path=paths["ch2"],
-        ch4_path=paths.get("ch4"),
+        metadata={
+            "condition": condition,
+            "field_label": field_label,
+            "field_number": field_number,
+            "timepoint": timepoint,
+        },
+        channels=channels,
     )
 
 
@@ -906,16 +909,22 @@ def _real_image_set(root: Path, rel: str) -> ImageSet:
     )
     condition = "-".join(cond_parts + [timepoint]) if cond_parts else timepoint
     sample_id = "/".join(cond_parts + [f"{timepoint}_{field_number}"])
+    channels = {
+        "ch1": field_dir / "CH1.tif",
+        "ch2": field_dir / "CH2.tif",
+    }
     ch4_path = field_dir / "CH4.tif"
+    if ch4_path.is_file():
+        channels["ch4"] = ch4_path
     return ImageSet(
         sample_id=sample_id,
-        condition=condition,
-        field_label=f"N{field_number}",
-        field_number=field_number,
-        timepoint=timepoint,
-        ch1_path=field_dir / "CH1.tif",
-        ch2_path=field_dir / "CH2.tif",
-        ch4_path=ch4_path if ch4_path.is_file() else None,
+        metadata={
+            "condition": condition,
+            "field_label": f"N{field_number}",
+            "field_number": field_number,
+            "timepoint": timepoint,
+        },
+        channels=channels,
     )
 
 

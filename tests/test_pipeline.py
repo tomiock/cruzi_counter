@@ -21,7 +21,7 @@ from _config_helpers import make_config
 from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.export_excel import export_to_excel
 from biocounter.gui import BiocounterMainWindow
-from biocounter.io_utils import discover_image_sets
+from biocounter.profiles.tcruzi.io import discover_image_sets
 from biocounter.nuclei import NucleusDetection, segment_nuclei
 from biocounter.parasites import detect_parasites
 from biocounter.core.storage import unpack_label_map

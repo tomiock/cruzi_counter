@@ -12,7 +12,7 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .io_utils import extract_dominant_channel
+from .profiles.tcruzi.io import extract_dominant_channel
 from .nuclei import _estimate_background_and_illumination
 
 

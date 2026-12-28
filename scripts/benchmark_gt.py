@@ -22,12 +22,8 @@ from PIL import Image
 from biocounter.associate import associate_parasites_to_cells
 from biocounter.core.config import ConfigValues
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
-from biocounter.io_utils import (
-    discover_image_sets,
-    load_rgb_image,
-    make_merged_rgb,
-    safe_overlay_filename,
-)
+from biocounter.core.io import load_rgb_image, make_merged_rgb
+from biocounter.profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
 from biocounter.nuclei import extract_border_nuclei, segment_nuclei
 from biocounter.overlay import render_overlay
 from biocounter.parasites import detect_parasites

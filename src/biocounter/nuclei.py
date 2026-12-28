@@ -15,7 +15,7 @@ from skimage.segmentation import watershed
 from .core.config import ConfigValues
 from .core.geometry import rasterize_nuclei_labels
 from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .io_utils import extract_dominant_channel
+from .profiles.tcruzi.io import extract_dominant_channel
 
 
 @dataclass
