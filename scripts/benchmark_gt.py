@@ -19,17 +19,17 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from cruzi_counter.associate import associate_parasites_to_cells
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.io_utils import (
+from biocounter.associate import associate_parasites_to_cells
+from biocounter.config import DetectionConfig
+from biocounter.io_utils import (
     discover_image_sets,
     load_rgb_image,
     make_merged_rgb,
     safe_overlay_filename,
 )
-from cruzi_counter.nuclei import extract_border_nuclei, segment_nuclei
-from cruzi_counter.overlay import render_overlay
-from cruzi_counter.parasites import detect_parasites
+from biocounter.nuclei import extract_border_nuclei, segment_nuclei
+from biocounter.overlay import render_overlay
+from biocounter.parasites import detect_parasites
 
 
 _GT_FIELDS = ("cells", "amas", "tripos", "infected_cells")

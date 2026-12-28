@@ -37,11 +37,11 @@ import openpyxl
 from openpyxl.utils import get_column_letter
 from PIL import Image
 
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.export_excel import export_to_excel
-from cruzi_counter.io_utils import ImageSet
-from cruzi_counter.pipeline import ImageAnalysisResult, analyze_image_set
-from cruzi_counter.review_state import ReviewState
+from biocounter.config import DetectionConfig
+from biocounter.export_excel import export_to_excel
+from biocounter.io_utils import ImageSet
+from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
+from biocounter.review_state import ReviewState
 
 
 SCHEMA_VERSION = 1

@@ -9,23 +9,23 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from cruzi_counter import export_excel
-from cruzi_counter.config import (
+from biocounter import export_excel
+from biocounter.config import (
     ASSOC_PARAM_FIELDS,
     CH1_PARAM_FIELDS,
     CH2_PARAM_FIELDS,
     DetectionConfig,
     changed_stages,
 )
-from cruzi_counter.export_excel import _overlay_inputs
-from cruzi_counter.nuclei import NucleusDetection, rasterize_nuclei_labels
-from cruzi_counter.parasites import ParasiteDetection
-from cruzi_counter.pipeline import (
+from biocounter.export_excel import _overlay_inputs
+from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
+from biocounter.parasites import ParasiteDetection
+from biocounter.pipeline import (
     SESSION_VERSION,
     ImageAnalysisResult,
     SessionData,
 )
-from cruzi_counter.review_state import ReviewState
+from biocounter.review_state import ReviewState
 
 
 def _nucleus(nucleus_id: int, x: float, y: float, radius: float = 24.0, **kwargs):

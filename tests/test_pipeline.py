@@ -16,21 +16,21 @@ from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsPixmapItem, QPushButton
 
-from cruzi_counter.associate import associate_parasites_to_cells
-from cruzi_counter.config import DetectionConfig, changed_stages
-from cruzi_counter.export_excel import export_to_excel
-from cruzi_counter.gui import CruziMainWindow
-from cruzi_counter.io_utils import discover_image_sets
-from cruzi_counter.nuclei import NucleusDetection, segment_nuclei
-from cruzi_counter.parasites import detect_parasites
-from cruzi_counter.pipeline import (
+from biocounter.associate import associate_parasites_to_cells
+from biocounter.config import DetectionConfig, changed_stages
+from biocounter.export_excel import export_to_excel
+from biocounter.gui import CruziMainWindow
+from biocounter.io_utils import discover_image_sets
+from biocounter.nuclei import NucleusDetection, segment_nuclei
+from biocounter.parasites import detect_parasites
+from biocounter.pipeline import (
     ImageAnalysisResult,
     SessionData,
     analyze_image_set,
     detect_image_stages,
     unpack_label_map,
 )
-from cruzi_counter.review_state import ReviewState
+from biocounter.review_state import ReviewState
 
 
 def _has_tiff_images(directory: Path) -> bool:

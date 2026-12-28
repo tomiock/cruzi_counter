@@ -10,31 +10,31 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from cruzi_counter.associate import (
+from biocounter.associate import (
     associate_parasites_to_cells,
     compute_stats,
     distance_to_nucleus_border,
 )
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.io_utils import (
+from biocounter.config import DetectionConfig
+from biocounter.io_utils import (
     discover_image_sets,
     load_rgb_image,
     make_merged_rgb,
     safe_overlay_filename,
     validate_image_shapes,
 )
-from cruzi_counter.nuclei import NucleusDetection, extract_border_nuclei, segment_nuclei
-from cruzi_counter.parasites import ParasiteDetection, detect_parasites
-from cruzi_counter.pipeline import (
+from biocounter.nuclei import NucleusDetection, extract_border_nuclei, segment_nuclei
+from biocounter.parasites import ParasiteDetection, detect_parasites
+from biocounter.pipeline import (
     ImageAnalysisResult,
     SessionData,
     analyze_image_set,
     cli_main,
     run_batch,
 )
-from cruzi_counter.overlay import render_overlay
-from cruzi_counter import palette
-from cruzi_counter.palette import (
+from biocounter.overlay import render_overlay
+from biocounter import palette
+from biocounter.palette import (
     LABEL_INFECTED_COLOR,
     LABEL_UNINFECTED_COLOR,
     format_nucleus_label,

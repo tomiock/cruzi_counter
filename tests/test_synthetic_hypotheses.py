@@ -13,11 +13,11 @@ import cv2
 import numpy as np
 import pytest
 
-from cruzi_counter.associate import associate_parasites_to_cells
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.nuclei import extract_border_nuclei, segment_nuclei
-from cruzi_counter.parasites import detect_parasites
-from cruzi_counter.pipeline import ImageAnalysisResult
+from biocounter.associate import associate_parasites_to_cells
+from biocounter.config import DetectionConfig
+from biocounter.nuclei import extract_border_nuclei, segment_nuclei
+from biocounter.parasites import detect_parasites
+from biocounter.pipeline import ImageAnalysisResult
 
 
 # ---------------------------------------------------------------------------

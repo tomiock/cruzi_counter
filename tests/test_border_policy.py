@@ -9,14 +9,14 @@ import cv2
 import numpy as np
 import pytest
 
-from cruzi_counter.associate import (
+from biocounter.associate import (
     BORDER_FALLBACK_WARNING,
     associate_parasites_to_cells,
 )
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.nuclei import NucleusDetection, extract_border_nuclei
-from cruzi_counter.parasites import ParasiteDetection
-from cruzi_counter.pipeline import ImageAnalysisResult, SessionData
+from biocounter.config import DetectionConfig
+from biocounter.nuclei import NucleusDetection, extract_border_nuclei
+from biocounter.parasites import ParasiteDetection
+from biocounter.pipeline import ImageAnalysisResult, SessionData
 
 
 def _disk_label(labels: np.ndarray, cx: int, cy: int, radius: int, value: int) -> None:

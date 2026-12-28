@@ -16,8 +16,8 @@ from openpyxl.utils.cell import (
 )
 from PIL import Image
 
-from cruzi_counter.associate import ImageStats
-from cruzi_counter.export_excel import _safe_sheet_name, export_to_excel
+from biocounter.associate import ImageStats
+from biocounter.export_excel import _safe_sheet_name, export_to_excel
 
 _BENCHMARK_PATH = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_gt.py"
 _spec = importlib.util.spec_from_file_location("benchmark_gt", _BENCHMARK_PATH)

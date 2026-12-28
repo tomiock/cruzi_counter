@@ -30,18 +30,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-import cruzi_counter.review_editor as review_editor_module
-from cruzi_counter import palette
-from cruzi_counter.associate import compute_stats
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.nuclei import NucleusDetection, rasterize_nuclei_labels
-from cruzi_counter.parasites import ParasiteDetection
-from cruzi_counter.pipeline import ImageAnalysisResult, SessionData, StageDetections
-from cruzi_counter.gui import CruziMainWindow
-from cruzi_counter.review_canvas import ContourCanvas
-from cruzi_counter.review_editor import ReviewEditor
-from cruzi_counter.radial_menu import RadialMenu
-from cruzi_counter.review_state import ReviewState
+import biocounter.review_editor as review_editor_module
+from biocounter import palette
+from biocounter.associate import compute_stats
+from biocounter.config import DetectionConfig
+from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
+from biocounter.parasites import ParasiteDetection
+from biocounter.pipeline import ImageAnalysisResult, SessionData, StageDetections
+from biocounter.gui import CruziMainWindow
+from biocounter.review_canvas import ContourCanvas
+from biocounter.review_editor import ReviewEditor
+from biocounter.radial_menu import RadialMenu
+from biocounter.review_state import ReviewState
 
 
 WIDTH = 520

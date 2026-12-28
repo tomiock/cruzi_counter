@@ -10,15 +10,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from cruzi_counter.associate import ImageStats, associate_parasites_to_cells
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.nuclei import (
+from biocounter.associate import ImageStats, associate_parasites_to_cells
+from biocounter.config import DetectionConfig
+from biocounter.nuclei import (
     NucleusDetection,
     extract_border_nuclei,
     segment_nuclei,
 )
-from cruzi_counter.parasites import ParasiteDetection, detect_parasites
-from cruzi_counter.pipeline import ImageAnalysisResult
+from biocounter.parasites import ParasiteDetection, detect_parasites
+from biocounter.pipeline import ImageAnalysisResult
 
 _BENCHMARK_PATH = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_gt.py"
 _spec = importlib.util.spec_from_file_location("benchmark_gt", _BENCHMARK_PATH)

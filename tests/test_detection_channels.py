@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.io_utils import discover_image_sets
-from cruzi_counter.pipeline import ImageAnalysisResult, analyze_image_set
+from biocounter.config import DetectionConfig
+from biocounter.io_utils import discover_image_sets
+from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
 
 
 HEIGHT, WIDTH = 300, 400

@@ -21,23 +21,23 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from cruzi_counter.config import DetectionConfig
-from cruzi_counter.gui import (
+from biocounter.config import DetectionConfig
+from biocounter.gui import (
     BatchWorker,
     CruziMainWindow,
     ExcelExportWorker,
 )
-from cruzi_counter.io_utils import ImageSet, discover_image_sets
-from cruzi_counter.nuclei import NucleusDetection, rasterize_nuclei_labels
-from cruzi_counter.parasites import ParasiteDetection
-from cruzi_counter.pipeline import (
+from biocounter.io_utils import ImageSet, discover_image_sets
+from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
+from biocounter.parasites import ParasiteDetection
+from biocounter.pipeline import (
     ImageAnalysisResult,
     SessionData,
     analyze_image_set,
 )
-from cruzi_counter import gui as gui_module
-from cruzi_counter import palette
-import cruzi_counter.pipeline as pipeline_module
+from biocounter import gui as gui_module
+from biocounter import palette
+import biocounter.pipeline as pipeline_module
 
 
 @pytest.fixture(scope="module")
