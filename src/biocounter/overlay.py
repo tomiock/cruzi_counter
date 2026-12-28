@@ -7,7 +7,7 @@ import numpy as np
 
 from . import palette
 from .associate import ImageStats
-from .nuclei import NucleusDetection
+from .core.models import HostObject
 from .parasites import ParasiteDetection
 
 
@@ -45,7 +45,7 @@ def _draw_dashed_circle(
 
 def render_overlay(
     base_rgb: np.ndarray,
-    nuclei: list[NucleusDetection],
+    nuclei: list[HostObject],
     parasites: list[ParasiteDetection],
     stats: ImageStats,
     show_links: bool = True,

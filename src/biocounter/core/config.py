@@ -146,6 +146,13 @@ class ConfigSchema:
         return changed
 
 
+def changed_stages(
+    schema: ConfigSchema, old: ConfigValues, new: ConfigValues
+) -> dict[str, bool]:
+    """Public generic helper returning changed stages for two validated configs."""
+    return schema.changed_stages(old, new)
+
+
 @dataclass(frozen=True)
 class ConfigValues:
     """Immutable, schema-validated configuration values."""

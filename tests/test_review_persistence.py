@@ -13,7 +13,8 @@ from biocounter import export_excel
 from _config_helpers import make_config
 from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.export_excel import _overlay_inputs
-from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
+from _model_helpers import make_host
+from biocounter.core.geometry import rasterize_nuclei_labels
 from biocounter.parasites import ParasiteDetection
 from biocounter.pipeline import (
     SESSION_VERSION,
@@ -24,7 +25,7 @@ from biocounter.review_state import ReviewState
 
 
 def _nucleus(nucleus_id: int, x: float, y: float, radius: float = 24.0, **kwargs):
-    return NucleusDetection(
+    return make_host(
         id=int(nucleus_id),
         x=float(x),
         y=float(y),

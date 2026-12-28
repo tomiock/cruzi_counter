@@ -36,7 +36,7 @@ from .core.config import ConfigValues
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .core.io import load_rgb_image, make_merged_rgb
 from .nuclear_review import review_nuclei
-from .nuclei import NucleusDetection
+from .core.models import HostObject
 from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages
 from .review_canvas import ContourCanvas
 from .review_state import ReviewState
@@ -1219,7 +1219,7 @@ class ReviewEditor(QWidget):
 
     def _contour_is_unchanged(
         self,
-        nucleus: NucleusDetection,
+        nucleus: HostObject,
         points: list[tuple[float, float]],
     ) -> bool:
         if nucleus.contour_xy is not None:
@@ -1236,7 +1236,7 @@ class ReviewEditor(QWidget):
     def _apply_contour_geometry(
         self,
         result: ImageAnalysisResult,
-        nucleus: NucleusDetection,
+        nucleus: HostObject,
         points: list[tuple[float, float]],
     ) -> None:
         cfg = self._field_config(result)
@@ -1403,8 +1403,8 @@ class ReviewEditor(QWidget):
     def apply_redetection(
         self,
         *,
-        fresh_nuclei: Optional[list[NucleusDetection]] = None,
-        fresh_border_nuclei: Optional[list[NucleusDetection]] = None,
+        fresh_nuclei: Optional[list[HostObject]] = None,
+        fresh_border_nuclei: Optional[list[HostObject]] = None,
         fresh_nuclei_labels: Optional[np.ndarray] = None,
         fresh_parasites: Optional[list[Any]] = None,
         image_shape: Optional[tuple[int, int]] = None,

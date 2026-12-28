@@ -13,7 +13,7 @@ from skimage.measure import regionprops
 
 from .core.config import ConfigValues
 from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .nuclei import NucleusDetection
+from .core.models import Geometry, HostObject
 from .parasites import ParasiteDetection
 
 BORDER_FALLBACK_WARNING = "M_far without reference: geometric 2 px cut"
@@ -76,12 +76,12 @@ class AssociationDiagnostics:
         return asdict(self)
 
 
-def distance_to_nucleus_border(px: float, py: float, nucleus: NucleusDetection) -> float:
+def distance_to_nucleus_border(px: float, py: float, nucleus: HostObject) -> float:
     """Distance from point (px, py) to the nucleus' estimated circular boundary (0 if inside)."""
     return max(0.0, float(np.hypot(px - nucleus.x, py - nucleus.y)) - nucleus.equiv_radius)
 
 
-def effective_border_state(nucleus: NucleusDetection) -> str:
+def effective_border_state(nucleus: HostObject) -> str:
     """Resolve explicit border_state, keeping legacy payloads backward compatible."""
     if nucleus.border_state in ("in", "out"):
         return nucleus.border_state
@@ -90,7 +90,7 @@ def effective_border_state(nucleus: NucleusDetection) -> str:
     return "in"
 
 
-def field_scale(nuclei: list[NucleusDetection], config: ConfigValues | None = None) -> float:
+def field_scale(nuclei: list[HostObject], config: ConfigValues | None = None) -> float:
     """Deterministic field scale from median accepted nuclear equivalent radius."""
     cfg = config or DEFAULT_CONFIG
     radii = sorted(
@@ -112,7 +112,7 @@ def field_scale(nuclei: list[NucleusDetection], config: ConfigValues | None = No
 
 
 def effective_max_cytoplasm_distance(
-    nuclei: list[NucleusDetection], config: ConfigValues | None = None
+    nuclei: list[HostObject], config: ConfigValues | None = None
 ) -> float:
     """Scale-aware cytoplasmic membership radius (95 px at reference scale)."""
     cfg = config or DEFAULT_CONFIG
@@ -124,34 +124,39 @@ def _edge_dist(x: float, y: float, width: int, height: int) -> float:
 
 
 def _prepare_owner_labels(
-    nuclei: list[NucleusDetection],
-    border_nuclei: Optional[list[NucleusDetection]],
+    nuclei: list[HostObject],
+    border_nuclei: Optional[list[HostObject]],
     nuclei_labels: Optional[np.ndarray],
     cfg: ConfigValues,
-) -> tuple[Optional[np.ndarray], list[NucleusDetection]]:
+) -> tuple[Optional[np.ndarray], list[HostObject]]:
     """Return owner label map (positive accepted, negative qualifying borders)."""
     if nuclei_labels is None:
-        owned: list[NucleusDetection] = []
+        owned: list[HostObject] = []
         for blocker in border_nuclei or []:
             if blocker.area < cfg.border_blocker_min_area:
                 continue
             if blocker.solidity < cfg.nuclei_min_solidity:
                 continue
             if blocker.equiv_radius > cfg.border_blocker_max_radius_px:
-                blocker = NucleusDetection(
+                measurements = dict(blocker.measurements)
+                if blocker.membrane_unknown:
+                    measurements["membrane_unknown"] = 1.0
+                blocker = HostObject(
                     id=blocker.id,
-                    x=blocker.x,
-                    y=blocker.y,
-                    area=blocker.area,
-                    equiv_radius=float(cfg.border_blocker_max_radius_px),
-                    solidity=blocker.solidity,
-                    mean_intensity=blocker.mean_intensity,
+                    geometry=Geometry(
+                        x=blocker.x,
+                        y=blocker.y,
+                        area=blocker.area,
+                        solidity=blocker.solidity,
+                        equiv_radius=float(cfg.border_blocker_max_radius_px),
+                        contour_xy=blocker.contour_xy,
+                        mean_intensity=blocker.mean_intensity,
+                    ),
                     touches_border=blocker.touches_border,
                     manual=blocker.manual,
                     border_state=blocker.border_state,
-                    border_uncertain_reason=blocker.border_uncertain_reason,
-                    membrane_unknown=blocker.membrane_unknown,
-                    contour_xy=blocker.contour_xy,
+                    uncertainty_reason=blocker.border_uncertain_reason,
+                    measurements=measurements,
                 )
             owned.append(blocker)
         return None, owned
@@ -168,7 +173,7 @@ def _prepare_owner_labels(
                 cv2.fillPoly(labels, [pts.reshape(-1, 1, 2)], int(n.id))
 
     border_mask = labels < 0
-    owned_borders: list[NucleusDetection] = []
+    owned_borders: list[HostObject] = []
     if not np.any(border_mask):
         return labels, owned_borders
 
@@ -204,16 +209,18 @@ def _prepare_owner_labels(
                 raw_id -= 1
         used_ids.add(raw_id)
         if match is None:
-            blocker = NucleusDetection(
+            blocker = HostObject(
                 id=raw_id,
-                x=float(cx),
-                y=float(cy),
-                area=area,
-                equiv_radius=float(
-                    min(np.sqrt(area / np.pi), cfg.border_blocker_max_radius_px)
+                geometry=Geometry(
+                    x=float(cx),
+                    y=float(cy),
+                    area=area,
+                    solidity=solidity,
+                    equiv_radius=float(
+                        min(np.sqrt(area / np.pi), cfg.border_blocker_max_radius_px)
+                    ),
+                    mean_intensity=0.0,
                 ),
-                solidity=solidity,
-                mean_intensity=0.0,
                 touches_border=True,
                 manual=False,
                 border_state="out",
@@ -228,7 +235,7 @@ def _prepare_owner_labels(
 
 
 def _reference_margin(
-    nuclei: list[NucleusDetection],
+    nuclei: list[HostObject],
     parasites: list[ParasiteDetection],
     cfg: ConfigValues,
     image_shape: Optional[tuple[int, int]],
@@ -250,7 +257,7 @@ def _reference_margin(
     if image_shape is not None:
         height, width = int(image_shape[0]), int(image_shape[1])
 
-    candidates: list[tuple[NucleusDetection, float]] = []
+    candidates: list[tuple[HostObject, float]] = []
     for n in sorted(nuclei, key=lambda item: item.id):
         if n.id not in distances:
             continue
@@ -308,8 +315,8 @@ def _reference_margin(
 def _nearest_by_circle(
     px: float,
     py: float,
-    nuclei: list[NucleusDetection],
-    owned_borders: list[NucleusDetection],
+    nuclei: list[HostObject],
+    owned_borders: list[HostObject],
     border_cap: float,
 ) -> tuple[Optional[int], Optional[float], bool]:
     best_id: Optional[int] = None
@@ -334,11 +341,11 @@ def _nearest_by_circle(
 
 
 def associate_parasites_to_cells(
-    nuclei: list[NucleusDetection],
+    nuclei: list[HostObject],
     parasites: list[ParasiteDetection],
     config: ConfigValues | None = None,
     nuclei_labels: Optional[np.ndarray] = None,
-    border_nuclei: Optional[list[NucleusDetection]] = None,
+    border_nuclei: Optional[list[HostObject]] = None,
     return_diagnostics: bool = False,
     image_shape: Optional[tuple[int, int]] = None,
 ) -> ImageStats | tuple[ImageStats, AssociationDiagnostics]:
@@ -367,7 +374,7 @@ def associate_parasites_to_cells(
     valid_nuclei = {n.id for n in nuclei if n.id > 0}
     border_by_id = {b.id: b for b in owned_borders}
     border_cap = float(cfg.border_blocker_max_radius_px)
-    owner_by_id: dict[int, NucleusDetection] = {n.id: n for n in nuclei if n.id > 0}
+    owner_by_id: dict[int, HostObject] = {n.id: n for n in nuclei if n.id > 0}
     owner_by_id.update(border_by_id)
 
     dist_map: Optional[np.ndarray] = None
@@ -527,9 +534,9 @@ def associate_parasites_to_cells(
 
 
 def compute_stats(
-    nuclei: list[NucleusDetection],
+    nuclei: list[HostObject],
     parasites: list[ParasiteDetection],
-    border_nuclei: Optional[list[NucleusDetection]] = None,
+    border_nuclei: Optional[list[HostObject]] = None,
 ) -> ImageStats:
     """Compute Ana-template counts from current detections and border states.
 

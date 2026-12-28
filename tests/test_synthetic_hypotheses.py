@@ -15,7 +15,10 @@ import pytest
 
 from biocounter.associate import associate_parasites_to_cells
 from _config_helpers import make_config
-from biocounter.nuclei import extract_border_nuclei, segment_nuclei
+from biocounter.profiles.tcruzi.detection.nuclei import (
+    extract_border_nuclei,
+    segment_nuclei,
+)
 from biocounter.parasites import detect_parasites
 from biocounter.pipeline import ImageAnalysisResult
 

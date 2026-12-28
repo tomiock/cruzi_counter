@@ -32,7 +32,7 @@ from .core.geometry import (
     rasterize_polygon_crop,
 )
 from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .nuclei import NucleusDetection
+from .core.models import Geometry, HostObject
 from .parasites import ParasiteDetection
 
 _SELECTION_KINDS = ("nucleus", "parasite")
@@ -672,7 +672,7 @@ class ReviewState:
 
     # ------------------------------------------------------------------ lookups
 
-    def _find_nucleus(self, result: Any, nucleus_id: int) -> NucleusDetection:
+    def _find_nucleus(self, result: Any, nucleus_id: int) -> HostObject:
         for nucleus in result.nuclei:
             if int(nucleus.id) == int(nucleus_id):
                 return nucleus
@@ -780,7 +780,7 @@ class ReviewState:
             )
 
     def _ensure_nucleus_active(
-        self, nucleus: NucleusDetection, action: str, *, check_locked: bool = True
+        self, nucleus: HostObject, action: str, *, check_locked: bool = True
     ) -> None:
         if int(nucleus.id) in self.discarded_nuclei:
             raise ValueError(f"Restore the discarded nucleus before {action}.")
@@ -790,7 +790,7 @@ class ReviewState:
             )
 
     def _ensure_nucleus_geometry_editable(
-        self, nucleus: NucleusDetection, action: str
+        self, nucleus: HostObject, action: str
     ) -> None:
         if int(nucleus.id) in self.discarded_nuclei:
             raise ValueError(f"Restore the discarded nucleus before {action}.")
@@ -1074,18 +1074,20 @@ class ReviewState:
                 result.nuclei_labels = previous_labels
             raise
         self._next_nucleus_id = nucleus_id + 1
-        nucleus = NucleusDetection(
+        nucleus = HostObject(
             id=nucleus_id,
-            x=center_x,
-            y=center_y,
-            area=area,
-            equiv_radius=radius,
-            solidity=solidity,
-            mean_intensity=0.0,
+            geometry=Geometry(
+                x=center_x,
+                y=center_y,
+                area=area,
+                solidity=solidity,
+                equiv_radius=radius,
+                contour_xy=list(points),
+                mean_intensity=0.0,
+            ),
             touches_border=touches,
             manual=True,
             border_state="in",
-            contour_xy=list(points),
         )
         result.nuclei.append(nucleus)
         self.commit_nuclei_labels(result, labels)
@@ -1576,7 +1578,7 @@ class ReviewState:
 
     # ------------------------------------------------------------- derived state
 
-    def _locked_inclusion(self, nucleus: NucleusDetection) -> bool:
+    def _locked_inclusion(self, nucleus: HostObject) -> bool:
         frozen = self._locked_nucleus_state.get(int(nucleus.id))
         if frozen is not None:
             return bool(frozen[3])
@@ -1674,7 +1676,7 @@ class ReviewState:
                 set_normal(parasite)
 
     def _compute_authoritative_stats(self, result: Any):
-        shadow_nuclei: list[NucleusDetection] = []
+        shadow_nuclei: list[HostObject] = []
         for nucleus in result.nuclei:
             nucleus_id = int(nucleus.id)
             if nucleus_id in self.discarded_nuclei:
@@ -1690,7 +1692,7 @@ class ReviewState:
                 clone.border_state = effective_border_state(nucleus)
             shadow_nuclei.append(clone)
 
-        shadow_borders: list[NucleusDetection] = []
+        shadow_borders: list[HostObject] = []
         for blocker in result.border_nuclei:
             blocker_id = int(blocker.id)
             if blocker_id in self.discarded_nuclei:
@@ -2186,8 +2188,8 @@ class ReviewState:
         result: Any,
         old_cfg: ConfigValues,
         new_cfg: ConfigValues,
-        fresh_nuclei: list[NucleusDetection],
-        fresh_border_nuclei: list[NucleusDetection],
+        fresh_nuclei: list[HostObject],
+        fresh_border_nuclei: list[HostObject],
         fresh_nuclei_labels: Optional[np.ndarray],
         image_shape: Optional[tuple[int, int]],
         region: Optional[np.ndarray] = None,
@@ -2365,7 +2367,7 @@ class ReviewState:
         )
         dilate_kernel = np.ones((3, 3), dtype=np.uint8)
 
-        def _candidate_mask(cand: NucleusDetection) -> Optional[np.ndarray]:
+        def _candidate_mask(cand: HostObject) -> Optional[np.ndarray]:
             cx = int(round(float(cand.x)))
             cy = int(round(float(cand.y)))
             if region is not None and not (
@@ -2398,7 +2400,7 @@ class ReviewState:
                 return None
             return clipped
 
-        added_nuclei: list[NucleusDetection] = []
+        added_nuclei: list[HostObject] = []
         min_interior_area = int(new_cfg.nuclei_min_area)
         max_interior_area = int(new_cfg.nuclei_max_area)
         min_solidity = float(new_cfg.nuclei_min_solidity)
@@ -2430,7 +2432,7 @@ class ReviewState:
             _track_host_rebind(clipped, fresh_copy.id)
             added_nuclei.append(fresh_copy)
 
-        added_borders: list[NucleusDetection] = []
+        added_borders: list[HostObject] = []
         for cand in fresh_border_nuclei:
             clipped = _candidate_mask(cand)
             if clipped is None:
@@ -2579,8 +2581,8 @@ class ReviewState:
         result: Any,
         config: ConfigValues,
         *,
-        fresh_nuclei: Optional[list[NucleusDetection]] = None,
-        fresh_border_nuclei: Optional[list[NucleusDetection]] = None,
+        fresh_nuclei: Optional[list[HostObject]] = None,
+        fresh_border_nuclei: Optional[list[HostObject]] = None,
         fresh_nuclei_labels: Optional[np.ndarray] = None,
         fresh_parasites: Optional[list[ParasiteDetection]] = None,
         image_shape: Optional[tuple[int, int]] = None,

@@ -13,7 +13,7 @@ from scipy import ndimage as ndi
 
 from .profiles.tcruzi.config import DEFAULT_CONFIG
 from .profiles.tcruzi.io import extract_dominant_channel
-from .nuclei import _estimate_background_and_illumination
+from .core.detection.nuclei import estimate_background_and_illumination
 
 
 def review_nuclei(
@@ -48,7 +48,7 @@ def review_nuclei(
 
     gray = extract_dominant_channel(ch1_arr)
     cfg = DEFAULT_CONFIG
-    bg, illum = _estimate_background_and_illumination(gray, cfg.nuclei_bg_radius)
+    bg, illum = estimate_background_and_illumination(gray, cfg.nuclei_bg_radius)
     fg = np.maximum(gray - bg, 0.0)
     fg_corr = fg / np.clip(illum, cfg.nuclei_illum_floor, 1.8)
     smooth = cv2.GaussianBlur(

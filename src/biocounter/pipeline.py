@@ -18,14 +18,10 @@ from .core.storage import pack_label_map, unpack_label_map
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .export_excel import export_to_excel
 from .core.io import load_rgb_image, make_merged_rgb, validate_image_shapes
-from .core.models import ImageSet
+from .core.models import HostObject, ImageSet
+from .profiles.tcruzi.detection.nuclei import extract_border_nuclei, segment_nuclei
 from .profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
-from .nuclei import (
-    NucleusDetection,
-    extract_border_nuclei,
-    rasterize_nuclei_labels,
-    segment_nuclei,
-)
+from .core.geometry import rasterize_nuclei_labels
 from .overlay import render_overlay
 from .parasites import ParasiteDetection, detect_parasites
 from .review_state import ReviewState
@@ -43,9 +39,9 @@ class ImageAnalysisResult:
     ch1_path: Path
     ch2_path: Path
     ch4_path: Optional[Path]
-    nuclei: list[NucleusDetection] = field(default_factory=list)
+    nuclei: list[HostObject] = field(default_factory=list)
     parasites: list[ParasiteDetection] = field(default_factory=list)
-    border_nuclei: list[NucleusDetection] = field(default_factory=list)
+    border_nuclei: list[HostObject] = field(default_factory=list)
     stats: ImageStats = field(
         default_factory=lambda: compute_stats([], [])
     )
@@ -86,7 +82,7 @@ class ImageAnalysisResult:
             object.__setattr__(self, "_labels_geometry_key", None)
 
     def _geometry_signature(self) -> tuple:
-        def _item(item: NucleusDetection) -> tuple:
+        def _item(item: HostObject) -> tuple:
             contour = None
             if item.contour_xy is not None:
                 contour = tuple(
@@ -246,8 +242,8 @@ class ImageAnalysisResult:
             raise ValueError(
                 f"Missing required field(s) in image result: {', '.join(missing)}"
             )
-        nuclei = [NucleusDetection.from_dict(x) for x in d.get("nuclei", [])]
-        border_nuclei = [NucleusDetection.from_dict(x) for x in d.get("border_nuclei", [])]
+        nuclei = [HostObject.from_dict(x) for x in d.get("nuclei", [])]
+        border_nuclei = [HostObject.from_dict(x) for x in d.get("border_nuclei", [])]
         parasites = [ParasiteDetection.from_dict(x) for x in d.get("parasites", [])]
         label_map = d.get("label_map")
         nuclei_labels = unpack_label_map(label_map) if label_map is not None else None
@@ -404,8 +400,8 @@ class SessionData:
 class StageDetections:
     """Raw per-stage CV outputs produced by :func:`detect_image_stages`."""
 
-    nuclei: Optional[list[NucleusDetection]] = None
-    border_nuclei: Optional[list[NucleusDetection]] = None
+    nuclei: Optional[list[HostObject]] = None
+    border_nuclei: Optional[list[HostObject]] = None
     nuclei_labels: Optional[np.ndarray] = None
     parasites: Optional[list[ParasiteDetection]] = None
     image_shape: Optional[tuple[int, int]] = None
@@ -457,8 +453,8 @@ def detect_image_stages(
                 f"{(ch4_hw[0], ch4_hw[1], 3)} vs field shape {image_shape}"
             )
 
-    nuclei: Optional[list[NucleusDetection]] = None
-    border_nuclei: Optional[list[NucleusDetection]] = None
+    nuclei: Optional[list[HostObject]] = None
+    border_nuclei: Optional[list[HostObject]] = None
     assoc_labels: Optional[np.ndarray] = None
     if ch1 is not None:
         nuclei, nuc_labels = segment_nuclei(ch1, cfg)

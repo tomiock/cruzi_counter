@@ -22,7 +22,8 @@ from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.export_excel import export_to_excel
 from biocounter.gui import BiocounterMainWindow
 from biocounter.profiles.tcruzi.io import discover_image_sets
-from biocounter.nuclei import NucleusDetection, segment_nuclei
+from _model_helpers import make_host
+from biocounter.profiles.tcruzi.detection.nuclei import segment_nuclei
 from biocounter.parasites import detect_parasites
 from biocounter.core.storage import unpack_label_map
 from biocounter.pipeline import (
@@ -328,7 +329,7 @@ def test_session_save_uses_field_applied_config_for_invalidated_labels(
         ch2_path=tmp_path / "ch2.tif",
         ch4_path=None,
         nuclei=[
-            NucleusDetection(
+            make_host(
                 id=1,
                 x=30.0,
                 y=30.0,
@@ -339,7 +340,7 @@ def test_session_save_uses_field_applied_config_for_invalidated_labels(
             )
         ],
         border_nuclei=[
-            NucleusDetection(
+            make_host(
                 id=-1,
                 x=5.0,
                 y=5.0,

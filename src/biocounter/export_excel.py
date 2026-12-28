@@ -124,7 +124,7 @@ def export_to_excel(
 
     Each item in `results` must expose:
       - condition, field_label, field_number, ch1_path, ch2_path, ch4_path
-      - nuclei: list[NucleusDetection]
+      - nuclei: list[HostObject]
       - parasites: list[ParasiteDetection]
       - stats: ImageStats
     """

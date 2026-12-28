@@ -30,7 +30,9 @@ from biocounter.gui import (
 )
 from biocounter.core.models import ImageSet
 from biocounter.profiles.tcruzi.io import discover_image_sets
-from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
+from _model_helpers import make_host
+from biocounter.core.geometry import rasterize_nuclei_labels
+from biocounter.core.models import HostObject
 from biocounter.parasites import ParasiteDetection
 from biocounter.pipeline import (
     ImageAnalysisResult,
@@ -99,8 +101,8 @@ def _canvas_drag(
     qapp.processEvents()
 
 
-def _nuc(nid: int, x: float, y: float, radius: float = 20.0) -> NucleusDetection:
-    return NucleusDetection(
+def _nuc(nid: int, x: float, y: float, radius: float = 20.0) -> HostObject:
+    return make_host(
         id=nid,
         x=x,
         y=y,
@@ -139,9 +141,9 @@ def _ama(
 def _make_result(
     tmp_path: Path,
     name: str = "sample",
-    nuclei: list[NucleusDetection] | None = None,
+    nuclei: list[HostObject] | None = None,
     parasites: list[ParasiteDetection] | None = None,
-    border_nuclei: list[NucleusDetection] | None = None,
+    border_nuclei: list[HostObject] | None = None,
     reviewed: bool = False,
     image_shape: tuple[int, int] | None = None,
 ) -> ImageAnalysisResult:

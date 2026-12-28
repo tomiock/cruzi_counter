@@ -18,7 +18,11 @@ from biocounter.associate import (
 from _config_helpers import config_from_dict, load_config, make_config, save_config
 from biocounter.core.io import load_rgb_image, make_merged_rgb, validate_image_shapes
 from biocounter.profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
-from biocounter.nuclei import NucleusDetection, extract_border_nuclei, segment_nuclei
+from _model_helpers import make_host
+from biocounter.profiles.tcruzi.detection.nuclei import (
+    extract_border_nuclei,
+    segment_nuclei,
+)
 from biocounter.parasites import ParasiteDetection, detect_parasites
 from biocounter.pipeline import (
     ImageAnalysisResult,
@@ -181,8 +185,8 @@ def _make_border_fixture(tmp_path: Path):
 
 
 def test_associate_fallback_uses_border_nuclei_blockers():
-    interior = NucleusDetection(1, 150.0, 150.0, 1963, 40.0, 1.0, 50.0)
-    border = NucleusDetection(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
+    interior = make_host(1, 150.0, 150.0, 1963, 40.0, 1.0, 50.0)
+    border = make_host(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
     p = ParasiteDetection(1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
 
     cfg = make_config()
@@ -268,14 +272,14 @@ def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: 
 
 
 def test_distance_to_nucleus_border_helper():
-    n = NucleusDetection(1, 10.0, 10.0, 79, 5.0, 1.0, 50.0)
+    n = make_host(1, 10.0, 10.0, 79, 5.0, 1.0, 50.0)
     assert distance_to_nucleus_border(10.0, 20.0, n) == pytest.approx(5.0)
     assert distance_to_nucleus_border(13.0, 14.0, n) == pytest.approx(0.0)  # inside nucleus
     assert distance_to_nucleus_border(13.0, 18.0, n) == pytest.approx(float(np.hypot(3.0, 8.0)) - 5.0)
 
 
 def test_compute_stats_orphan_amastigotes_do_not_inflate_counts():
-    n1 = NucleusDetection(1, 100.0, 100.0, 1963, 25.0, 1.0, 50.0)
+    n1 = make_host(1, 100.0, 100.0, 1963, 25.0, 1.0, 50.0)
     valid_ama = ParasiteDetection(1, 100.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, assigned_cell_id=1)
     orphan_ama = ParasiteDetection(2, 10.0, 10.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, assigned_cell_id=99)
     unassigned_ama = ParasiteDetection(3, 10.0, 10.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
@@ -293,8 +297,8 @@ def test_compute_stats_orphan_amastigotes_do_not_inflate_counts():
 
 
 def test_associate_manual_link_and_orphan_invariants():
-    n1 = NucleusDetection(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
-    n2 = NucleusDetection(2, 300.0, 100.0, 1256, 20.0, 1.0, 50.0)
+    n1 = make_host(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
+    n2 = make_host(2, 300.0, 100.0, 1256, 20.0, 1.0, 50.0)
     cfg = make_config(max_cytoplasm_distance_px=10.0, require_near_nucleus_for_infection=True)
 
     # Explicit manual link to a valid cell is preserved and distance is recomputed.
@@ -353,8 +357,8 @@ def test_associate_manual_link_and_orphan_invariants():
 
 
 def test_associate_manual_unlinked_amastigote_near_border_cell_is_excluded_border():
-    interior = NucleusDetection(1, 150.0, 150.0, 1963, 25.0, 1.0, 50.0)
-    border = NucleusDetection(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
+    interior = make_host(1, 150.0, 150.0, 1963, 25.0, 1.0, 50.0)
+    border = make_host(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
     p = ParasiteDetection(
         1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, manual=True,
     )
@@ -365,8 +369,8 @@ def test_associate_manual_unlinked_amastigote_near_border_cell_is_excluded_borde
 
 
 def test_associate_auto_assignment_clears_manual_flag_but_keeps_explicit_links():
-    n1 = NucleusDetection(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
-    n2 = NucleusDetection(2, 300.0, 100.0, 1256, 20.0, 1.0, 50.0)
+    n1 = make_host(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
+    n2 = make_host(2, 300.0, 100.0, 1256, 20.0, 1.0, 50.0)
     cfg = make_config(
         max_cytoplasm_distance_px=10.0, require_near_nucleus_for_infection=True
     )
@@ -498,8 +502,8 @@ def test_overlay_uncertain_ring_is_dashed_and_skips_manual():
 
 def test_overlay_nucleus_labels_use_palette_colors_and_format():
     base = np.zeros((80, 160, 3), dtype=np.uint8)
-    n_uninf = NucleusDetection(1, 40.0, 40.0, 314, 10.0, 1.0, 50.0)
-    n_inf = NucleusDetection(2, 120.0, 40.0, 314, 10.0, 1.0, 50.0)
+    n_uninf = make_host(1, 40.0, 40.0, 314, 10.0, 1.0, 50.0)
+    n_inf = make_host(2, 120.0, 40.0, 314, 10.0, 1.0, 50.0)
     stats = compute_stats([n_uninf, n_inf], [])
     stats.per_cell_ama_counts[2] = 2
     canvas = render_overlay(

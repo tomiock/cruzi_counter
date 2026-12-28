@@ -127,13 +127,87 @@ class HostObject:
             self.measurements.pop("membrane_unknown", None)
 
     def move_to(self, x: float, y: float) -> None:
-        self.geometry.x = float(x)
-        self.geometry.y = float(y)
+        """Move the host and keep its absolute-coordinate contour in sync."""
+        new_x = float(x)
+        new_y = float(y)
+        dx = new_x - float(self.x)
+        dy = new_y - float(self.y)
+        self.geometry.x = new_x
+        self.geometry.y = new_y
+        if self.geometry.contour_xy is not None:
+            self.geometry.contour_xy = [
+                (float(px) + dx, float(py) + dy) for px, py in self.geometry.contour_xy
+            ]
 
     def resize_radius(self, radius: float) -> None:
-        radius = max(1.0, float(radius))
-        self.geometry.equiv_radius = radius
-        self.geometry.area = int(round(np.pi * radius * radius))
+        """Set equivalent radius/area and scale any contour around the centroid."""
+        new_radius = float(radius)
+        old_radius = float(self.equiv_radius)
+        if self.geometry.contour_xy is not None:
+            if old_radius > 0.0:
+                factor = new_radius / old_radius
+                self.geometry.contour_xy = [
+                    (
+                        float(self.x) + (float(px) - float(self.x)) * factor,
+                        float(self.y) + (float(py) - float(self.y)) * factor,
+                    )
+                    for px, py in self.geometry.contour_xy
+                ]
+            else:
+                self.geometry.contour_xy = None
+        self.geometry.equiv_radius = new_radius
+        self.geometry.area = int(round(np.pi * new_radius * new_radius))
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "id": self.id,
+            "x": float(self.x),
+            "y": float(self.y),
+            "area": int(self.area),
+            "equiv_radius": float(self.equiv_radius),
+            "solidity": float(self.solidity),
+            "mean_intensity": float(self.mean_intensity),
+            "touches_border": bool(self.touches_border),
+            "manual": bool(self.manual),
+        }
+        if self.border_state is not None:
+            payload["border_state"] = self.border_state
+        if self.uncertainty_reason is not None:
+            payload["border_uncertain_reason"] = self.uncertainty_reason
+        if self.membrane_unknown:
+            payload["membrane_unknown"] = True
+        if self.contour_xy is not None:
+            payload["contour_xy"] = [[float(x), float(y)] for x, y in self.contour_xy]
+        return payload
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "HostObject":
+        contour_raw = d.get("contour_xy")
+        contour = (
+            [(float(pt[0]), float(pt[1])) for pt in contour_raw]
+            if contour_raw
+            else None
+        )
+        geom = Geometry(
+            x=float(d["x"]),
+            y=float(d["y"]),
+            area=int(d.get("area", 1500)),
+            solidity=float(d.get("solidity", 1.0)),
+            equiv_radius=float(d.get("equiv_radius", 22.0)),
+            contour_xy=contour,
+            mean_intensity=float(d.get("mean_intensity", 50.0)),
+        )
+        host = cls(
+            id=int(d["id"]),
+            geometry=geom,
+            touches_border=bool(d.get("touches_border", False)),
+            border_state=d.get("border_state"),
+            manual=bool(d.get("manual", False)),
+            uncertainty_reason=d.get("border_uncertain_reason"),
+        )
+        if bool(d.get("membrane_unknown", False)):
+            host.membrane_unknown = True
+        return host
 
 
 @dataclass

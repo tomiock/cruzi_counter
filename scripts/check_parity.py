@@ -40,7 +40,7 @@ from PIL import Image
 from biocounter.core.config import ConfigValues
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.export_excel import export_to_excel
-from biocounter.core.models import ImageSet
+from biocounter.core.models import HostObject, ImageSet, TargetObject
 from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
 from biocounter.review_state import ReviewState
 
@@ -89,6 +89,54 @@ def _canon_dataclass(obj: Any) -> dict:
     )
 
 
+def _canon_host(obj: Any) -> dict:
+    if not isinstance(obj, HostObject):
+        return _canon_dataclass(obj)
+    return _json_safe(
+        {
+            "id": obj.id,
+            "x": obj.geometry.x,
+            "y": obj.geometry.y,
+            "area": obj.geometry.area,
+            "equiv_radius": obj.equiv_radius,
+            "solidity": obj.geometry.solidity,
+            "mean_intensity": obj.mean_intensity,
+            "contour_xy": obj.geometry.contour_xy,
+            "touches_border": bool(obj.touches_border),
+            "border_state": obj.border_state,
+            "manual": bool(obj.manual),
+            "membrane_unknown": obj.membrane_unknown,
+            "border_uncertain_reason": obj.uncertainty_reason,
+        }
+    )
+
+
+def _canon_target(obj: Any) -> dict:
+    if not isinstance(obj, TargetObject):
+        return _canon_dataclass(obj)
+    return _json_safe(
+        {
+            "id": obj.id,
+            "x": obj.geometry.x,
+            "y": obj.geometry.y,
+            "kind": obj.class_id,
+            "core_area": obj.geometry.area,
+            "peak_intensity": obj.peak_intensity,
+            "tail_length": float(obj.measurements.get("tail_length", 0.0)),
+            "aspect_ratio": float(obj.measurements.get("aspect_ratio", 0.0)),
+            "solidity": obj.geometry.solidity,
+            "in_cluster": bool(obj.measurements.get("in_cluster", 0.0)),
+            "assigned_cell_id": obj.host_id,
+            "distance_to_nucleus": obj.distance_to_host,
+            "uncertain": bool(obj.uncertain),
+            "manual": bool(obj.manual),
+            "count_state": obj.count_state,
+            "border_uncertain_reason": obj.uncertainty_reason,
+            "membrane_unknown": obj.membrane_unknown,
+        }
+    )
+
+
 def _labels_digest(result: ImageAnalysisResult) -> dict | None:
     cfg = result.applied_config if result.applied_config is not None else DEFAULT_CONFIG
     labels = result.ensure_nuclei_labels(cfg)
@@ -111,9 +159,9 @@ def _canonical_result(result: ImageAnalysisResult) -> dict:
             "field_number": int(result.field_number),
             "timepoint": result.timepoint,
         },
-        "nuclei": [_canon_dataclass(n) for n in result.nuclei],
-        "border_nuclei": [_canon_dataclass(n) for n in result.border_nuclei],
-        "parasites": [_canon_dataclass(p) for p in result.parasites],
+        "nuclei": [_canon_host(n) for n in result.nuclei],
+        "border_nuclei": [_canon_host(n) for n in result.border_nuclei],
+        "parasites": [_canon_target(p) for p in result.parasites],
         "stats": _canon_dataclass(result.stats),
         "reviewed": bool(result.reviewed),
         "r_mem_px": float(result.r_mem_px),

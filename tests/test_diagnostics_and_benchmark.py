@@ -12,8 +12,8 @@ from PIL import Image
 
 from biocounter.associate import ImageStats, associate_parasites_to_cells
 from _config_helpers import make_config
-from biocounter.nuclei import (
-    NucleusDetection,
+from _model_helpers import make_host
+from biocounter.profiles.tcruzi.detection.nuclei import (
     extract_border_nuclei,
     segment_nuclei,
 )
@@ -90,7 +90,7 @@ def test_stage_diagnostics_are_optional_and_populated():
 
 def test_association_diagnostics_report_border_and_range_reasons():
     cfg = make_config()
-    nucleus = NucleusDetection(
+    nucleus = make_host(
         id=1,
         x=200.0,
         y=200.0,
@@ -99,7 +99,7 @@ def test_association_diagnostics_report_border_and_range_reasons():
         solidity=0.95,
         mean_intensity=50.0,
     )
-    border = NucleusDetection(
+    border = make_host(
         id=-1,
         x=5.0,
         y=200.0,

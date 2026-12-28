@@ -24,7 +24,10 @@ from biocounter.core.config import ConfigValues
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.core.io import load_rgb_image, make_merged_rgb
 from biocounter.profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
-from biocounter.nuclei import extract_border_nuclei, segment_nuclei
+from biocounter.profiles.tcruzi.detection.nuclei import (
+    extract_border_nuclei,
+    segment_nuclei,
+)
 from biocounter.overlay import render_overlay
 from biocounter.parasites import detect_parasites
 

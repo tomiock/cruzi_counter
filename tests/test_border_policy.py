@@ -14,7 +14,8 @@ from biocounter.associate import (
     associate_parasites_to_cells,
 )
 from _config_helpers import make_config
-from biocounter.nuclei import NucleusDetection, extract_border_nuclei
+from _model_helpers import make_host
+from biocounter.profiles.tcruzi.detection.nuclei import extract_border_nuclei
 from biocounter.parasites import ParasiteDetection
 from biocounter.pipeline import ImageAnalysisResult, SessionData
 
@@ -48,7 +49,7 @@ def _primary_scene():
     )
     assert len(blocker_list) == 1
     blocker = blocker_list[0]
-    reference = NucleusDetection(1, 250.0, 250.0, 5026, 40.0, 1.0, 50.0)
+    reference = make_host(1, 250.0, 250.0, 5026, 40.0, 1.0, 50.0)
     parasites = [
         _parasite(1, 310.0, 250.0),  # 60 px from reference centroid, in range
         _parasite(2, 30.0, 250.0),  # inside/next to the border blocker
@@ -163,7 +164,7 @@ def test_m_far_fallback_all_infected_when_no_edge80_candidate():
     cfg = make_config()
     labels = np.zeros((500, 500), dtype=np.int32)
     _disk_label(labels, 60, 250, 25, 1)
-    nucleus = NucleusDetection(1, 60.0, 250.0, 1963, 25.0, 1.0, 50.0)
+    nucleus = make_host(1, 60.0, 250.0, 1963, 25.0, 1.0, 50.0)
     p = _parasite(1, 95.0, 250.0)  # centroid distance 35, boundary 10 <= scaled 59.375
     stats, diag = associate_parasites_to_cells(
         [nucleus],
@@ -198,7 +199,7 @@ def test_geometric_2px_fallback_marks_uncertain_and_excludes_sliver():
     assert len(blockers) == 1
     blocker = blockers[0]
     assert blocker.id == -1
-    nucleus = NucleusDetection(1, 150.0, 350.0, 1963, 25.0, 1.0, 50.0)
+    nucleus = make_host(1, 150.0, 350.0, 1963, 25.0, 1.0, 50.0)
     p = _parasite(1, 1.0, 350.0)
     stats, diag = associate_parasites_to_cells(
         [nucleus],
@@ -306,7 +307,7 @@ def test_geometric_2px_fallback_revives_qualifying_border_blocker():
 
 def test_scale_aware_cytoplasm_radius_small_and_large_cells():
     cfg = make_config()
-    small = NucleusDetection(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
+    small = make_host(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
     p_small = _parasite(1, 180.0, 100.0)  # boundary distance 80 > 95*0.5
     small_stats, small_diag = associate_parasites_to_cells(
         [small], [p_small], cfg, return_diagnostics=True
@@ -316,7 +317,7 @@ def test_scale_aware_cytoplasm_radius_small_and_large_cells():
     assert p_small.kind == "extracellular"
     assert small_stats.n_amas == 0
 
-    large = NucleusDetection(1, 200.0, 200.0, 20106, 80.0, 1.0, 50.0)
+    large = make_host(1, 200.0, 200.0, 20106, 80.0, 1.0, 50.0)
     p_large = _parasite(1, 390.0, 200.0)  # boundary distance 110; 95*2 = 190
     large_stats, large_diag = associate_parasites_to_cells(
         [large], [p_large], cfg, return_diagnostics=True
@@ -421,7 +422,7 @@ def test_large_border_blocker_influence_radius_is_bounded():
     assert len(blockers) == 1
     blocker = blockers[0]
     assert blocker.equiv_radius == pytest.approx(cfg.border_blocker_max_radius_px)
-    interior = NucleusDetection(1, 215.0, 75.0, 1963, 25.0, 1.0, 50.0)
+    interior = make_host(1, 215.0, 75.0, 1963, 25.0, 1.0, 50.0)
     p = _parasite(1, 175.0, 75.0)  # inside raw border mask, 15 px from interior
     stats, diag = associate_parasites_to_cells(
         [interior],
@@ -459,7 +460,7 @@ def test_blocker_fragment_under_min_area_does_not_block_or_get_label():
     )
     assert blockers == []
     assert np.all(assoc_labels >= 0)
-    interior = NucleusDetection(1, 180.0, 180.0, 3848, 35.0, 1.0, 50.0)
+    interior = make_host(1, 180.0, 180.0, 3848, 35.0, 1.0, 50.0)
     p = _parasite(1, 30.0, 25.0)  # near the non-blocking fragment, far from interior
     stats, diag = associate_parasites_to_cells(
         [interior],
