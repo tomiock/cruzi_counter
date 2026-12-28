@@ -21,10 +21,12 @@ It automates the tedious counting step (nuclei, individual amastigotes even in d
 
 Place your exported microscope `.tif` images in a folder (subfolders for experimental conditions are supported automatically).
 
-Each field of view needs at least **`CH1`** and **`CH2`** (`CH4` merged image is optional — if absent, the app merges `CH1` + `CH2` automatically):
-- **`*_CH1.tif`** — Host cell nuclei (e.g., DAPI / Hoechst)
-- **`*_CH2.tif`** — *Trypanosoma cruzi* parasites
-- **`*_CH4.tif`** — Merged composite image *(optional)*
+Each field of view needs at least **`CH1`** and **`CH2`** as separate TIFF channels (`CH4` merged image is optional and visualization-only — if absent, the app merges `CH1` + `CH2` automatically for display):
+- **`*_CH1.tif`** — Host cell nuclei (e.g., DAPI / Hoechst) — **quantitative**
+- **`*_CH2.tif`** — *Trypanosoma cruzi* parasites — **quantitative**
+- **`*_CH4.tif`** — Merged composite image *(optional; visualization only, never used for counting)*
+
+Fused or composite RGB images (a single JPG/PNG/RGB image containing all channels) are **not currently accepted as quantitative input**: acquire `CH1` and `CH2` separately. The planned policy is an explicit opt-in experimental importer with heuristic channel separation and an uncertainty warning; it will not replace separate-channel acquisition or be treated as first-class input.
 
 ### Recommended Folder Structure
 ```text
