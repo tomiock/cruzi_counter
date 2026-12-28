@@ -3222,6 +3222,182 @@ def test_freehand_lasso_assigns_selected_group_and_one_ctrl_z_restores(tmp_path:
         _close_window(win, qapp)
 
 
+def test_group_lasso_mixed_infected_cell_filters_actions_and_targets(
+    tmp_path: Path, qapp
+):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        _combo(win, "review_channel").setCurrentText("CH4")
+        qapp.processEvents()
+        base_owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        base_kinds = {p.id: p.kind for p in result.parasites}
+        base_stats = result.stats.to_dict()
+
+        _lasso_scene(
+            canvas,
+            qapp,
+            ((60, 70), (120, 70), (120, 115), (60, 115), (60, 70)),
+        )
+        group = canvas.lasso_selection
+        assert set(group) == {
+            ("nucleus", 1),
+            ("parasite", 1),
+            ("parasite", 2),
+        }
+        assert _lasso_count_text(win) == "3 marks"
+
+        _scene_click(canvas, 470, 300, qapp, button=Qt.RightButton)
+        for name in (
+            "review_radial_assign",
+            "review_radial_unassign",
+            "review_radial_reclassify_trypomastigote",
+            "review_radial_reclassify_extracellular",
+            "review_radial_exclude",
+        ):
+            assert _visible_widgets(win, QPushButton, name), name
+        assert not _visible_widgets(win, QPushButton, "review_radial_reclassify_amastigote")
+
+        # Assign arms a host pick for the amastigotes only; reopening the
+        # group radial cancels that pick instead of blocking batch dispatch.
+        _click_radial(win, "review_radial_assign", qapp)
+        _scene_click(canvas, 470, 300, qapp, button=Qt.RightButton)
+        _click_radial(win, "review_radial_unassign", qapp)
+        owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        assert owners[1] is None and owners[2] is None
+        assert owners[3] == base_owners[3] and owners[4] == base_owners[4]
+        assert _review_state(win).pending_edits == 1
+        _ctrl_z(win, qapp)
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+        assert result.stats.to_dict() == base_stats
+        assert canvas.lasso_selection == group
+
+        # Assignment moves only the selected amastigotes to nucleus #2.
+        _scene_click(canvas, 470, 300, qapp, button=Qt.RightButton)
+        _click_radial(win, "review_radial_assign", qapp)
+        _scene_click(canvas, 240, 90, qapp)
+        owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        assert owners[1] == 2 and owners[2] == 2
+        assert owners[3] == base_owners[3] and owners[4] == base_owners[4]
+        assert _review_state(win).pending_edits == 1
+        _ctrl_z(win, qapp)
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+
+        # Reclassification applies only to the selected parasites, not the
+        # mixed-in nucleus, and still records one undo step.
+        _scene_click(canvas, 470, 300, qapp, button=Qt.RightButton)
+        _click_radial(win, "review_radial_reclassify_extracellular", qapp)
+        kinds = {p.id: p.kind for p in result.parasites}
+        assert kinds[1] == "extracellular" and kinds[2] == "extracellular"
+        assert kinds[3] == base_kinds[3] and kinds[4] == base_kinds[4]
+        assert _review_state(win).pending_edits == 1
+        _ctrl_z(win, qapp)
+        assert {p.id: p.kind for p in result.parasites} == base_kinds
+
+        # Exclusion applies only to the selected nucleus, not the parasites,
+        # and still records one undo step.
+        _scene_click(canvas, 470, 300, qapp, button=Qt.RightButton)
+        _click_radial(win, "review_radial_exclude", qapp)
+        assert _review_state(win).excluded_nuclei == {1}
+        assert {p.id: p.kind for p in result.parasites} == base_kinds
+        assert _review_state(win).pending_edits == 1
+        _ctrl_z(win, qapp)
+        assert _review_state(win).excluded_nuclei == set()
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+    finally:
+        _close_window(win, qapp)
+
+
+def test_group_lasso_keyboard_shortcuts_apply_to_group(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        _combo(win, "review_channel").setCurrentText("CH4")
+        qapp.processEvents()
+        base_owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        base_kinds = {p.id: p.kind for p in result.parasites}
+        base_stats = result.stats.to_dict()
+
+        _lasso_scene(
+            canvas,
+            qapp,
+            ((60, 70), (120, 70), (120, 115), (60, 115), (60, 70)),
+        )
+        group = canvas.lasso_selection
+        assert set(group) == {
+            ("nucleus", 1),
+            ("parasite", 1),
+            ("parasite", 2),
+        }
+
+        # A arms the filtered host pick instead of rejecting the single tool.
+        QTest.keyClick(canvas, Qt.Key_A)
+        qapp.processEvents()
+        assert "Select a parasite first" not in win.statusBar().currentMessage()
+        assert canvas.lasso_selection == group
+        _scene_click(canvas, 240, 90, qapp)
+        owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        assert owners[1] == 2 and owners[2] == 2
+        assert owners[3] == base_owners[3] and owners[4] == base_owners[4]
+        assert _review_state(win).pending_edits == 1
+        _ctrl_z(win, qapp)
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+        assert result.stats.to_dict() == base_stats
+
+        # Shift+A from an open group radial dismisses it and unassigns.
+        _scene_click(canvas, 470, 300, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QWidget, "review_radial_menu")
+        canvas.setFocus()
+        QTest.keyClick(canvas, Qt.Key_A, Qt.ShiftModifier)
+        qapp.processEvents()
+        assert not _visible_widgets(win, QWidget, "review_radial_menu")
+        owners = {p.id: p.assigned_cell_id for p in result.parasites}
+        assert owners[1] is None and owners[2] is None
+        assert owners[3] == base_owners[3] and owners[4] == base_owners[4]
+        assert canvas.lasso_selection == group
+        assert _review_state(win).pending_edits == 1
+        _ctrl_z(win, qapp)
+        assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
+
+        # E excludes only the eligible nucleus inside the mixed group.
+        canvas.setFocus()
+        QTest.keyClick(canvas, Qt.Key_E)
+        qapp.processEvents()
+        assert _review_state(win).excluded_nuclei == {1}
+        assert {p.id: p.kind for p in result.parasites} == base_kinds
+        assert _review_state(win).pending_edits == 1
+        _ctrl_z(win, qapp)
+        assert _review_state(win).excluded_nuclei == set()
+
+        # D discards the whole compatible group as one undoable action.
+        canvas.setFocus()
+        QTest.keyClick(canvas, Qt.Key_D)
+        qapp.processEvents()
+        state = _review_state(win)
+        assert state.discarded_nuclei == {1}
+        assert state.discarded_parasites == {1, 2}
+        assert state.pending_edits == 1
+        _ctrl_z(win, qapp)
+        state = _review_state(win)
+        assert state.discarded_nuclei == set()
+        assert state.discarded_parasites == set()
+
+        # K and Del are unavailable for these real, linked marks: no mutation.
+        for key, expected in (
+            (Qt.Key_K, "group action omitted"),
+            (Qt.Key_Delete, "delete only applies"),
+        ):
+            canvas.setFocus()
+            QTest.keyClick(canvas, key)
+            qapp.processEvents()
+            assert expected in win.statusBar().currentMessage().lower()
+            assert result.stats.to_dict() == base_stats
+    finally:
+        _close_window(win, qapp)
+
+
 def test_lasso_group_resets_on_click_escape_mode_scope_and_field(tmp_path: Path, qapp):
     win = _make_window(tmp_path, qapp)
     try:

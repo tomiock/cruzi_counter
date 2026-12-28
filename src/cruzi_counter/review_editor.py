@@ -989,6 +989,12 @@ class ReviewEditor(QWidget):
     # --------------------------------------------------------------- edits
 
     def _dispatch(self, command: str, payload: Any = None) -> None:
+        if command == "tool:assign" and self._run_group_shortcut("assign"):
+            return
+        if command in {
+            "unassign", "exclude", "discard", "lock", "delete"
+        } and self._run_group_shortcut(command):
+            return
         if command.startswith("tool:"):
             self._set_tool(command.removeprefix("tool:"))
             return
@@ -1015,6 +1021,17 @@ class ReviewEditor(QWidget):
         if command == "lock" and self._scope == "CH1":
             command = "lock_geometry"
         self._run_transaction(result, command, (selection,), payload)
+
+    def _run_group_shortcut(self, command: str) -> bool:
+        if not self.canvas.lasso_selection:
+            return False
+        if self.canvas.annotations_hidden:
+            self.status.showMessage("Press V to show the marks again before editing.")
+            return True
+        message = self.canvas.run_group_command(command)
+        if message:
+            self.status.showMessage(message)
+        return True
 
     @staticmethod
     def _batch_toggled(

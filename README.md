@@ -156,8 +156,14 @@ Both read the current Parameters panel values without applying channel settings
 to the whole field. They record the association settings for later recalculations,
 preserve locks and manual edits and take one `Ctrl+Z` to undo.
 
-If your loop also contains a nucleus, select the parasites in CH2 first and
-switch to Combined to assign them.
+Group actions apply to the eligible marks inside the loop: Assign, Unassign,
+and Switch to-kind affect only the selected unlocked parasites (Assign on
+amastigotes in Combined), and Exclude affects only the selected unlocked
+nuclei. A loop that also encloses a nucleus can therefore assign its amastigotes
+directly in Combined. You can still lasso parasites in CH2 and switch to
+Combined to pick them without enclosing a nucleus. While a lasso selection is
+active, the action shortcuts (`A`, `Shift+A`, `E`, `D`, `K`, `Del`) act on that
+eligible group instead of a single mark.
 
 If two nuclei were detected as one, discard the merged detection, then use `N`
 to draw two separate contours in its place. To restore the original, first
