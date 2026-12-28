@@ -126,7 +126,7 @@ def export_to_excel(
       - condition, field_label, field_number, ch1_path, ch2_path, ch4_path
       - nuclei: list[HostObject]
       - parasites: list[TargetObject]
-      - stats: ImageStats
+      - stats: FieldStats
     """
     items = list(results)
     wb = openpyxl.Workbook()

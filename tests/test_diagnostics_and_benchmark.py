@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from biocounter.associate import ImageStats, associate_parasites_to_cells
+from biocounter.profiles.tcruzi.association import associate_parasites_to_cells
+from biocounter.core.models import FieldStats
 from _config_helpers import make_config
 from _model_helpers import make_host, make_target
 from biocounter.profiles.tcruzi.detection.nuclei import (
@@ -128,7 +129,7 @@ def test_association_diagnostics_report_border_and_range_reasons():
     default_stats = associate_parasites_to_cells(
         [nucleus], parasites, cfg, border_nuclei=[border]
     )
-    assert isinstance(default_stats, ImageStats)
+    assert isinstance(default_stats, FieldStats)
 
     stats, diag = associate_parasites_to_cells(
         [nucleus], parasites, cfg, border_nuclei=[border], return_diagnostics=True
@@ -140,7 +141,7 @@ def test_association_diagnostics_report_border_and_range_reasons():
     assert diag.n_out_of_range == 1
     assert diag.max_cytoplasm_distance_px == cfg.max_cytoplasm_distance_px
     assert diag.ms >= 0.0
-    assert "n_candidates" in diag.to_dict()
+    assert "n_candidates" in diag.to_dict()["counts"]
 
 
 def test_diagnostics_are_not_written_into_session_payload(tmp_path: Path):

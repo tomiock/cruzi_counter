@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from biocounter.associate import associate_parasites_to_cells
+from biocounter.profiles.tcruzi.association import associate_parasites_to_cells
 from biocounter.core.config import ConfigValues
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.core.io import load_rgb_image, make_merged_rgb

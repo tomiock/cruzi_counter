@@ -16,7 +16,7 @@ from openpyxl.utils.cell import (
 )
 from PIL import Image
 
-from biocounter.associate import ImageStats
+from biocounter.core.models import FieldStats
 from biocounter.export_excel import _safe_sheet_name, export_to_excel
 
 _BENCHMARK_PATH = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_gt.py"
@@ -26,8 +26,8 @@ benchmark_gt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(benchmark_gt)
 
 
-def _stats(**overrides) -> ImageStats:
-    defaults = dict(
+def _stats(**overrides) -> FieldStats:
+    values = dict(
         n_amas=3,
         n_tripos=1,
         n_extracellular=0,
@@ -39,10 +39,10 @@ def _stats(**overrides) -> ImageStats:
         n_cells_infected=3,
         pct_infected=30.0,
         amas_per_infected_cell=1.0,
-        per_cell_ama_counts={},
     )
-    defaults.update(overrides)
-    return ImageStats(**defaults)
+    per_host = overrides.pop("per_host_counts", {})
+    values.update(overrides)
+    return FieldStats(values=values, per_host_counts=dict(per_host))
 
 
 def _write_rgb(path: Path, size: tuple[int, int] = (80, 60), color=(20, 120, 200)) -> Path:
@@ -61,7 +61,7 @@ def _result(
     field_label: str = "N1",
     field_number: int = 1,
     image_size: tuple[int, int] = (80, 60),
-    stats: ImageStats | None = None,
+    stats: FieldStats | None = None,
 ):
     name = f"{abs(hash((condition, field_label)))}"
     ch1 = _write_rgb(tmp_path / f"ch1_{name}.tif", image_size, (10, 20, 200))

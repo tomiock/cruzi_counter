@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from biocounter.associate import (
+from biocounter.profiles.tcruzi.association import (
     associate_parasites_to_cells,
     compute_stats,
     distance_to_nucleus_border,
@@ -205,7 +205,7 @@ def test_associate_fallback_uses_border_nuclei_blockers():
     assert stats.n_amas == 0
     assert stats.n_extracellular == 0
     assert stats.n_cells_infected == 0
-    assert sum(stats.per_cell_ama_counts.values()) == stats.n_amas
+    assert sum(stats.per_host_counts.values()) == stats.n_amas
 
 
 def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: Path):
@@ -289,7 +289,7 @@ def test_compute_stats_orphan_amastigotes_do_not_inflate_counts():
     stats = compute_stats([n1], [valid_ama, orphan_ama, unassigned_ama, tripo])
 
     assert stats.n_amas == 1
-    assert sum(stats.per_cell_ama_counts.values()) == stats.n_amas
+    assert sum(stats.per_host_counts.values()) == stats.n_amas
     assert stats.n_cells_infected == 1
     assert stats.amas_per_infected_cell == pytest.approx(1.0)
     assert stats.n_extracellular == 2  # orphans counted explicitly as extracellular
@@ -352,7 +352,7 @@ def test_associate_manual_link_and_orphan_invariants():
     assert manual_extra.kind == "extracellular"
     assert manual_extra.assigned_cell_id is None
 
-    assert stats.per_cell_ama_counts == {1: 2, 2: 1}
+    assert stats.per_host_counts == {1: 2, 2: 1}
     assert stats.n_amas == 3
     assert stats.n_extracellular == 2
 
@@ -506,7 +506,7 @@ def test_overlay_nucleus_labels_use_palette_colors_and_format():
     n_uninf = make_host(1, 40.0, 40.0, 314, 10.0, 1.0, 50.0)
     n_inf = make_host(2, 120.0, 40.0, 314, 10.0, 1.0, 50.0)
     stats = compute_stats([n_uninf, n_inf], [])
-    stats.per_cell_ama_counts[2] = 2
+    stats.per_host_counts[2] = 2
     canvas = render_overlay(
         base, [n_uninf, n_inf], [], stats, show_links=False, show_numbers=True, show_hud=False
     )

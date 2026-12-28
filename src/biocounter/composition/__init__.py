@@ -1,1 +1,1 @@
-"""Composition roots and static profile registry."""
+"""Composition roots and static profile registry (no analysis logic)."""

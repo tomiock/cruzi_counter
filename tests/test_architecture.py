@@ -1,12 +1,30 @@
-"""Architecture guards for the Biocounter package layout (Phase 1)."""
+"""Architecture guards and contract checks for the Biocounter package layout."""
 
 from __future__ import annotations
 
 import ast
+import importlib.util
+import re
 from pathlib import Path
+from types import MappingProxyType
+
+import pytest
+
+from biocounter.composition import registry
+from biocounter.core import api as core_api
+from biocounter.core.errors import (
+    BiocounterError,
+    ConfigError,
+    InputError,
+    ProfileContractError,
+    StageError,
+)
+from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src" / "biocounter"
+CORE_ROOT = SRC_ROOT / "core"
 
 IGNORED_DIRS = {
     ".git",
@@ -26,6 +44,84 @@ QT_ALLOWED_MODULES = {
     "radial_menu.py",
 }
 QT_PREFIXES = ("PySide6", "PyQt5", "PyQt6")
+TC_RUZI_VOCABULARY = re.compile(
+    r"(?i)(?:"
+    r"T\.\s*cruzi|"
+    r"\b(?:amastigote|trypomastigote|extracellular|cruzi|tcruzi|keyence|"
+    r"n_amas|n_tripos|n_extracellular|n_total_parasites|"
+    r"n_cells_[a-z0-9_]+|pct_infected|amas_per_infected_cell|"
+    r"per_cell_ama_counts)\b"
+    r")"
+)
+REQUIRED_CORE_API = {
+    "AssociationResult",
+    "BatchProgress",
+    "BatchResult",
+    "BiocounterError",
+    "ChannelSpec",
+    "ClassSpec",
+    "ConfigError",
+    "ConfigFieldSpec",
+    "ConfigGroupSpec",
+    "ConfigSchema",
+    "ConfigValues",
+    "CountPolicy",
+    "CountSpec",
+    "DiagnosticSpec",
+    "FieldFailure",
+    "FieldStats",
+    "Geometry",
+    "HostDetectionResult",
+    "HostDetector",
+    "HostObject",
+    "HostTargetAssociator",
+    "ImageAnalysisResult",
+    "ImageSet",
+    "InputError",
+    "LoadedField",
+    "MetadataFieldSpec",
+    "Profile",
+    "ProfileContractError",
+    "Provenance",
+    "StageDetections",
+    "StageDiagnostics",
+    "StageError",
+    "StageSpec",
+    "Strategies",
+    "TargetClassificationResult",
+    "TargetDetectionResult",
+    "TargetDetector",
+    "TargetObject",
+    "TargetClassifier",
+    "analyze_image_set",
+    "changed_stages",
+    "compact_polygon",
+    "detect_image_stages",
+    "estimate_background_and_illumination",
+    "load_config_file",
+    "load_rgb_image",
+    "make_merged_rgb",
+    "rasterize_nuclei_labels",
+    "read_microscope_metadata",
+    "run_batch",
+    "save_config_file",
+    "validate_image_shapes",
+}
+LEGACY_FLAT_MODULES = (
+    "biocounter.config",
+    "biocounter.io_utils",
+    "biocounter.nuclei",
+    "biocounter.parasites",
+    "biocounter.associate",
+)
+LEGACY_PUBLIC_NAMES = (
+    "DetectionConfig",
+    "NucleusDetection",
+    "ParasiteDetection",
+    "ImageStats",
+    "NucleiDiagnostics",
+    "ParasiteDiagnostics",
+)
 
 
 def _iter_python_files(root: Path) -> list[Path]:
@@ -49,6 +145,50 @@ def _imported_modules(path: Path) -> list[str]:
     return modules
 
 
+def _resolved_imports(path: Path, src_root: Path = SRC_ROOT) -> list[str]:
+    relative = path.relative_to(src_root).with_suffix("")
+    parts = list(relative.parts)
+    if parts[-1] == "__init__":
+        parts.pop()
+    package_parts = ["biocounter", *(
+        parts if path.name == "__init__.py" else parts[:-1]
+    )]
+    package = ".".join(package_parts)
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    modules: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0:
+                modules.append(node.module or "")
+                continue
+            base_parts = package.split(".") if package else []
+            up = node.level - 1
+            if up:
+                base_parts = base_parts[: max(0, len(base_parts) - up)]
+            if node.module:
+                base_parts.extend(node.module.split("."))
+            modules.append(".".join(base_parts))
+    return modules
+
+
+def _core_disallowed_imports(
+    path: Path, src_root: Path = SRC_ROOT
+) -> list[str]:
+    violations: list[str] = []
+    for module in _resolved_imports(path, src_root):
+        if not module:
+            continue
+        if module.startswith(QT_PREFIXES):
+            violations.append(module)
+        elif module.startswith("biocounter") and not (
+            module == "biocounter.core" or module.startswith("biocounter.core.")
+        ):
+            violations.append(module)
+    return violations
+
+
 def test_no_legacy_cruzi_counter_imports() -> None:
     violations: list[str] = []
     for path in _iter_python_files(REPO_ROOT):
@@ -68,3 +208,87 @@ def test_qt_imports_stay_in_ui_modules() -> None:
             if module.startswith(QT_PREFIXES):
                 violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
     assert violations == []
+
+
+def test_core_does_not_import_qt_or_other_packages() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(CORE_ROOT):
+        for module in _core_disallowed_imports(path):
+            violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert violations == []
+
+
+def test_core_import_guard_detects_relative_escape(tmp_path: Path) -> None:
+    fake_src = tmp_path / "src" / "biocounter"
+    fake_module = fake_src / "core" / "detection" / "escaped.py"
+    fake_module.parent.mkdir(parents=True)
+    fake_module.write_text(
+        "from ...profiles.tcruzi.config import CONFIG_SCHEMA\n",
+        encoding="utf-8",
+    )
+    resolved = _resolved_imports(fake_module, fake_src)
+    assert "biocounter.profiles.tcruzi.config" in resolved
+    assert _core_disallowed_imports(fake_module, fake_src) == [
+        "biocounter.profiles.tcruzi.config"
+    ]
+
+
+def test_core_has_no_tcruzi_profile_vocabulary() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(CORE_ROOT):
+        text = path.read_text(encoding="utf-8")
+        for match in TC_RUZI_VOCABULARY.finditer(text):
+            violations.append(
+                f"{path.relative_to(REPO_ROOT)} contains forbidden token "
+                f"{match.group(0)!r}"
+            )
+    assert violations == []
+
+
+def test_legacy_flat_modules_and_public_aliases_are_removed() -> None:
+    for module in LEGACY_FLAT_MODULES:
+        assert importlib.util.find_spec(module) is None
+    for name in LEGACY_PUBLIC_NAMES:
+        assert name not in core_api.__all__
+        assert not hasattr(core_api, name)
+
+
+def test_core_api_exports_public_contracts_and_error_hierarchy() -> None:
+    missing = sorted(name for name in REQUIRED_CORE_API if not hasattr(core_api, name))
+    assert missing == []
+    assert len(core_api.__all__) == len(set(core_api.__all__))
+    for error_cls in (ConfigError, InputError, StageError, ProfileContractError):
+        assert issubclass(error_cls, BiocounterError)
+    assert callable(core_api.analyze_image_set)
+    assert callable(core_api.detect_image_stages)
+    assert callable(core_api.run_batch)
+
+
+def test_profile_registry_and_tcruzi_contract_shape() -> None:
+    assert registry.profile_ids() == ("tcruzi",)
+    assert isinstance(registry.PROFILES, MappingProxyType)
+    assert registry.get_profile() is TCRUZI_PROFILE
+    with pytest.raises(ProfileContractError, match="Unknown profile"):
+        registry.get_profile("missing")
+    assert TCRUZI_PROFILE.profile_id == "tcruzi"
+    assert TCRUZI_PROFILE.profile_version == 1
+    assert TCRUZI_PROFILE.config_schema is CONFIG_SCHEMA
+    assert len(CONFIG_SCHEMA.fields) == 37
+
+    stages = {stage.id: stage for stage in TCRUZI_PROFILE.stages}
+    assert stages["target_classification"].depends_on == ("target_detection",)
+    assert set(stages["association"].depends_on) == {
+        "host_detection",
+        "target_classification",
+    }
+    methods = {
+        "host_detector": "detect",
+        "target_detector": "detect",
+        "target_classifier": "classify",
+        "associator": "associate",
+    }
+    for stage in TCRUZI_PROFILE.stages:
+        strategy = getattr(TCRUZI_PROFILE.strategies, stage.strategy_kind)
+        assert isinstance(strategy.strategy_id, str) and strategy.strategy_id
+        assert callable(getattr(strategy, methods[stage.strategy_kind]))
+    assert callable(TCRUZI_PROFILE.strategies.count_policy.compute)

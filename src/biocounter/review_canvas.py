@@ -1064,7 +1064,7 @@ class ContourCanvas(QGraphicsView):
             is_discarded = nid in discarded_nuclei
             is_excluded = nid in self._excluded_nuclei
             is_border_out = _is_border_out(n)
-            ama_cnt = result.stats.per_cell_ama_counts.get(n.id, 0)
+            ama_cnt = result.stats.per_host_counts.get(n.id, 0)
             if ama_cnt == 0:
                 color = QColor(*palette.NUCLEUS_UNINFECTED_COLOR, palette.NUCLEUS_UNINFECTED_ALPHA)
                 width = palette.NUCLEUS_UNINFECTED_WIDTH

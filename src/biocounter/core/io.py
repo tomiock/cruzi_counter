@@ -94,7 +94,7 @@ def make_merged_rgb(
 
 
 def read_microscope_metadata(path: str | Path) -> dict[str, str]:
-    """Extract microscope & objective string from Keyence BIO ZERO TIFF Tag 37500 if present."""
+    """Extract microscope & objective string from vendor TIFF metadata if present."""
     info: dict[str, str] = {}
     try:
         with Image.open(path) as im:

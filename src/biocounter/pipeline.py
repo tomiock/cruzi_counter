@@ -12,18 +12,21 @@ from typing import Callable, Optional
 import numpy as np
 from PIL import Image
 
-from .associate import ImageStats, associate_parasites_to_cells, compute_stats
+from .profiles.tcruzi.association import associate_parasites_to_cells, compute_stats
 from .core.config import ConfigValues, load_config_file
+from .core.pipeline import (
+    analyze_image_set as _analyze_image_set_core,
+    detect_image_stages as _detect_image_stages_core,
+)
 from .core.storage import pack_label_map, unpack_label_map
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
+from .profiles.tcruzi.profile import TCRUZI_PROFILE
 from .export_excel import export_to_excel
-from .core.io import load_rgb_image, make_merged_rgb, validate_image_shapes
-from .core.models import HostObject, ImageSet, TargetObject
-from .profiles.tcruzi.detection.nuclei import extract_border_nuclei, segment_nuclei
+from .core.io import load_rgb_image, make_merged_rgb
+from .core.models import FieldStats, HostObject, ImageSet, TargetObject
 from .profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
 from .core.geometry import rasterize_nuclei_labels
 from .overlay import render_overlay
-from .profiles.tcruzi.detection.parasites import detect_parasites
 from .review_state import ReviewState
 
 
@@ -42,7 +45,7 @@ class ImageAnalysisResult:
     nuclei: list[HostObject] = field(default_factory=list)
     parasites: list[TargetObject] = field(default_factory=list)
     border_nuclei: list[HostObject] = field(default_factory=list)
-    stats: ImageStats = field(
+    stats: FieldStats = field(
         default_factory=lambda: compute_stats([], [])
     )
     reviewed: bool = False
@@ -162,7 +165,7 @@ class ImageAnalysisResult:
         self.membrane_unknown = bool(diag.membrane_unknown)
         self.border_warning = diag.border_warning
 
-    def recompute_association(self, config: ConfigValues) -> ImageStats:
+    def recompute_association(self, config: ConfigValues) -> FieldStats:
         """Re-assign amastigotes while preserving any active review state."""
         if self.review_state is not None:
             return self.review_state.recalculate(self, config)
@@ -183,13 +186,13 @@ class ImageAnalysisResult:
 
     def recompute_stats_only(
         self, config: ConfigValues | None = None
-    ) -> ImageStats:
+    ) -> FieldStats:
         """Recompute stats without altering assignments, syncing label geometry."""
         self.ensure_nuclei_labels(config)
         if self.review_state is not None:
             return self.review_state.update_stats(self)
         self.stats = compute_stats(
-            self.nuclei, self.parasites, border_nuclei=self.border_nuclei
+            self.nuclei, self.parasites, border_hosts=self.border_nuclei
         )
         return self.stats
 
@@ -407,6 +410,63 @@ class StageDetections:
     image_shape: Optional[tuple[int, int]] = None
 
 
+def _image_hw(path: Path) -> tuple[int, int]:
+    with Image.open(path) as im:
+        return (int(im.height), int(im.width))
+
+
+def _legacy_shape_check(
+    img_set: ImageSet,
+    *,
+    run_ch1: bool,
+    run_ch2: bool,
+    expected_shape: Optional[tuple[int, int]],
+) -> Optional[tuple[int, int]]:
+    shapes: dict[str, tuple[Path, tuple[int, int], tuple[int, int, int]]] = {}
+    if run_ch1:
+        hw = _image_hw(img_set.ch1_path)
+        shapes["CH1"] = (img_set.ch1_path, hw, (hw[0], hw[1], 3))
+    if run_ch2:
+        hw = _image_hw(img_set.ch2_path)
+        shapes["CH2"] = (img_set.ch2_path, hw, (hw[0], hw[1], 3))
+    if run_ch1 and run_ch2:
+        p1, s1, sh1 = shapes["CH1"]
+        p2, s2, sh2 = shapes["CH2"]
+        if s1 != s2:
+            raise ValueError(
+                f"Image shape mismatch for CH1 {p1} {sh1} vs CH2 {p2} {sh2}: "
+                "expected all channels to share (height, width, 3)"
+            )
+    if expected_shape is not None:
+        expected = (int(expected_shape[0]), int(expected_shape[1]))
+        for label, (path, shape, shaped) in shapes.items():
+            if shape != expected:
+                raise ValueError(
+                    f"Image shape mismatch for {label} {path} {shaped} "
+                    f"vs existing field {expected}"
+                )
+        if not shapes:
+            return expected
+    if "CH1" in shapes:
+        return shapes["CH1"][1]
+    if "CH2" in shapes:
+        return shapes["CH2"][1]
+    return None
+
+
+def _legacy_validate_ch4(
+    img_set: ImageSet, image_shape: Optional[tuple[int, int]]
+) -> None:
+    if img_set.ch4_path is None or image_shape is None:
+        return
+    ch4_hw = _image_hw(img_set.ch4_path)
+    if ch4_hw != image_shape:
+        raise ValueError(
+            f"Image shape mismatch for CH4 {img_set.ch4_path} "
+            f"{(ch4_hw[0], ch4_hw[1], 3)} vs field shape {image_shape}"
+        )
+
+
 def detect_image_stages(
     img_set: ImageSet,
     config: ConfigValues | None = None,
@@ -415,59 +475,33 @@ def detect_image_stages(
     run_ch2: bool = True,
     expected_shape: tuple[int, int] | None = None,
 ) -> StageDetections:
-    """Load only the required channels and run the requested CV stages."""
+    """Legacy adapter over the generic core stage runner."""
     cfg = config or DEFAULT_CONFIG
-    ch1 = load_rgb_image(img_set.ch1_path) if run_ch1 else None
-    ch2 = load_rgb_image(img_set.ch2_path) if run_ch2 else None
-
-    if ch1 is not None and ch2 is not None:
-        try:
-            validate_image_shapes(ch1, ch2)
-        except ValueError as exc:
-            raise ValueError(
-                f"Image shape mismatch for CH1 {img_set.ch1_path} {ch1.shape} vs "
-                f"CH2 {img_set.ch2_path} {ch2.shape}: {exc}"
-            ) from exc
-
-    ref = ch1 if ch1 is not None else ch2
-    image_shape = (
-        (int(ref.shape[0]), int(ref.shape[1])) if ref is not None else expected_shape
+    image_shape = _legacy_shape_check(
+        img_set,
+        run_ch1=run_ch1,
+        run_ch2=run_ch2,
+        expected_shape=expected_shape,
     )
-    if (
-        expected_shape is not None
-        and ref is not None
-        and (int(ref.shape[0]), int(ref.shape[1])) != expected_shape
-    ):
-        channel_label = "CH1" if ch1 is not None else "CH2"
-        channel_path = img_set.ch1_path if ch1 is not None else img_set.ch2_path
-        raise ValueError(
-            f"Image shape mismatch for {channel_label} {channel_path} "
-            f"{(int(ref.shape[0]), int(ref.shape[1]))} vs existing field {expected_shape}"
-        )
-    if img_set.ch4_path is not None and image_shape is not None:
-        with Image.open(img_set.ch4_path) as ch4_im:
-            ch4_hw = (ch4_im.height, ch4_im.width)
-        if ch4_hw != image_shape:
-            raise ValueError(
-                f"Image shape mismatch for CH4 {img_set.ch4_path} "
-                f"{(ch4_hw[0], ch4_hw[1], 3)} vs field shape {image_shape}"
-            )
-
-    nuclei: Optional[list[HostObject]] = None
-    border_nuclei: Optional[list[HostObject]] = None
-    assoc_labels: Optional[np.ndarray] = None
-    if ch1 is not None:
-        nuclei, nuc_labels = segment_nuclei(ch1, cfg)
-        border_nuclei, assoc_labels = extract_border_nuclei(
-            nuc_labels, cfg, return_label_map=True
-        )
-    parasites = detect_parasites(ch2, cfg) if ch2 is not None else None
+    _legacy_validate_ch4(img_set, image_shape)
+    stages: list[str] = []
+    if run_ch1:
+        stages.append("host_detection")
+    if run_ch2:
+        stages.extend(("target_detection", "target_classification"))
+    core = _detect_image_stages_core(
+        img_set,
+        TCRUZI_PROFILE,
+        cfg,
+        stages=stages,
+        expected_shape=expected_shape,
+    )
     return StageDetections(
-        nuclei=nuclei,
-        border_nuclei=border_nuclei,
-        nuclei_labels=assoc_labels,
-        parasites=parasites,
-        image_shape=image_shape,
+        nuclei=list(core.hosts) if run_ch1 else None,
+        border_nuclei=list(core.border_hosts) if run_ch1 else None,
+        nuclei_labels=core.host_labels if run_ch1 else None,
+        parasites=list(core.targets) if run_ch2 else None,
+        image_shape=core.image_shape,
     )
 
 
@@ -475,23 +509,16 @@ def analyze_image_set(
     img_set: ImageSet,
     config: ConfigValues | None = None,
 ) -> ImageAnalysisResult:
-    """Run Phase 1 + Phase 2 CV pipeline on a single CH1/CH2 image set."""
+    """Legacy result adapter over the generic core analysis pipeline."""
     cfg = config or DEFAULT_CONFIG
-    stages = detect_image_stages(img_set, cfg, run_ch1=True, run_ch2=True)
-    assert stages.nuclei is not None
-    assert stages.border_nuclei is not None
-    assert stages.parasites is not None
-    assert stages.image_shape is not None
-    stats, assoc_diag = associate_parasites_to_cells(
-        stages.nuclei,
-        stages.parasites,
-        cfg,
-        nuclei_labels=stages.nuclei_labels,
-        border_nuclei=stages.border_nuclei,
-        return_diagnostics=True,
-        image_shape=stages.image_shape,
+    image_shape = _legacy_shape_check(
+        img_set, run_ch1=True, run_ch2=True, expected_shape=None
     )
-
+    _legacy_validate_ch4(img_set, image_shape)
+    core = _analyze_image_set_core(img_set, TCRUZI_PROFILE, cfg)
+    assoc_diag = core.diagnostics.get("association")
+    metrics = assoc_diag.metrics if assoc_diag is not None else {}
+    shape = core.image_shape or (0, 0)
     return ImageAnalysisResult(
         sample_id=img_set.sample_id,
         condition=img_set.condition,
@@ -501,19 +528,19 @@ def analyze_image_set(
         ch1_path=img_set.ch1_path,
         ch2_path=img_set.ch2_path,
         ch4_path=img_set.ch4_path,
-        nuclei=stages.nuclei,
-        border_nuclei=stages.border_nuclei,
-        parasites=stages.parasites,
-        stats=stats,
+        nuclei=list(core.hosts),
+        border_nuclei=list(core.border_hosts),
+        parasites=list(core.targets),
+        stats=core.stats,
         reviewed=False,
-        nuclei_labels=stages.nuclei_labels,
-        image_width=int(stages.image_shape[1]),
-        image_height=int(stages.image_shape[0]),
-        r_mem_px=float(assoc_diag.r_mem_px),
-        reference_info=dict(assoc_diag.reference_info),
-        border_eval_state=str(assoc_diag.border_eval_state),
-        membrane_unknown=bool(assoc_diag.membrane_unknown),
-        border_warning=assoc_diag.border_warning,
+        nuclei_labels=core.host_labels,
+        image_width=int(shape[1]),
+        image_height=int(shape[0]),
+        r_mem_px=float(metrics.get("r_mem_px", 0.0)),
+        reference_info=dict(metrics.get("reference_info") or {}),
+        border_eval_state=str(metrics.get("border_eval_state", "")),
+        membrane_unknown=bool(metrics.get("membrane_unknown", False)),
+        border_warning=metrics.get("border_warning"),
         applied_config=copy.deepcopy(cfg),
     )
 

@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 import biocounter.review_editor as review_editor_module
 from biocounter import palette
-from biocounter.associate import compute_stats
+from biocounter.profiles.tcruzi.association import compute_stats
 from _config_helpers import make_config
 from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
@@ -533,7 +533,7 @@ def test_add_three_kinds_reclassify_and_move(tmp_path: Path, qapp):
         _scene_click(canvas, 240, 90, qapp)
         assert ama.assigned_cell_id == 2
         assert result.stats.n_amas == 3
-        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.per_host_counts[2] == 1
         assert result.stats.n_cells_1_ama == 1
         assert result.stats.n_cells_2plus_ama == 1
 
@@ -571,15 +571,15 @@ def test_manual_override_and_unassign_survive_recalculation(tmp_path: Path, qapp
         p1 = next(p for p in result.parasites if p.id == 1)
         p2 = next(p for p in result.parasites if p.id == 2)
         assert p1.assigned_cell_id == 1 and p2.assigned_cell_id == 1
-        assert result.stats.per_cell_ama_counts[1] == 2
+        assert result.stats.per_host_counts[1] == 2
 
         # Move p1's ownership manually to nucleus #2 (far from its position).
         _select_parasite(win, 1, qapp)
         _tool(win, "assign", qapp)
         _scene_click(canvas, 240, 90, qapp)
         assert p1.assigned_cell_id == 2
-        assert result.stats.per_cell_ama_counts[1] == 1
-        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.per_host_counts[1] == 1
+        assert result.stats.per_host_counts[2] == 1
         assert result.stats.n_cells_1_ama == 2
         assert result.stats.n_cells_2plus_ama == 0
 
@@ -590,8 +590,8 @@ def test_manual_override_and_unassign_survive_recalculation(tmp_path: Path, qapp
         _recalculate(win, qapp)
         assert p1.assigned_cell_id == 2
         assert p2.assigned_cell_id == 1
-        assert result.stats.per_cell_ama_counts[1] == 1
-        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.per_host_counts[1] == 1
+        assert result.stats.per_host_counts[2] == 1
         assert result.stats.n_amas == 2
         assert result.stats.n_cells_1_ama == 2
         assert result.stats.n_cells_2plus_ama == 0
@@ -605,8 +605,8 @@ def test_manual_override_and_unassign_survive_recalculation(tmp_path: Path, qapp
         assert p1.count_state == "unassigned_manual"
         assert result.stats.n_amas == 1
         assert result.stats.n_extracellular == 1
-        assert result.stats.per_cell_ama_counts.get(1) == 1
-        assert result.stats.per_cell_ama_counts.get(2, 0) == 0
+        assert result.stats.per_host_counts.get(1) == 1
+        assert result.stats.per_host_counts.get(2, 0) == 0
 
         # Recalculate must not auto-reassign the manually unassigned parasite.
         _recalculate(win, qapp)
@@ -616,7 +616,7 @@ def test_manual_override_and_unassign_survive_recalculation(tmp_path: Path, qapp
         assert result.stats.n_amas == 1
         assert result.stats.n_extracellular == 1
         assert result.stats.n_cells_total == 3
-        assert result.stats.per_cell_ama_counts.get(1) == 1
+        assert result.stats.per_host_counts.get(1) == 1
         assert result.stats.n_cells_infected == 1
     finally:
         _close_window(win, qapp)
@@ -638,7 +638,7 @@ def test_manual_class_survives_without_explicit_owner(tmp_path: Path, qapp):
         _scene_click(canvas, 240, 90, qapp)
         _recalculate(win, qapp)
         assert ama.assigned_cell_id == 2
-        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.per_host_counts[2] == 1
 
         _select_nucleus(win, 2, qapp)
         _apply_action(win, "lock", qapp)
@@ -648,7 +648,7 @@ def test_manual_class_survives_without_explicit_owner(tmp_path: Path, qapp):
         _recalculate(win, qapp)
         assert newcomer.kind == "amastigote"
         assert newcomer.assigned_cell_id is None
-        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.per_host_counts[2] == 1
 
         _select_nucleus(win, 2, qapp)
         _apply_action(win, "lock", qapp)
@@ -678,7 +678,7 @@ def test_explicit_assignment_preserved_through_move_and_host_discard(tmp_path: P
         corrected = next(p for p in result.parasites if p.id == 3)
         assert (corrected.x, corrected.y) == pytest.approx((90, 72), abs=1.0)
         assert corrected.kind == "amastigote" and corrected.assigned_cell_id == 2
-        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.per_host_counts[2] == 1
 
         _select_nucleus(win, 2, qapp)
         _apply_action(win, "discard", qapp)
@@ -689,7 +689,7 @@ def test_explicit_assignment_preserved_through_move_and_host_discard(tmp_path: P
         _apply_action(win, "discard", qapp)
         _recalculate(win, qapp)
         assert corrected.assigned_cell_id == 2
-        assert result.stats.per_cell_ama_counts[2] == 1 and result.stats.n_amas == 3
+        assert result.stats.per_host_counts[2] == 1 and result.stats.n_amas == 3
     finally:
         _close_window(win, qapp)
 
@@ -729,7 +729,7 @@ def test_exclusion_retains_association_and_removes_stats(tmp_path: Path, qapp):
         assert result.stats.n_cells_total == 3
         assert result.stats.n_amas == 2
         assert result.stats.n_cells_infected == 1
-        assert result.stats.per_cell_ama_counts[1] == 2
+        assert result.stats.per_host_counts[1] == 2
         assert p1.assigned_cell_id == 1
         assert p2.assigned_cell_id == 1
         assert p1.count_state != "excluded_manual"
@@ -753,7 +753,7 @@ def test_discard_excludes_reversibly_and_releases_nucleus_parasites(tmp_path: Pa
         assert p1.assigned_cell_id == 1
         assert p1.count_state == "excluded_manual"
         assert result.stats.n_amas == 1
-        assert result.stats.per_cell_ama_counts[1] == 1
+        assert result.stats.per_host_counts[1] == 1
         assert result.stats.n_extracellular == 1
 
         # Discard is a reversible toggle for parasites.
@@ -761,7 +761,7 @@ def test_discard_excludes_reversibly_and_releases_nucleus_parasites(tmp_path: Pa
         _apply_action(win, "discard", qapp)
         assert p1.count_state != "excluded_manual"
         assert result.stats.n_amas == 2
-        assert result.stats.per_cell_ama_counts[1] == 2
+        assert result.stats.per_host_counts[1] == 2
 
         # Discarding the host nucleus releases its owned parasites (association cleared).
         _select_nucleus(win, 1, qapp)
@@ -782,7 +782,7 @@ def test_discard_excludes_reversibly_and_releases_nucleus_parasites(tmp_path: Pa
         assert result.stats.n_cells_total == 3
         assert result.stats.n_amas == 2
         assert result.stats.n_cells_infected == 1
-        assert result.stats.per_cell_ama_counts[1] == 2
+        assert result.stats.per_host_counts[1] == 2
         owners = {
             p.id: (p.assigned_cell_id, p.kind) for p in result.parasites
         }
@@ -1075,7 +1075,7 @@ def test_bare_r_recalculates_pending_association_and_shift_r_reviews_only(
         QTest.keyClick(canvas, Qt.Key_R)
         qapp.processEvents()
         assert added.assigned_cell_id == 2
-        assert result.stats.per_cell_ama_counts[2] == 1
+        assert result.stats.per_host_counts[2] == 1
         assert result.stats.n_cells_total == 2
     finally:
         _close_window(win, qapp)
@@ -1662,7 +1662,7 @@ def test_default_window_shows_quick_legend_and_tool_target(tmp_path: Path, qapp)
         assert result.stats.n_amas == 2
         assert result.stats.n_tripos == 1
         assert result.stats.n_extracellular == 1
-        assert result.stats.per_cell_ama_counts[1] == 2
+        assert result.stats.per_host_counts[1] == 2
 
         p4 = next(p for p in result.parasites if p.id == 4)
         _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
@@ -1892,7 +1892,7 @@ def test_ch1_geometry_lock_isolated_from_assigned_parasite_and_undo(tmp_path: Pa
         assert state.is_geometry_locked(("nucleus", 1), result)
         assert not state.is_geometry_locked(("parasite", 1), result)
         assert result.stats.n_amas == 2
-        assert result.stats.per_cell_ama_counts[1] == 2
+        assert result.stats.per_host_counts[1] == 2
 
         QTest.keyClick(canvas, Qt.Key_2)
         qapp.processEvents()
@@ -1927,7 +1927,7 @@ def test_ch1_geometry_lock_isolated_from_assigned_parasite_and_undo(tmp_path: Pa
         state = _review_state(win)
         assert state.geometry_locked_nuclei == set()
         assert state.locked_nuclei == set()
-        assert result.stats.per_cell_ama_counts[1] == 2
+        assert result.stats.per_host_counts[1] == 2
     finally:
         _close_window(win, qapp)
 
@@ -3209,7 +3209,7 @@ def test_freehand_lasso_assigns_selected_group_and_one_ctrl_z_restores(tmp_path:
         assert all(owners[pid] == 2 for pid in inside)
         assert owners[outside] is None
         assert all(owners[pid] == base_owners[pid] for pid in (*range(1, 5), outside))
-        assert result.stats.per_cell_ama_counts[2] == 3
+        assert result.stats.per_host_counts[2] == 3
         assert _review_state(win).pending_edits == base_pending + 1
         assert canvas.selection is None
         assert canvas.lasso_selection == group  # group remains for repeat operations
@@ -3797,7 +3797,7 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
         assert by_id[2].assigned_cell_id == 1
         assert by_id[4].kind == "extracellular"
         assert result.stats.to_dict() != base_stats
-        assert result.stats.per_cell_ama_counts[2] >= 1
+        assert result.stats.per_host_counts[2] >= 1
         assert result.applied_config == make_config(
             max_cytoplasm_distance_px=250.0
         )

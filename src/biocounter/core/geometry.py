@@ -282,7 +282,7 @@ def rasterize_host_labels(
 
 def rasterize_nuclei_labels(
     nuclei: Iterable[Any],
-    border_nuclei: Optional[Iterable[Any]] = None,
+    border_hosts: Optional[Iterable[Any]] = None,
     image_shape: Optional[tuple[int, int]] = None,
     config: Any = None,
 ) -> Optional[np.ndarray]:
@@ -301,7 +301,7 @@ def rasterize_nuclei_labels(
 
     return rasterize_host_labels(
         nuclei,
-        border_nuclei,
+        border_hosts,
         image_shape,
         min_border_area=int(_value("border_blocker_min_area", 0)),
         min_border_solidity=float(_value("nuclei_min_solidity", 0.0)),

@@ -133,7 +133,7 @@ def test_models_field_stats_and_diagnostics_helpers() -> None:
     stats = FieldStats(values={"total": 2, "ratio": 0.5}, per_host_counts={4: 2})
     assert stats.total == 2
     assert stats.ratio == 0.5
-    assert stats.per_cell_ama_counts == {4: 2}
+    assert stats.per_host_counts == {4: 2}
     diag = StageDiagnostics(stage_id="stage", counts={"n": 3}, metrics={"m": 1.0}, warnings=["w"])
     assert diag.n == 3 and diag.m == 1.0
     assert diag.to_dict()["stage_id"] == "stage"

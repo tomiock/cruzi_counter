@@ -1,0 +1,133 @@
+"""Immutable T. cruzi profile descriptor implementing the generic core contract."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ...core.config import ConfigSchema
+from ...core.contracts import (
+    ChannelSpec,
+    ClassSpec,
+    CountSpec,
+    DiagnosticSpec,
+    MetadataFieldSpec,
+    StageSpec,
+    Strategies,
+)
+from .association import ASSOCIATOR, COUNT_POLICY
+from .config import CONFIG_SCHEMA
+from .detection.nuclei import HOST_DETECTOR
+from .detection.parasites import TARGET_CLASSIFIER, TARGET_DETECTOR
+from .io import CHANNELS, METADATA_FIELDS
+
+CLASSES: tuple[ClassSpec, ...] = (
+    ClassSpec(
+        "amastigote",
+        "Amastigote",
+        "Amastigote",
+        assignable_to_host=True,
+        allow_unassign=True,
+        counted=True,
+    ),
+    ClassSpec("trypomastigote", "Trypomastigote", "Trypomastigote", counted=True),
+    ClassSpec("extracellular", "Extracellular", "Extracellular", counted=True),
+)
+
+COUNTS: tuple[CountSpec, ...] = (
+    CountSpec("n_cells_total", "Cells", number_format="0"),
+    CountSpec("n_cells_uninfected", "Uninfected", number_format="0"),
+    CountSpec("n_cells_1_ama", "1 ama", number_format="0"),
+    CountSpec("n_cells_2plus_ama", "2+ amas", number_format="0"),
+    CountSpec("n_cells_infected", "Infected", number_format="0"),
+    CountSpec("pct_infected", "% infected", kind="ratio", decimals=2, number_format="0.00"),
+    CountSpec("n_amas", "Amastigotes", number_format="0"),
+    CountSpec("n_tripos", "Trypomastigotes", number_format="0"),
+    CountSpec("n_extracellular", "Extracellular", number_format="0"),
+    CountSpec("n_total_parasites", "Total parasites", number_format="0"),
+    CountSpec(
+        "amas_per_infected_cell",
+        "Amas / infected cell",
+        kind="average",
+        decimals=2,
+        number_format="0.00",
+    ),
+)
+
+DIAGNOSTIC_SPECS: tuple[DiagnosticSpec, ...] = (
+    DiagnosticSpec("sigma_noise", "Sigma noise", "host_detection"),
+    DiagnosticSpec("threshold", "Threshold", "host_detection"),
+    DiagnosticSpec("n_binary_cc", "Binary components", "host_detection"),
+    DiagnosticSpec("n_peaks", "Peaks", "host_detection"),
+    DiagnosticSpec("n_candidates", "Candidates", "host_detection"),
+    DiagnosticSpec("n_border_owned", "Border owned", "host_detection"),
+    DiagnosticSpec("core_threshold", "Core threshold", "target_detection"),
+    DiagnosticSpec("tail_threshold", "Tail threshold", "target_detection"),
+    DiagnosticSpec("n_core_cc", "Core components", "target_detection"),
+    DiagnosticSpec("n_clusters", "Clusters", "target_detection"),
+    DiagnosticSpec("n_collapse", "Collapsed clusters", "target_detection"),
+    DiagnosticSpec("n_assigned", "Assigned", "association"),
+    DiagnosticSpec("n_out_of_range", "Out of range", "association"),
+    DiagnosticSpec("n_trypos", "Trypomastigotes", "association"),
+    DiagnosticSpec("r_mem_px", "Reference margin (px)", "association", "{:.4f}"),
+    DiagnosticSpec("border_eval_state", "Border state", "association"),
+    DiagnosticSpec("border_warning", "Border warning", "association"),
+)
+
+STAGES: tuple[StageSpec, ...] = (
+    StageSpec(
+        "host_detection",
+        "Host detection",
+        "host_detector",
+        input_channels=("ch1",),
+        order=0,
+    ),
+    StageSpec(
+        "target_detection",
+        "Target detection",
+        "target_detector",
+        input_channels=("ch2",),
+        order=1,
+    ),
+    StageSpec(
+        "target_classification",
+        "Target classification",
+        "target_classifier",
+        depends_on=("target_detection",),
+        input_channels=("ch2",),
+        order=2,
+    ),
+    StageSpec(
+        "association",
+        "Association",
+        "associator",
+        depends_on=("host_detection", "target_classification"),
+        order=3,
+    ),
+)
+
+STRATEGIES = Strategies(
+    host_detector=HOST_DETECTOR,
+    target_detector=TARGET_DETECTOR,
+    target_classifier=TARGET_CLASSIFIER,
+    associator=ASSOCIATOR,
+    count_policy=COUNT_POLICY,
+)
+
+
+@dataclass(frozen=True)
+class TcruziProfile:
+    """Static descriptor for the T. cruzi assay profile."""
+
+    profile_id: str = "tcruzi"
+    profile_version: int = 1
+    config_schema: ConfigSchema = CONFIG_SCHEMA
+    metadata_fields: tuple[MetadataFieldSpec, ...] = METADATA_FIELDS
+    channels: tuple[ChannelSpec, ...] = CHANNELS
+    classes: tuple[ClassSpec, ...] = CLASSES
+    counts: tuple[CountSpec, ...] = COUNTS
+    diagnostics: tuple[DiagnosticSpec, ...] = DIAGNOSTIC_SPECS
+    stages: tuple[StageSpec, ...] = STAGES
+    strategies: Strategies = STRATEGIES
+
+
+TCRUZI_PROFILE = TcruziProfile()

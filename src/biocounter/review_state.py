@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 from skimage.measure import regionprops
 
-from .associate import (
+from .profiles.tcruzi.association import (
     BORDER_UNCERTAIN_REASON,
     associate_parasites_to_cells,
     compute_stats,
@@ -1725,7 +1725,7 @@ class ReviewState:
         stats = compute_stats(
             shadow_nuclei,
             shadow_parasites,
-            border_nuclei=shadow_borders,
+            border_hosts=shadow_borders,
         )
         result.stats = stats
         return stats

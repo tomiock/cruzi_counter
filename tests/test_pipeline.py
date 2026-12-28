@@ -16,7 +16,7 @@ from PySide6.QtCore import QPointF, QRectF, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsPixmapItem, QPushButton
 
-from biocounter.associate import associate_parasites_to_cells
+from biocounter.profiles.tcruzi.association import associate_parasites_to_cells
 from _config_helpers import make_config
 from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.export_excel import export_to_excel

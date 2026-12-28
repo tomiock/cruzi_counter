@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol
 
 from .models import (
     AssociationResult,
     FieldStats,
     HostDetectionResult,
-    HostObject,
     LoadedField,
     TargetClassificationResult,
     TargetDetectionResult,
-    TargetObject,
 )
 
 if TYPE_CHECKING:
@@ -94,7 +92,10 @@ class TargetDetector(Protocol):
     strategy_id: str
 
     def detect(
-        self, field: LoadedField, hosts: Sequence[HostObject], config: "ConfigValues"
+        self,
+        field: LoadedField,
+        hosts: Optional[HostDetectionResult],
+        config: "ConfigValues",
     ) -> TargetDetectionResult:
         ...
 
@@ -105,8 +106,8 @@ class TargetClassifier(Protocol):
     def classify(
         self,
         field: LoadedField,
-        hosts: Sequence[HostObject],
-        targets: Sequence[TargetObject],
+        hosts: Optional[HostDetectionResult],
+        targets: TargetDetectionResult,
         config: "ConfigValues",
     ) -> TargetClassificationResult:
         ...
@@ -118,9 +119,8 @@ class HostTargetAssociator(Protocol):
     def associate(
         self,
         field: LoadedField,
-        hosts: Sequence[HostObject],
-        border_hosts: Sequence[HostObject],
-        targets: Sequence[TargetObject],
+        hosts: HostDetectionResult,
+        targets: TargetClassificationResult,
         config: "ConfigValues",
     ) -> AssociationResult:
         ...
@@ -129,7 +129,7 @@ class HostTargetAssociator(Protocol):
 class CountPolicy(Protocol):
     strategy_id: str
 
-    def compute(self, result: Any, config: "ConfigValues") -> FieldStats:
+    def compute(self, result: AssociationResult, config: "ConfigValues") -> FieldStats:
         ...
 
 

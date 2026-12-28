@@ -1,4 +1,4 @@
-"""Public headless API of biocounter core."""
+"""Public headless API of Biocounter core."""
 
 from .config import (
     ConfigFieldSpec,
@@ -12,6 +12,7 @@ from .config import (
 from .contracts import (
     ChannelSpec,
     ClassSpec,
+    CountPolicy,
     CountSpec,
     DiagnosticSpec,
     HostDetector,
@@ -23,12 +24,7 @@ from .contracts import (
     TargetClassifier,
     TargetDetector,
 )
-from .detection.nuclei import (
-    NucleiParams,
-    estimate_background_and_illumination,
-    extract_border_nuclei,
-    segment_nuclei,
-)
+from .detection.nuclei import estimate_background_and_illumination
 from .errors import (
     BiocounterError,
     ConfigError,
@@ -36,14 +32,7 @@ from .errors import (
     ProfileContractError,
     StageError,
 )
-from .geometry import (
-    center_in_region,
-    compact_polygon,
-    edge_distance,
-    field_shape,
-    rasterize_nuclei_labels,
-    rasterize_polygon_crop,
-)
+from .geometry import compact_polygon, rasterize_nuclei_labels
 from .io import (
     load_rgb_image,
     make_merged_rgb,
@@ -64,10 +53,21 @@ from .models import (
     TargetDetectionResult,
     TargetObject,
 )
-from .storage import pack_label_map, unpack_label_map
+from .pipeline import (
+    BatchProgress,
+    BatchResult,
+    FieldFailure,
+    ImageAnalysisResult,
+    StageDetections,
+    analyze_image_set,
+    detect_image_stages,
+    run_batch,
+)
 
 __all__ = [
     "AssociationResult",
+    "BatchProgress",
+    "BatchResult",
     "BiocounterError",
     "ChannelSpec",
     "ClassSpec",
@@ -76,22 +76,25 @@ __all__ = [
     "ConfigGroupSpec",
     "ConfigSchema",
     "ConfigValues",
+    "CountPolicy",
     "CountSpec",
     "DiagnosticSpec",
+    "FieldFailure",
     "FieldStats",
     "Geometry",
     "HostDetectionResult",
     "HostDetector",
     "HostObject",
     "HostTargetAssociator",
+    "ImageAnalysisResult",
     "ImageSet",
     "InputError",
     "LoadedField",
     "MetadataFieldSpec",
-    "NucleiParams",
     "Profile",
     "ProfileContractError",
     "Provenance",
+    "StageDetections",
     "StageDiagnostics",
     "StageError",
     "StageSpec",
@@ -101,22 +104,17 @@ __all__ = [
     "TargetDetector",
     "TargetObject",
     "TargetClassifier",
-    "center_in_region",
+    "analyze_image_set",
     "changed_stages",
     "compact_polygon",
-    "edge_distance",
+    "detect_image_stages",
     "estimate_background_and_illumination",
-    "extract_border_nuclei",
-    "field_shape",
     "load_config_file",
     "load_rgb_image",
     "make_merged_rgb",
-    "pack_label_map",
     "rasterize_nuclei_labels",
-    "rasterize_polygon_crop",
     "read_microscope_metadata",
+    "run_batch",
     "save_config_file",
-    "segment_nuclei",
-    "unpack_label_map",
     "validate_image_shapes",
 ]

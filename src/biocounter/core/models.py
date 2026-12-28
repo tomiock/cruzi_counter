@@ -454,10 +454,6 @@ class FieldStats:
             return values[name]
         raise AttributeError(name)
 
-    @property
-    def per_cell_ama_counts(self) -> dict[int, int]:
-        return self.per_host_counts
-
     def to_dict(self) -> dict[str, Any]:
         return {
             "values": dict(self.values),

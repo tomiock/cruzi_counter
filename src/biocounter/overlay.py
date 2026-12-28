@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from . import palette
-from .associate import ImageStats
+from .core.models import FieldStats
 from .core.models import HostObject, TargetObject
 
 
@@ -46,7 +46,7 @@ def render_overlay(
     base_rgb: np.ndarray,
     nuclei: list[HostObject],
     parasites: list[TargetObject],
-    stats: ImageStats,
+    stats: FieldStats,
     show_links: bool = True,
     show_numbers: bool = True,
     show_hud: bool = True,
@@ -77,7 +77,7 @@ def render_overlay(
     for n in nuclei:
         cx, cy = int(round(n.x)), int(round(n.y))
         r = max(int(round(palette.NUCLEUS_MIN_RADIUS)), int(round(n.equiv_radius)))
-        ama_count = stats.per_cell_ama_counts.get(n.id, 0)
+        ama_count = stats.per_host_counts.get(n.id, 0)
 
         if ama_count > 0:
             if ama_count == 1:

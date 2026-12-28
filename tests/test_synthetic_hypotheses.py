@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 import pytest
 
-from biocounter.associate import associate_parasites_to_cells
+from biocounter.profiles.tcruzi.association import associate_parasites_to_cells
 from _config_helpers import make_config
 from biocounter.profiles.tcruzi.detection.nuclei import (
     extract_border_nuclei,

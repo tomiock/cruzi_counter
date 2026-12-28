@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Literal
+from typing import Literal, Optional
 
 import numpy as np
 
@@ -15,6 +15,7 @@ from ....core.detection.parasites import (
 )
 from ....core.errors import InputError
 from ....core.models import (
+    HostDetectionResult,
     LoadedField,
     StageDiagnostics,
     TargetClassificationResult,
@@ -202,7 +203,7 @@ class TcruziTargetDetector:
     strategy_id = DETECTOR_STRATEGY_ID
 
     def detect(
-        self, field: LoadedField, hosts, config: ConfigValues
+        self, field: LoadedField, hosts: Optional[HostDetectionResult], config: ConfigValues
     ) -> TargetDetectionResult:
         image = field.channels.get("ch2")
         if image is None:
@@ -222,20 +223,19 @@ class TcruziTargetClassifier:
     strategy_id = CLASSIFIER_STRATEGY_ID
 
     def classify(
-        self, field: LoadedField, hosts, targets, config: ConfigValues
+        self,
+        field: LoadedField,
+        hosts: Optional[HostDetectionResult],
+        targets: TargetDetectionResult,
+        config: ConfigValues,
     ) -> TargetClassificationResult:
         result, diag = classify_targets(
-            target_detection_result_targets(targets),
+            targets.targets,
             target_classification_params(config),
             stage_id=CLASSIFICATION_STAGE_ID,
             return_diagnostics=True,
         )
         return TargetClassificationResult(targets=result, diagnostics=diag)
-
-
-def target_detection_result_targets(targets) -> list[TargetObject]:
-    target_list = getattr(targets, "targets", targets)
-    return list(target_list)
 
 
 TARGET_DETECTOR = TcruziTargetDetector()

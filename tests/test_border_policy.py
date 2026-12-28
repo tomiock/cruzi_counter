@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
-from biocounter.associate import (
+from biocounter.profiles.tcruzi.association import (
     BORDER_FALLBACK_WARNING,
     associate_parasites_to_cells,
 )
@@ -151,8 +151,8 @@ def test_m_far_primary_excludes_out_border_cell_without_extracellular():
     assert result.stats.n_extracellular == 0
     assert result.stats.n_cells_total == 1
     assert result.stats.n_cells_infected == 1
-    assert result.stats.per_cell_ama_counts == {1: 1}
-    assert sum(result.stats.per_cell_ama_counts.values()) == result.stats.n_amas
+    assert result.stats.per_host_counts == {1: 1}
+    assert sum(result.stats.per_host_counts.values()) == result.stats.n_amas
 
     # Recompute from persisted labels is idempotent.
     before = _snapshot(result)
@@ -232,7 +232,7 @@ def test_geometric_2px_fallback_marks_uncertain_and_excludes_sliver():
     assert stats.n_extracellular == 0
     assert stats.n_cells_total == 1
     assert stats.n_cells_infected == 0
-    assert sum(stats.per_cell_ama_counts.values()) == stats.n_amas
+    assert sum(stats.per_host_counts.values()) == stats.n_amas
 
 
 def test_geometric_2px_fallback_revives_qualifying_border_blocker():
@@ -279,8 +279,8 @@ def test_geometric_2px_fallback_revives_qualifying_border_blocker():
     assert stats.n_cells_total == 1
     assert stats.n_cells_infected == 1
     assert stats.n_cells_1_ama == 1
-    assert stats.per_cell_ama_counts == {-1: 1}
-    assert sum(stats.per_cell_ama_counts.values()) == stats.n_amas
+    assert stats.per_host_counts == {-1: 1}
+    assert sum(stats.per_host_counts.values()) == stats.n_amas
 
     result = ImageAnalysisResult(
         sample_id="synthetic/geometric-revived",

@@ -40,7 +40,7 @@ from PIL import Image
 from biocounter.core.config import ConfigValues
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.export_excel import export_to_excel
-from biocounter.core.models import HostObject, ImageSet, TargetObject
+from biocounter.core.models import FieldStats, HostObject, ImageSet, TargetObject
 from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
 from biocounter.review_state import ReviewState
 
@@ -87,6 +87,16 @@ def _canon_dataclass(obj: Any) -> dict:
     return _json_safe(
         {field.name: getattr(obj, field.name) for field in dataclass_fields(obj)}
     )
+
+
+def _canon_stats(obj: Any) -> dict:
+    if isinstance(obj, FieldStats):
+        flat = dict(obj.values)
+        flat["per_cell_ama_counts"] = {
+            str(key): value for key, value in obj.per_host_counts.items()
+        }
+        return _json_safe(flat)
+    return _canon_dataclass(obj)
 
 
 def _canon_host(obj: Any) -> dict:
@@ -162,7 +172,7 @@ def _canonical_result(result: ImageAnalysisResult) -> dict:
         "nuclei": [_canon_host(n) for n in result.nuclei],
         "border_nuclei": [_canon_host(n) for n in result.border_nuclei],
         "parasites": [_canon_target(p) for p in result.parasites],
-        "stats": _canon_dataclass(result.stats),
+        "stats": _canon_stats(result.stats),
         "reviewed": bool(result.reviewed),
         "r_mem_px": float(result.r_mem_px),
         "reference_info": _json_safe(dict(result.reference_info)),
