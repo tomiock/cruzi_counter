@@ -12,12 +12,13 @@ from PIL import Image
 
 from biocounter.associate import ImageStats, associate_parasites_to_cells
 from _config_helpers import make_config
-from _model_helpers import make_host
+from _model_helpers import make_host, make_target
 from biocounter.profiles.tcruzi.detection.nuclei import (
     extract_border_nuclei,
     segment_nuclei,
 )
-from biocounter.parasites import ParasiteDetection, detect_parasites
+from biocounter.core.models import TargetObject
+from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
 from biocounter.pipeline import ImageAnalysisResult
 
 _BENCHMARK_PATH = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_gt.py"
@@ -85,7 +86,7 @@ def test_stage_diagnostics_are_optional_and_populated():
     assert p_diag.n_clusters >= 1
     assert p_diag.ms >= 0.0
 
-    assert "n_collapse" in p_diag.to_dict()
+    assert "n_collapse" in p_diag.counts
 
 
 def test_association_diagnostics_report_border_and_range_reasons():
@@ -110,15 +111,15 @@ def test_association_diagnostics_report_border_and_range_reasons():
         touches_border=True,
     )
     parasites = [
-        ParasiteDetection(
+        make_target(
             id=1, x=40.0, y=200.0, kind="amastigote", core_area=40,
             peak_intensity=100.0, tail_length=5.0, aspect_ratio=1.1, solidity=0.9,
         ),
-        ParasiteDetection(
+        make_target(
             id=2, x=380.0, y=200.0, kind="amastigote", core_area=40,
             peak_intensity=100.0, tail_length=5.0, aspect_ratio=1.1, solidity=0.9,
         ),
-        ParasiteDetection(
+        make_target(
             id=3, x=220.0, y=200.0, kind="amastigote", core_area=40,
             peak_intensity=100.0, tail_length=5.0, aspect_ratio=1.1, solidity=0.9,
         ),
@@ -279,7 +280,7 @@ def test_benchmark_fail_over_exits_nonzero_for_sabotaged_detector(tmp_path: Path
     def sabotaged_detect(ch2, cfg):
         detections = real_detect(ch2, cfg)
         fake = [
-            ParasiteDetection(
+            make_target(
                 id=0,
                 x=1.0,
                 y=1.0,

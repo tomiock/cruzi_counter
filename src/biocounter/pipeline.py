@@ -18,12 +18,12 @@ from .core.storage import pack_label_map, unpack_label_map
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .export_excel import export_to_excel
 from .core.io import load_rgb_image, make_merged_rgb, validate_image_shapes
-from .core.models import HostObject, ImageSet
+from .core.models import HostObject, ImageSet, TargetObject
 from .profiles.tcruzi.detection.nuclei import extract_border_nuclei, segment_nuclei
 from .profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
 from .core.geometry import rasterize_nuclei_labels
 from .overlay import render_overlay
-from .parasites import ParasiteDetection, detect_parasites
+from .profiles.tcruzi.detection.parasites import detect_parasites
 from .review_state import ReviewState
 
 
@@ -40,7 +40,7 @@ class ImageAnalysisResult:
     ch2_path: Path
     ch4_path: Optional[Path]
     nuclei: list[HostObject] = field(default_factory=list)
-    parasites: list[ParasiteDetection] = field(default_factory=list)
+    parasites: list[TargetObject] = field(default_factory=list)
     border_nuclei: list[HostObject] = field(default_factory=list)
     stats: ImageStats = field(
         default_factory=lambda: compute_stats([], [])
@@ -244,7 +244,7 @@ class ImageAnalysisResult:
             )
         nuclei = [HostObject.from_dict(x) for x in d.get("nuclei", [])]
         border_nuclei = [HostObject.from_dict(x) for x in d.get("border_nuclei", [])]
-        parasites = [ParasiteDetection.from_dict(x) for x in d.get("parasites", [])]
+        parasites = [TargetObject.from_dict(x) for x in d.get("parasites", [])]
         label_map = d.get("label_map")
         nuclei_labels = unpack_label_map(label_map) if label_map is not None else None
         image_height = int(d.get("image_height", 0) or 0)
@@ -403,7 +403,7 @@ class StageDetections:
     nuclei: Optional[list[HostObject]] = None
     border_nuclei: Optional[list[HostObject]] = None
     nuclei_labels: Optional[np.ndarray] = None
-    parasites: Optional[list[ParasiteDetection]] = None
+    parasites: Optional[list[TargetObject]] = None
     image_shape: Optional[tuple[int, int]] = None
 
 

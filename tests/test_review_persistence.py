@@ -13,9 +13,9 @@ from biocounter import export_excel
 from _config_helpers import make_config
 from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.export_excel import _overlay_inputs
-from _model_helpers import make_host
+from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
-from biocounter.parasites import ParasiteDetection
+from biocounter.core.models import TargetObject
 from biocounter.pipeline import (
     SESSION_VERSION,
     ImageAnalysisResult,
@@ -46,7 +46,7 @@ def _parasite(
     owner: int | None = None,
     manual: bool = False,
 ):
-    return ParasiteDetection(
+    return make_target(
         id=int(parasite_id),
         x=float(x),
         y=float(y),

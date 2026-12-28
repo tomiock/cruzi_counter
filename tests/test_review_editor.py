@@ -34,10 +34,9 @@ import biocounter.review_editor as review_editor_module
 from biocounter import palette
 from biocounter.associate import compute_stats
 from _config_helpers import make_config
-from _model_helpers import make_host
+from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
-from biocounter.core.models import HostObject
-from biocounter.parasites import ParasiteDetection
+from biocounter.core.models import HostObject, TargetObject
 from biocounter.pipeline import ImageAnalysisResult, SessionData, StageDetections
 from biocounter.gui import BiocounterMainWindow
 from biocounter.review_canvas import ContourCanvas
@@ -78,8 +77,8 @@ def _parasite(
     y: float,
     kind: str = "amastigote",
     owner: int | None = None,
-) -> ParasiteDetection:
-    return ParasiteDetection(
+) -> TargetObject:
+    return make_target(
         id=pid,
         x=float(x),
         y=float(y),

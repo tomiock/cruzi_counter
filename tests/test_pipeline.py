@@ -24,7 +24,7 @@ from biocounter.gui import BiocounterMainWindow
 from biocounter.profiles.tcruzi.io import discover_image_sets
 from _model_helpers import make_host
 from biocounter.profiles.tcruzi.detection.nuclei import segment_nuclei
-from biocounter.parasites import detect_parasites
+from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
 from biocounter.core.storage import unpack_label_map
 from biocounter.pipeline import (
     ImageAnalysisResult,

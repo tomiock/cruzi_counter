@@ -32,8 +32,7 @@ from .core.geometry import (
     rasterize_polygon_crop,
 )
 from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .core.models import Geometry, HostObject
-from .parasites import ParasiteDetection
+from .core.models import Geometry, HostObject, TargetObject
 
 _SELECTION_KINDS = ("nucleus", "parasite")
 _RECLASSIFY_KINDS = {
@@ -342,7 +341,7 @@ class ReviewState:
 
     @classmethod
     def from_unreviewed(
-        cls, config: ConfigValues, parasites: list[ParasiteDetection]
+        cls, config: ConfigValues, parasites: list[TargetObject]
     ) -> ReviewState:
         """Import legacy manual links before the first review edit."""
         return cls(
@@ -683,7 +682,7 @@ class ReviewState:
             raise ValueError(f"Border blocker #{nucleus_id} not found.")
         raise ValueError(f"Nucleus #{nucleus_id} not found.")
 
-    def _find_parasite(self, result: Any, parasite_id: int) -> ParasiteDetection:
+    def _find_parasite(self, result: Any, parasite_id: int) -> TargetObject:
         for parasite in result.parasites:
             if int(parasite.id) == int(parasite_id):
                 return parasite
@@ -701,7 +700,7 @@ class ReviewState:
             return kind, object_id, self._find_nucleus(result, object_id)
         return kind, object_id, self._find_parasite(result, object_id)
 
-    def _parasite_locked(self, parasite: ParasiteDetection) -> bool:
+    def _parasite_locked(self, parasite: TargetObject) -> bool:
         return (
             int(parasite.id) in self.locked_parasites
             or parasite.assigned_cell_id in self.locked_nuclei
@@ -768,7 +767,7 @@ class ReviewState:
         return new_id
 
     def _ensure_parasite_editable(
-        self, parasite: ParasiteDetection, action: str
+        self, parasite: TargetObject, action: str
     ) -> None:
         if int(parasite.id) in self.discarded_parasites:
             raise ValueError(
@@ -1097,17 +1096,17 @@ class ReviewState:
     def _add_parasite(self, result: Any, kind: str, payload: Any) -> bool:
         x, y = _normalize_point(payload)
         parasite_id = self._new_parasite_id(result)
-        parasite = ParasiteDetection(
+        parasite = TargetObject(
             id=parasite_id,
-            x=x,
-            y=y,
-            kind=kind,  # type: ignore[arg-type]
-            core_area=0,
-            peak_intensity=0.0,
-            tail_length=0.0,
-            aspect_ratio=1.0,
-            solidity=1.0,
-            assigned_cell_id=None,
+            geometry=Geometry(
+                x=x,
+                y=y,
+                area=0,
+                solidity=1.0,
+                peak_intensity=0.0,
+            ),
+            class_id=kind,
+            measurements={"tail_length": 0.0, "aspect_ratio": 1.0},
             manual=True,
         )
         self._manual_kind_ids.add(parasite_id)
@@ -1588,17 +1587,17 @@ class ReviewState:
         nuclei_by_id = {int(n.id): n for n in result.nuclei}
         blockers_by_id = {int(b.id): b for b in result.border_nuclei}
 
-        def set_normal(parasite: ParasiteDetection) -> None:
+        def set_normal(parasite: TargetObject) -> None:
             parasite.count_state = None
             parasite.membrane_unknown = False
             parasite.border_uncertain_reason = None
 
-        def set_excluded_manual(parasite: ParasiteDetection) -> None:
+        def set_excluded_manual(parasite: TargetObject) -> None:
             parasite.count_state = "excluded_manual"
             parasite.membrane_unknown = False
             parasite.border_uncertain_reason = None
 
-        def set_unassigned(parasite: ParasiteDetection) -> None:
+        def set_unassigned(parasite: TargetObject) -> None:
             parasite.count_state = "unassigned_manual"
             parasite.membrane_unknown = False
             parasite.border_uncertain_reason = None
@@ -1708,7 +1707,7 @@ class ReviewState:
                 clone.border_state = effective_border_state(blocker)
             shadow_borders.append(clone)
 
-        shadow_parasites: list[ParasiteDetection] = []
+        shadow_parasites: list[TargetObject] = []
         for parasite in result.parasites:
             parasite_id = int(parasite.id)
             if parasite_id in self.discarded_parasites:
@@ -2499,7 +2498,7 @@ class ReviewState:
         self,
         result: Any,
         new_cfg: ConfigValues,
-        fresh_parasites: list[ParasiteDetection],
+        fresh_parasites: list[TargetObject],
         region: Optional[np.ndarray] = None,
     ) -> None:
         protected_ids = self._protected_parasite_ids(result)
@@ -2554,7 +2553,7 @@ class ReviewState:
             int(self._next_parasite_id),
             max((int(p.id) for p in result.parasites if int(p.id) > 0), default=0) + 1,
         )
-        added_parasites: list[ParasiteDetection] = []
+        added_parasites: list[TargetObject] = []
         for cand in fresh_parasites:
             fx, fy = float(cand.x), float(cand.y)
             if region is not None and not center_in_region(
@@ -2584,7 +2583,7 @@ class ReviewState:
         fresh_nuclei: Optional[list[HostObject]] = None,
         fresh_border_nuclei: Optional[list[HostObject]] = None,
         fresh_nuclei_labels: Optional[np.ndarray] = None,
-        fresh_parasites: Optional[list[ParasiteDetection]] = None,
+        fresh_parasites: Optional[list[TargetObject]] = None,
         image_shape: Optional[tuple[int, int]] = None,
         region: Optional[np.ndarray] = None,
     ):

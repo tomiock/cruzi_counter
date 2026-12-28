@@ -19,7 +19,7 @@ from biocounter.profiles.tcruzi.detection.nuclei import (
     extract_border_nuclei,
     segment_nuclei,
 )
-from biocounter.parasites import detect_parasites
+from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
 from biocounter.pipeline import ImageAnalysisResult
 
 

@@ -29,7 +29,7 @@ from biocounter.profiles.tcruzi.detection.nuclei import (
     segment_nuclei,
 )
 from biocounter.overlay import render_overlay
-from biocounter.parasites import detect_parasites
+from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
 
 
 _GT_FIELDS = ("cells", "amas", "tripos", "infected_cells")

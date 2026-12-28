@@ -7,7 +7,7 @@ and intentionally live outside this shared specification.
 
 from __future__ import annotations
 
-from .parasites import ParasiteDetection
+from .core.models import TargetObject
 
 RGB = tuple[int, int, int]
 
@@ -65,6 +65,6 @@ def format_nucleus_label(nucleus_id: int, ama_count: int) -> str:
     return f"{nucleus_id}" if ama_count == 0 else f"{nucleus_id} ({ama_count})"
 
 
-def should_show_uncertain_ring(parasite: ParasiteDetection) -> bool:
+def should_show_uncertain_ring(parasite: TargetObject) -> bool:
     """Uncertain rings only mark algorithm-flagged, non-manual parasites."""
     return bool(parasite.uncertain and not parasite.manual)

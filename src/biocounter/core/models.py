@@ -364,6 +364,79 @@ class TargetObject:
         else:
             self.measurements.pop("membrane_unknown", None)
 
+    def move_to(self, x: float, y: float) -> None:
+        new_x = float(x)
+        new_y = float(y)
+        dx = new_x - float(self.x)
+        dy = new_y - float(self.y)
+        self.geometry.x = new_x
+        self.geometry.y = new_y
+        if self.geometry.contour_xy is not None:
+            self.geometry.contour_xy = [
+                (float(px) + dx, float(py) + dy) for px, py in self.geometry.contour_xy
+            ]
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "id": self.id,
+            "x": float(self.x),
+            "y": float(self.y),
+            "kind": self.class_id,
+            "core_area": int(self.core_area),
+            "peak_intensity": float(self.peak_intensity),
+            "tail_length": float(self.tail_length),
+            "aspect_ratio": float(self.aspect_ratio),
+            "solidity": float(self.solidity),
+            "in_cluster": bool(self.in_cluster),
+            "assigned_cell_id": self.host_id,
+            "distance_to_nucleus": (
+                None if self.distance_to_host is None else float(self.distance_to_host)
+            ),
+            "uncertain": bool(self.uncertain),
+            "manual": bool(self.manual),
+        }
+        if self.count_state is not None:
+            payload["count_state"] = self.count_state
+        if self.uncertainty_reason is not None:
+            payload["border_uncertain_reason"] = self.uncertainty_reason
+        if self.membrane_unknown:
+            payload["membrane_unknown"] = True
+        return payload
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "TargetObject":
+        kind = d["kind"]
+        if kind is not None and not isinstance(kind, str):
+            raise ValueError(f"Invalid target class {kind!r}; expected str or None")
+        measurements: dict[str, float] = {
+            "tail_length": float(d.get("tail_length", 8.0)),
+            "aspect_ratio": float(d.get("aspect_ratio", 1.2)),
+        }
+        if bool(d.get("in_cluster", False)):
+            measurements["in_cluster"] = 1.0
+        geom = Geometry(
+            x=float(d["x"]),
+            y=float(d["y"]),
+            area=int(d.get("core_area", 40)),
+            solidity=float(d.get("solidity", 0.9)),
+            peak_intensity=float(d.get("peak_intensity", 80.0)),
+        )
+        target = cls(
+            id=int(d["id"]),
+            geometry=geom,
+            class_id=kind,
+            host_id=d.get("assigned_cell_id"),
+            distance_to_host=d.get("distance_to_nucleus"),
+            manual=bool(d.get("manual", False)),
+            uncertain=bool(d.get("uncertain", False)),
+            uncertainty_reason=d.get("border_uncertain_reason"),
+            measurements=measurements,
+            count_state=d.get("count_state"),
+        )
+        if bool(d.get("membrane_unknown", False)):
+            target.membrane_unknown = True
+        return target
+
 
 @dataclass
 class FieldStats:

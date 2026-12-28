@@ -18,12 +18,13 @@ from biocounter.associate import (
 from _config_helpers import config_from_dict, load_config, make_config, save_config
 from biocounter.core.io import load_rgb_image, make_merged_rgb, validate_image_shapes
 from biocounter.profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
-from _model_helpers import make_host
+from _model_helpers import make_host, make_target
 from biocounter.profiles.tcruzi.detection.nuclei import (
     extract_border_nuclei,
     segment_nuclei,
 )
-from biocounter.parasites import ParasiteDetection, detect_parasites
+from biocounter.core.models import TargetObject
+from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
 from biocounter.pipeline import (
     ImageAnalysisResult,
     SessionData,
@@ -187,7 +188,7 @@ def _make_border_fixture(tmp_path: Path):
 def test_associate_fallback_uses_border_nuclei_blockers():
     interior = make_host(1, 150.0, 150.0, 1963, 40.0, 1.0, 50.0)
     border = make_host(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
-    p = ParasiteDetection(1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
+    p = make_target(1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
 
     cfg = make_config()
     # Without border blockers, the interior cell owns the parasite (distance 80 <= 95).
@@ -195,7 +196,7 @@ def test_associate_fallback_uses_border_nuclei_blockers():
     assert p.kind == "amastigote"
     assert p.assigned_cell_id == 1
 
-    p2 = ParasiteDetection(1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
+    p2 = make_target(1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
     stats = associate_parasites_to_cells([interior], [p2], cfg, border_nuclei=[border])
     assert p2.kind == "amastigote"
     assert p2.assigned_cell_id == -1
@@ -280,10 +281,10 @@ def test_distance_to_nucleus_border_helper():
 
 def test_compute_stats_orphan_amastigotes_do_not_inflate_counts():
     n1 = make_host(1, 100.0, 100.0, 1963, 25.0, 1.0, 50.0)
-    valid_ama = ParasiteDetection(1, 100.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, assigned_cell_id=1)
-    orphan_ama = ParasiteDetection(2, 10.0, 10.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, assigned_cell_id=99)
-    unassigned_ama = ParasiteDetection(3, 10.0, 10.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
-    tripo = ParasiteDetection(4, 10.0, 10.0, "trypomastigote", 40, 200.0, 30.0, 3.0, 0.7)
+    valid_ama = make_target(1, 100.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, assigned_cell_id=1)
+    orphan_ama = make_target(2, 10.0, 10.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, assigned_cell_id=99)
+    unassigned_ama = make_target(3, 10.0, 10.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
+    tripo = make_target(4, 10.0, 10.0, "trypomastigote", 40, 200.0, 30.0, 3.0, 0.7)
 
     stats = compute_stats([n1], [valid_ama, orphan_ama, unassigned_ama, tripo])
 
@@ -302,27 +303,27 @@ def test_associate_manual_link_and_orphan_invariants():
     cfg = make_config(max_cytoplasm_distance_px=10.0, require_near_nucleus_for_infection=True)
 
     # Explicit manual link to a valid cell is preserved and distance is recomputed.
-    far_manual = ParasiteDetection(
+    far_manual = make_target(
         1, 200.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         assigned_cell_id=2, manual=True,
     )
     # Manual amastigote with no valid locked cell, far from every nucleus -> extracellular.
-    loose_far_manual = ParasiteDetection(
+    loose_far_manual = make_target(
         2, 200.0, 220.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         assigned_cell_id=None, manual=True,
     )
     # Manual amastigote whose locked nucleus was deleted, but sitting near cell 1 -> cell 1.
-    deleted_owner = ParasiteDetection(
+    deleted_owner = make_target(
         3, 125.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         assigned_cell_id=99, manual=True,
     )
     # Manual amastigote with no link, near cell 1 -> assigned to cell 1.
-    loose_near = ParasiteDetection(
+    loose_near = make_target(
         4, 90.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         manual=True,
     )
     # Manual extracellular stays extracellular with no cell.
-    manual_extra = ParasiteDetection(
+    manual_extra = make_target(
         5, 100.0, 100.0, "extracellular", 40, 200.0, 5.0, 1.0, 0.95,
         assigned_cell_id=1, manual=True,
     )
@@ -359,7 +360,7 @@ def test_associate_manual_link_and_orphan_invariants():
 def test_associate_manual_unlinked_amastigote_near_border_cell_is_excluded_border():
     interior = make_host(1, 150.0, 150.0, 1963, 25.0, 1.0, 50.0)
     border = make_host(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
-    p = ParasiteDetection(
+    p = make_target(
         1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, manual=True,
     )
     associate_parasites_to_cells([interior], [p], make_config(), border_nuclei=[border])
@@ -375,19 +376,19 @@ def test_associate_auto_assignment_clears_manual_flag_but_keeps_explicit_links()
         max_cytoplasm_distance_px=10.0, require_near_nucleus_for_infection=True
     )
 
-    locked = ParasiteDetection(
+    locked = make_target(
         1, 180.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         assigned_cell_id=2, manual=True,
     )
-    unlinked_near = ParasiteDetection(
+    unlinked_near = make_target(
         2, 95.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         assigned_cell_id=None, manual=True,
     )
-    unlinked_far = ParasiteDetection(
+    unlinked_far = make_target(
         3, 200.0, 220.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         assigned_cell_id=None, manual=True,
     )
-    deleted_owner = ParasiteDetection(
+    deleted_owner = make_target(
         4, 125.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         assigned_cell_id=99, manual=True,
     )
@@ -472,7 +473,7 @@ def test_palette_contract_and_helpers():
     assert format_nucleus_label(3, 2) == "3 (2)"
     assert format_nucleus_label(12, 1) == "12 (1)"
 
-    p = ParasiteDetection(1, 30.0, 30.0, "extracellular", 40, 200.0, 5.0, 1.0, 0.95, uncertain=True)
+    p = make_target(1, 30.0, 30.0, "extracellular", 40, 200.0, 5.0, 1.0, 0.95, uncertain=True)
     assert should_show_uncertain_ring(p) is True
     p.manual = True
     assert should_show_uncertain_ring(p) is False
@@ -483,7 +484,7 @@ def test_palette_contract_and_helpers():
 
 def test_overlay_uncertain_ring_is_dashed_and_skips_manual():
     base = np.zeros((60, 60, 3), dtype=np.uint8)
-    p = ParasiteDetection(1, 30.0, 30.0, "extracellular", 40, 200.0, 5.0, 1.0, 0.95, uncertain=True)
+    p = make_target(1, 30.0, 30.0, "extracellular", 40, 200.0, 5.0, 1.0, 0.95, uncertain=True)
     stats = compute_stats([], [p])
     canvas = render_overlay(
         base, [], [p], stats, show_links=False, show_numbers=False, show_hud=False
@@ -848,15 +849,17 @@ def test_image_analysis_result_from_dict_names_missing_required_keys():
     assert "sample_id" in msg and "ch2_path" in msg
 
 
-def test_parasite_from_dict_validates_kind():
+def test_parasite_from_dict_preserves_or_validates_class_field():
     base = {"id": 1, "x": 1.0, "y": 2.0, "kind": "amastigote"}
     for kind in ("amastigote", "trypomastigote", "extracellular"):
         base["kind"] = kind
-        assert ParasiteDetection.from_dict(base).kind == kind
+        assert TargetObject.from_dict(base).kind == kind
 
     base["kind"] = "amasitote"
-    with pytest.raises(ValueError, match="amasitote"):
-        ParasiteDetection.from_dict(base)
+    assert TargetObject.from_dict(base).class_id == "amasitote"
+    base["kind"] = 123
+    with pytest.raises(ValueError, match="Invalid target class"):
+        TargetObject.from_dict(base)
 
 
 def test_config_roundtrip_unknown_keys_and_atomic_save(tmp_path: Path):

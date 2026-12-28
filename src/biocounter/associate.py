@@ -13,8 +13,7 @@ from skimage.measure import regionprops
 
 from .core.config import ConfigValues
 from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .core.models import Geometry, HostObject
-from .parasites import ParasiteDetection
+from .core.models import Geometry, HostObject, TargetObject
 
 BORDER_FALLBACK_WARNING = "M_far without reference: geometric 2 px cut"
 BORDER_UNCERTAIN_REASON = "geometric_2px_no_reference"
@@ -236,7 +235,7 @@ def _prepare_owner_labels(
 
 def _reference_margin(
     nuclei: list[HostObject],
-    parasites: list[ParasiteDetection],
+    parasites: list[TargetObject],
     cfg: ConfigValues,
     image_shape: Optional[tuple[int, int]],
 ) -> tuple[float, dict, str, bool, Optional[str]]:
@@ -342,7 +341,7 @@ def _nearest_by_circle(
 
 def associate_parasites_to_cells(
     nuclei: list[HostObject],
-    parasites: list[ParasiteDetection],
+    parasites: list[TargetObject],
     config: ConfigValues | None = None,
     nuclei_labels: Optional[np.ndarray] = None,
     border_nuclei: Optional[list[HostObject]] = None,
@@ -535,7 +534,7 @@ def associate_parasites_to_cells(
 
 def compute_stats(
     nuclei: list[HostObject],
-    parasites: list[ParasiteDetection],
+    parasites: list[TargetObject],
     border_nuclei: Optional[list[HostObject]] = None,
 ) -> ImageStats:
     """Compute Ana-template counts from current detections and border states.

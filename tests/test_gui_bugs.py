@@ -30,10 +30,9 @@ from biocounter.gui import (
 )
 from biocounter.core.models import ImageSet
 from biocounter.profiles.tcruzi.io import discover_image_sets
-from _model_helpers import make_host
+from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
-from biocounter.core.models import HostObject
-from biocounter.parasites import ParasiteDetection
+from biocounter.core.models import HostObject, TargetObject
 from biocounter.pipeline import (
     ImageAnalysisResult,
     SessionData,
@@ -120,8 +119,8 @@ def _ama(
     y: float,
     assigned: int | None = None,
     manual: bool = False,
-) -> ParasiteDetection:
-    return ParasiteDetection(
+) -> TargetObject:
+    return make_target(
         id=pid,
         x=x,
         y=y,
@@ -142,7 +141,7 @@ def _make_result(
     tmp_path: Path,
     name: str = "sample",
     nuclei: list[HostObject] | None = None,
-    parasites: list[ParasiteDetection] | None = None,
+    parasites: list[TargetObject] | None = None,
     border_nuclei: list[HostObject] | None = None,
     reviewed: bool = False,
     image_shape: tuple[int, int] | None = None,

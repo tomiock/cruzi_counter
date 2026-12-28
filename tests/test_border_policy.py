@@ -14,9 +14,9 @@ from biocounter.associate import (
     associate_parasites_to_cells,
 )
 from _config_helpers import make_config
-from _model_helpers import make_host
+from _model_helpers import make_host, make_target
 from biocounter.profiles.tcruzi.detection.nuclei import extract_border_nuclei
-from biocounter.parasites import ParasiteDetection
+from biocounter.core.models import TargetObject
 from biocounter.pipeline import ImageAnalysisResult, SessionData
 
 
@@ -24,8 +24,8 @@ def _disk_label(labels: np.ndarray, cx: int, cy: int, radius: int, value: int) -
     cv2.circle(labels, (cx, cy), radius, value, thickness=-1)
 
 
-def _parasite(pid: int, x: float, y: float, **kwargs) -> ParasiteDetection:
-    return ParasiteDetection(
+def _parasite(pid: int, x: float, y: float, **kwargs) -> TargetObject:
+    return make_target(
         id=pid,
         x=x,
         y=y,
