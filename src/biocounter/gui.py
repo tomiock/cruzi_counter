@@ -118,7 +118,7 @@ class ExcelExportWorker(QThread):
             self.failed.emit(str(exc))
 
 
-class CruziMainWindow(QMainWindow):
+class BiocounterMainWindow(QMainWindow):
     """Batch analysis workspace hosting the shared ReviewEditor."""
 
     def __init__(
@@ -128,7 +128,7 @@ class CruziMainWindow(QMainWindow):
         autosave_dir: Optional[Path] = None,
     ):
         super().__init__()
-        self.setWindowTitle("Cruzi Counter — T. cruzi Infection Analyzer")
+        self.setWindowTitle("Biocounter — T. cruzi Infection Analyzer")
         self.resize(1460, 900)
 
         self.config = DetectionConfig()
@@ -138,7 +138,7 @@ class CruziMainWindow(QMainWindow):
         self._session_path: Optional[Path] = None
         self._dirty: bool = False
         self._autosave_dir: Optional[Path] = Path(autosave_dir) if autosave_dir else None
-        self._settings = settings if settings is not None else QSettings("CruziCounter", "CruziCounter")
+        self._settings = settings if settings is not None else QSettings("Biocounter", "Biocounter")
         self._theme: str = str(self._settings.value("theme", "dark"))
         if self._theme not in ("dark", "light"):
             self._theme = "dark"
@@ -895,10 +895,10 @@ class CruziMainWindow(QMainWindow):
         if self._session_path is not None:
             return self._session_path.with_name(f"{self._session_path.stem}.autosave.json")
         if self._autosave_dir is not None:
-            return self._autosave_dir / "cruzi_autosave.json"
+            return self._autosave_dir / "biocounter_autosave.json"
         app_data = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
-        base = Path(app_data) if app_data else Path.home() / ".cruzi_counter"
-        return base / "cruzi_autosave.json"
+        base = Path(app_data) if app_data else Path.home() / ".biocounter"
+        return base / "biocounter_autosave.json"
 
     def _on_autosave(self) -> Optional[Path]:
         if not self.session or not self.session.results or not self._dirty:
@@ -921,7 +921,7 @@ class CruziMainWindow(QMainWindow):
     def _save_session_dialog(self) -> bool:
         if not self.session:
             return True
-        default_name = str(self._session_path) if self._session_path else "cruzi_session.json"
+        default_name = str(self._session_path) if self._session_path else "biocounter_session.json"
         path, _ = QFileDialog.getSaveFileName(
             self, "Save Verification Session", default_name, "JSON Files (*.json)"
         )
@@ -1011,7 +1011,7 @@ class CruziMainWindow(QMainWindow):
 
     def _on_save_config(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save Detection Config", "cruzi_config.json", "JSON Files (*.json)"
+            self, "Save Detection Config", "biocounter_config.json", "JSON Files (*.json)"
         )
         if not path:
             return
@@ -1049,7 +1049,7 @@ class CruziMainWindow(QMainWindow):
             self.status_bar.showMessage("A background task is already running.")
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "Export Results to Excel", "cruzi_results.xlsx", "Excel Files (*.xlsx)"
+            self, "Export Results to Excel", "biocounter_results.xlsx", "Excel Files (*.xlsx)"
         )
         if not path:
             return
@@ -1097,7 +1097,7 @@ class CruziMainWindow(QMainWindow):
 def main() -> None:
     app = QApplication(sys.argv)
     initial_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else None
-    win = CruziMainWindow(initial_dir=initial_dir)
+    win = BiocounterMainWindow(initial_dir=initial_dir)
     win.show()
     sys.exit(app.exec())
 

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller --onefile build specification for Cruzi Counter (Windows).
+"""PyInstaller --onefile build specification for Biocounter (Windows).
 
 Single source of truth used by `just build windows`, `scripts/build_windows.bat`,
 and `.github/workflows/build-windows.yml`.
@@ -58,7 +58,7 @@ def _enable_parallel_carchive() -> None:
         return
 
     base_cls = _pyi_writers.CArchiveWriter
-    if getattr(base_cls, "_cruzi_parallel", False):
+    if getattr(base_cls, "_biocounter_parallel", False):
         return
     if not hasattr(base_cls, "_write_file") or not hasattr(base_cls, "_COMPRESSION_LEVEL"):
         return
@@ -70,7 +70,7 @@ def _enable_parallel_carchive() -> None:
         return len(raw), zlib.compress(raw, level=level)
 
     class _ParallelCArchiveWriter(base_cls):
-        _cruzi_parallel = True
+        _biocounter_parallel = True
 
         def __init__(self, filename, entries, pylib_name):
             materialized = list(entries)
@@ -105,7 +105,7 @@ def _enable_parallel_carchive() -> None:
 
 _disable_pefile_close_gc()
 _enable_parallel_carchive()
-# Binaries unconditionally collected by third-party hooks that Cruzi Counter
+# Binaries unconditionally collected by third-party hooks that Biocounter
 # never uses (video codecs, software OpenGL, unused Qt plugins, unused Pillow
 # image formats, TLS/SSL).
 DROP_BINARY_SUBSTRINGS = (
@@ -270,7 +270,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="CruziCounter",
+    name="Biocounter",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

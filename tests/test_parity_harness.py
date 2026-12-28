@@ -41,7 +41,7 @@ def _write_controlled(goldens_dir: Path, payload: dict) -> None:
 
 
 def _real_data_candidate() -> Path | None:
-    env_path = os.environ.get("CRUZI_PARITY_REAL_DATA")
+    env_path = os.environ.get("BIOCOUNTER_PARITY_REAL_DATA")
     candidates: list[Path] = []
     if env_path:
         candidates.append(Path(env_path))

@@ -10,7 +10,7 @@ __pycache__/
 build/
 dist/
 *.spec
-!packaging/CruziCounter.spec
+!packaging/Biocounter.spec
 
 # Lab microscopy data, generated outputs & working notes (never commit raw images)
 data/
@@ -21,8 +21,9 @@ visualizations/
 ~$*
 questions.md
 *.session.json
-cruzi_session.json
-cruzi_autosave.json
+biocounter_session.json
+biocounter_autosave.json
+biocounter_config.json
 results/
 
 # Local agent/codegraph tooling & scratch notes

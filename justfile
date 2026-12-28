@@ -1,4 +1,4 @@
-# Cruzi Counter task runner (https://github.com/casey/just)
+# Biocounter task runner (https://github.com/casey/just)
 
 set positional-arguments
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
@@ -27,17 +27,17 @@ sync:
 
     uv = shutil.which("uv")
     if uv:
-        subprocess.run([uv, "sync", "--extra", "dev"], check=True)
+        subprocess.run([uv, "sync", "--extra", "dev", "--extra", "gui"], check=True)
     else:
         venv_dir = Path(".venv")
         if not venv_dir.exists():
             subprocess.run([sys.executable, "-m", "venv", str(venv_dir)], check=True)
         pip = venv_dir / ("Scripts/pip.exe" if sys.platform == "win32" else "bin/pip")
-        subprocess.run([str(pip), "install", "-e", ".[dev]"], check=True)
+        subprocess.run([str(pip), "install", "-e", ".[dev,gui]"], check=True)
 
-# Launch the Cruzi Counter desktop GUI
+# Launch the Biocounter desktop GUI
 run dir="":
-    uv run cruzi-counter {{ if dir != "" { quote(dir) } else { "" } }}
+    uv run --extra gui biocounter {{ if dir != "" { quote(dir) } else { "" } }}
 
 # Run the automated test suite (offscreen Qt)
 test *args:
@@ -111,7 +111,7 @@ build target="windows" *flags:
             "(PyInstaller does not cross-compile)."
         )
 
-    spec_path = Path("packaging/CruziCounter.spec")
+    spec_path = Path("packaging/Biocounter.spec")
     if not spec_path.is_file():
         sys.exit(f"Missing PyInstaller spec file: {spec_path}")
 
@@ -131,7 +131,7 @@ build target="windows" *flags:
         env["UV_PROJECT_ENVIRONMENT"] = str(build_venv)
         print("==> Syncing lean build environment (.venv-build) with uv...")
         subprocess.run(
-            [uv, "sync", "--frozen", "--no-dev", "--extra", "build"],
+            [uv, "sync", "--frozen", "--no-dev", "--extra", "build", "--extra", "gui"],
             env=env,
             check=True,
         )
@@ -166,7 +166,7 @@ build target="windows" *flags:
 
     subprocess.run(cmd, check=True)
 
-    exe_path = Path("dist/CruziCounter.exe")
+    exe_path = Path("dist/Biocounter.exe")
     if not exe_path.is_file() or exe_path.stat().st_size == 0:
         sys.exit(f"Build failed: expected non-empty executable at {exe_path}")
 
@@ -257,7 +257,7 @@ release-check:
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+|\.post\d+|\.dev\d+|-[0-9A-Za-z.-]+)?", version):
         fail(f"invalid version '{version}' in pyproject.toml (expected X.Y.Z).")
 
-    init_path = Path("src/cruzi_counter/__init__.py")
+    init_path = Path("src/biocounter/__init__.py")
     init_version = read_init_version(init_path)
     if init_version != version:
         fail(
@@ -272,7 +272,7 @@ release-check:
     if local_tags:
         fail(
             f"local git tag already exists for version {version}: {', '.join(local_tags)}. "
-            "Bump version in pyproject.toml and src/cruzi_counter/__init__.py."
+            "Bump version in pyproject.toml and src/biocounter/__init__.py."
         )
 
     remote_refs = run(
@@ -281,7 +281,7 @@ release-check:
     if remote_refs:
         fail(
             f"remote git tag already exists on '{remote}' for version {version}:\n{remote_refs}\n"
-            "Bump version in pyproject.toml and src/cruzi_counter/__init__.py."
+            "Bump version in pyproject.toml and src/biocounter/__init__.py."
         )
 
     releases_raw = run(["gh", "release", "list", "--limit", "100", "--json", "tagName"]).stdout.strip()
@@ -290,7 +290,7 @@ release-check:
     if any(t in existing_tags for t in candidate_tags):
         fail(
             f"GitHub release already exists for version {version} (tag '{tag}'). "
-            "Bump version in pyproject.toml and src/cruzi_counter/__init__.py."
+            "Bump version in pyproject.toml and src/biocounter/__init__.py."
         )
 
     view = run(["gh", "release", "view", tag], check=False)
@@ -335,7 +335,7 @@ release *flags:
     if status:
         sys.exit(f"Release aborted: working tree became dirty during test/build:\n{status}")
 
-    exe_path = Path("dist/CruziCounter.exe")
+    exe_path = Path("dist/Biocounter.exe")
     if not exe_path.is_file() or exe_path.stat().st_size == 0:
         sys.exit(f"Release aborted: expected non-empty executable at {exe_path}")
 
@@ -362,7 +362,7 @@ release *flags:
         tag,
         str(exe_path),
         "--title",
-        f"Cruzi Counter {tag}",
+        f"Biocounter {tag}",
         "--generate-notes",
         "--verify-tag",
     ]
@@ -382,7 +382,7 @@ release *flags:
     if pub.returncode != 0:
         sys.exit(
             f"Tag '{tag}' was pushed to '{remote}', but 'gh release create' failed. "
-            f"Retry 'gh release create {tag} {exe_path} --title \"Cruzi Counter {tag}\" --generate-notes --verify-tag' "
+            f"Retry 'gh release create {tag} {exe_path} --title \"Biocounter {tag}\" --generate-notes --verify-tag' "
             f"or delete the tag before retrying."
         )
     print(f"Release {tag} published successfully.")

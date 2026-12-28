@@ -1,4 +1,4 @@
-"""Deterministic parity harness for cruzi_counter.
+"""Deterministic parity harness for biocounter.
 
 Compares canonical numeric snapshots and a semantic Excel workbook snapshot
 against versioned JSON baselines.  Run from the repository root:
@@ -582,7 +582,7 @@ def _verify_workbook_snapshot(snapshot: dict) -> None:
 
 
 def _excel_payload(results: list[ImageAnalysisResult], descriptor: dict) -> dict:
-    with tempfile.TemporaryDirectory(prefix="cruzi_parity_xlsx_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="biocounter_parity_xlsx_") as tmp_dir:
         out = export_to_excel(
             results,
             Path(tmp_dir) / "parity_workbook.xlsx",
@@ -626,7 +626,7 @@ def build_controlled_suite() -> dict:
         "flagellum_min_solidity": 0.0,
         "flagellum_max_enclosing_fill": 1.0,
     }
-    with tempfile.TemporaryDirectory(prefix="cruzi_parity_controlled_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="biocounter_parity_controlled_") as tmp_dir:
         fixtures = _build_fixtures(Path(tmp_dir))
         sparse_set = _image_set(
             fixtures,
@@ -1046,7 +1046,7 @@ def compute_diff(expected: Any, actual: Any) -> tuple[list[str], int]:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Deterministic parity harness for cruzi_counter: compares canonical "
+            "Deterministic parity harness for biocounter: compares canonical "
             "numeric snapshots and a semantic Excel workbook snapshot against "
             "versioned JSON baselines."
         ),

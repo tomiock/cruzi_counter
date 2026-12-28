@@ -670,8 +670,8 @@ def cli_main() -> None:
         "-o",
         "--output",
         type=Path,
-        default=Path("cruzi_results.xlsx"),
-        help="Output Excel file path (default: cruzi_results.xlsx)",
+        default=Path("biocounter_results.xlsx"),
+        help="Output Excel file path (default: biocounter_results.xlsx)",
     )
     parser.add_argument(
         "--session",

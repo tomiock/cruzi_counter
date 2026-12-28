@@ -1,6 +1,6 @@
 """End-to-end Qt regression tests for the production review editor.
 
-Drives the real ``CruziMainWindow`` shell through its editor controls, real
+Drives the real ``BiocounterMainWindow`` shell through its editor controls, real
 mouse/keyboard canvas gestures and radial menu widgets. Assertions read the
 per-field analysis results (nuclei/parasites/stats) rather than private state.
 """
@@ -37,7 +37,7 @@ from biocounter.config import DetectionConfig
 from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
 from biocounter.parasites import ParasiteDetection
 from biocounter.pipeline import ImageAnalysisResult, SessionData, StageDetections
-from biocounter.gui import CruziMainWindow
+from biocounter.gui import BiocounterMainWindow
 from biocounter.review_canvas import ContourCanvas
 from biocounter.review_editor import ReviewEditor
 from biocounter.radial_menu import RadialMenu
@@ -156,9 +156,9 @@ def _make_window(
     qapp,
     *,
     session: SessionData | None = None,
-) -> CruziMainWindow:
+) -> BiocounterMainWindow:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
-    win = CruziMainWindow(
+    win = BiocounterMainWindow(
         settings=settings,
         autosave_dir=tmp_path / "autosave",
     )
@@ -181,20 +181,20 @@ def _make_window(
     return win
 
 
-def _close_window(win: CruziMainWindow, qapp) -> None:
+def _close_window(win: BiocounterMainWindow, qapp) -> None:
     win._autosave_timer.stop()
     win.editor.stop()
     win.close()
     qapp.processEvents()
 
 
-def _combo(win: CruziMainWindow, name: str) -> QComboBox:
+def _combo(win: BiocounterMainWindow, name: str) -> QComboBox:
     combo = win.findChild(QComboBox, name)
     assert combo is not None, f"missing host control {name!r}"
     return combo
 
 
-def _button(win: CruziMainWindow, name: str) -> QPushButton:
+def _button(win: BiocounterMainWindow, name: str) -> QPushButton:
     button = win.findChild(QPushButton, name)
     assert button is not None, f"missing host control {name!r}"
     return button
@@ -217,7 +217,7 @@ _ACTION_KEYS = {
 }
 
 
-def _tool_target_text(win: CruziMainWindow) -> str:
+def _tool_target_text(win: BiocounterMainWindow) -> str:
     return _visible_text(win, "review_tool_target")
 
 
@@ -240,7 +240,7 @@ def _open_radial_for_selection(win, canvas, qapp, target_kind: str) -> None:
         qapp.processEvents()
 
 
-def _tool(win: CruziMainWindow, tool: str, qapp) -> None:
+def _tool(win: BiocounterMainWindow, tool: str, qapp) -> None:
     canvas = _canvas(win)
     if tool in {"move_parasite", "draw_territory"}:
         target_kind = "parasite" if tool == "move_parasite" else "nucleus"
@@ -259,7 +259,7 @@ def _tool(win: CruziMainWindow, tool: str, qapp) -> None:
     qapp.processEvents()
 
 
-def _apply_action(win: CruziMainWindow, action: str, qapp) -> None:
+def _apply_action(win: BiocounterMainWindow, action: str, qapp) -> None:
     canvas = _canvas(win)
     if action.startswith("reclassify_"):
         _open_radial_for_selection(win, canvas, qapp, "parasite")
@@ -315,7 +315,7 @@ def _assert_scene_anchor(canvas, view_pos: QPointF, scene_pt: QPointF, tol: floa
     assert drift <= tol, f"wheel zoom drifted scene anchor by {drift:.2f} viewport px"
 
 
-def _select_field(win: CruziMainWindow, index: int, qapp) -> None:
+def _select_field(win: BiocounterMainWindow, index: int, qapp) -> None:
     assert 0 <= index < win.list_images.count()
     win.list_images.setCurrentRow(index)
     qapp.processEvents()
@@ -323,17 +323,17 @@ def _select_field(win: CruziMainWindow, index: int, qapp) -> None:
     qapp.processEvents()
 
 
-def _recalculate(win: CruziMainWindow, qapp) -> None:
+def _recalculate(win: BiocounterMainWindow, qapp) -> None:
     QTest.mouseClick(_button(win, "review_recalculate"), Qt.LeftButton)
     qapp.processEvents()
 
 
-def _undo(win: CruziMainWindow, qapp) -> None:
+def _undo(win: BiocounterMainWindow, qapp) -> None:
     QTest.mouseClick(_button(win, "review_undo"), Qt.LeftButton)
     qapp.processEvents()
 
 
-def _canvas(win: CruziMainWindow) -> ContourCanvas:
+def _canvas(win: BiocounterMainWindow) -> ContourCanvas:
     editor = win.editor
     assert isinstance(editor, ReviewEditor), f"editor seam is {type(editor)!r}"
     canvas = editor.canvas
@@ -342,7 +342,7 @@ def _canvas(win: CruziMainWindow) -> ContourCanvas:
     return canvas
 
 
-def _select_parasite(win: CruziMainWindow, pid: int, qapp) -> None:
+def _select_parasite(win: BiocounterMainWindow, pid: int, qapp) -> None:
     _tool(win, "review", qapp)
     canvas = _canvas(win)
     parasite = next(p for p in win.current_result().parasites if p.id == pid)
@@ -354,7 +354,7 @@ def _select_parasite(win: CruziMainWindow, pid: int, qapp) -> None:
     assert canvas.selection == ("parasite", pid), f"expected parasite #{pid}, got {canvas.selection!r}"
 
 
-def _select_nucleus(win: CruziMainWindow, nid: int, qapp) -> None:
+def _select_nucleus(win: BiocounterMainWindow, nid: int, qapp) -> None:
     _tool(win, "review", qapp)
     canvas = _canvas(win)
     nucleus = next(n for n in win.current_result().nuclei if n.id == nid)
@@ -835,7 +835,7 @@ def test_delete_only_removes_added_marks_and_discard_survives_recalculation(tmp_
         _close_window(win, qapp)
 
 
-def _click_radial(win: CruziMainWindow, name: str, qapp) -> None:
+def _click_radial(win: BiocounterMainWindow, name: str, qapp) -> None:
     candidates = [b for b in win.findChildren(QPushButton, name) if b.isVisible()]
     assert candidates, f"visible radial button {name!r} not found"
     QTest.mouseClick(candidates[0], Qt.LeftButton)
@@ -1671,7 +1671,7 @@ def test_default_window_shows_quick_legend_and_tool_target(tmp_path: Path, qapp)
         _close_window(win, qapp)
 
 
-def _review_state(win: CruziMainWindow) -> ReviewState:
+def _review_state(win: BiocounterMainWindow) -> ReviewState:
     state = win.current_result().review_state
     assert state is not None, "active field review state was not initialized"
     return state
@@ -3447,13 +3447,13 @@ def _native_shift_drag(user32, viewport, view_points, vk: int, scan: int) -> Non
         user32.keybd_event(vk, scan, 0, 0)
         shift_pressed = True
         QTest.qWait(80)
-        QCursor.setPos(viewport.mapToGlobal(view_points[0].toPoint()))
+        QCursor.setPos(viewport.mapToGlobal(view_points[0]))
         QTest.qWait(60)
         user32.mouse_event(left_down, 0, 0, 0, 0)
         button_pressed = True
         QTest.qWait(60)
         for point in view_points[1:]:
-            QCursor.setPos(viewport.mapToGlobal(point.toPoint()))
+            QCursor.setPos(viewport.mapToGlobal(point))
             QTest.qWait(50)
         # Release the physical Shift before the physical left button up.
         user32.keybd_event(vk, scan, key_up, 0)

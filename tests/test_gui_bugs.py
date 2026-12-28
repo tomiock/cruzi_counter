@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from biocounter.config import DetectionConfig
 from biocounter.gui import (
     BatchWorker,
-    CruziMainWindow,
+    BiocounterMainWindow,
     ExcelExportWorker,
 )
 from biocounter.io_utils import ImageSet, discover_image_sets
@@ -47,9 +47,9 @@ def qapp():
     yield app
 
 
-def _make_window(tmp_path: Path, qapp) -> CruziMainWindow:
+def _make_window(tmp_path: Path, qapp) -> BiocounterMainWindow:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
-    win = CruziMainWindow(settings=settings, autosave_dir=tmp_path / "autosave")
+    win = BiocounterMainWindow(settings=settings, autosave_dir=tmp_path / "autosave")
     qapp.processEvents()
     return win
 
@@ -69,13 +69,13 @@ def window(tmp_path: Path, qapp):
     qapp.processEvents()
 
 
-def _review_button(win: CruziMainWindow, name: str) -> QPushButton:
+def _review_button(win: BiocounterMainWindow, name: str) -> QPushButton:
     button = win.findChild(QPushButton, name)
     assert button is not None, f"missing review button {name!r}"
     return button
 
 
-def _canvas_click(win: CruziMainWindow, x: float, y: float, qapp, button=Qt.LeftButton) -> None:
+def _canvas_click(win: BiocounterMainWindow, x: float, y: float, qapp, button=Qt.LeftButton) -> None:
     canvas = win.editor.canvas
     pos = canvas.mapFromScene(QPointF(float(x), float(y)))
     QTest.mouseClick(canvas.viewport(), button, Qt.NoModifier, pos)
@@ -83,7 +83,7 @@ def _canvas_click(win: CruziMainWindow, x: float, y: float, qapp, button=Qt.Left
 
 
 def _canvas_drag(
-    win: CruziMainWindow, x1: float, y1: float, x2: float, y2: float, qapp
+    win: BiocounterMainWindow, x1: float, y1: float, x2: float, y2: float, qapp
 ) -> None:
     canvas = win.editor.canvas
     viewport = canvas.viewport()
@@ -203,8 +203,8 @@ def test_constructor_isolates_settings_and_autosave_dir(tmp_path: Path, qapp):
         assert "theme" in contents
 
         target = win._get_autosave_path()
-        assert target == tmp_path / "autosave" / "cruzi_autosave.json"
-        assert target != Path.cwd() / "cruzi_autosave.json"
+        assert target == tmp_path / "autosave" / "biocounter_autosave.json"
+        assert target != Path.cwd() / "biocounter_autosave.json"
     finally:
         win._dirty = False
         win.close()
@@ -242,11 +242,11 @@ def test_autosave_default_path_uses_injected_dir_not_root_or_cwd(window, tmp_pat
     window._load_session_object(sess)
     target = window._get_autosave_path()
     assert target.parent == tmp_path / "autosave"
-    assert target != Path.cwd() / "cruzi_autosave.json"
+    assert target != Path.cwd() / "biocounter_autosave.json"
     assert root not in target.parents
     saved = window._on_autosave()
     assert saved == target and target.exists()
-    assert not (root / "cruzi_autosave.json").exists()
+    assert not (root / "biocounter_autosave.json").exists()
 
 
 def test_autosave_failure_keeps_dirty_and_reports_status(window, tmp_path: Path):

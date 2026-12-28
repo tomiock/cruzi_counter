@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsPixmapItem, QPushButton
 from biocounter.associate import associate_parasites_to_cells
 from biocounter.config import DetectionConfig, changed_stages
 from biocounter.export_excel import export_to_excel
-from biocounter.gui import CruziMainWindow
+from biocounter.gui import BiocounterMainWindow
 from biocounter.io_utils import discover_image_sets
 from biocounter.nuclei import NucleusDetection, segment_nuclei
 from biocounter.parasites import detect_parasites
@@ -390,7 +390,7 @@ def test_session_load_legacy_result_without_applied_config_uses_session_config(
 
 
 def test_gui_offscreen_smoke(tmp_path: Path):
-    real_settings = QSettings("CruziCounter", "CruziCounter")
+    real_settings = QSettings("Biocounter", "Biocounter")
     real_theme_before = real_settings.value("theme")
     app = QApplication.instance() or QApplication([])
     data_dir = _lab_data_dir()
@@ -406,7 +406,7 @@ def test_gui_offscreen_smoke(tmp_path: Path):
     sess = SessionData(root_dir=root_str, config=DetectionConfig(), results=[res])
 
     temp_settings = QSettings(str(tmp_path / "gui_settings.ini"), QSettings.IniFormat)
-    win = CruziMainWindow(settings=temp_settings, autosave_dir=tmp_path / "autosave")
+    win = BiocounterMainWindow(settings=temp_settings, autosave_dir=tmp_path / "autosave")
     autosave_target = tmp_path / "autosave_test.json"
     autosave_sidecar = autosave_target.with_name("autosave_test.autosave.json")
 

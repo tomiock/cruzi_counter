@@ -1,4 +1,4 @@
-# Cruzi Counter
+# Biocounter
 
 A lightweight, CPU-only desktop application for **counting *Trypanosoma cruzi* infections in COLO-680N host cells** from fluorescence microscopy images.
 
@@ -52,7 +52,7 @@ Each unique `Folder + Timepoint` (for example `MOI10-New-4hpi`, `MOI10-Old-24hpi
 ## 2. Installation & Launching
 
 ### Option A — Windows Standalone App (`.exe`, Easiest for Biologists)
-Download **`CruziCounter.exe`** from GitHub Releases (or build it via `just build windows` / `scripts\build_windows.bat`) and double-click it directly — no extraction or Python installation required.
+Download **`Biocounter.exe`** from GitHub Releases (or build it via `just build windows` / `scripts\build_windows.bat`) and double-click it directly — no extraction or Python installation required.
 > **Note (Windows SmartScreen):** Because this is an internal lab tool without a commercial code-signing certificate, Windows may show *"Windows protected your PC"*. Click **More info** → **Run anyway**.
 
 ### Option B — Running from Source (Windows / Linux / macOS)
@@ -61,23 +61,23 @@ Requires **Python 3.11, 3.12, or 3.13** (we recommend [uv](https://docs.astral.s
 #### Using `uv` (recommended)
 ```bash
 git clone <REPO_URL>
-cd cruzi-counter
-uv sync --python 3.12
+cd biocounter
+uv sync --python 3.12 --extra gui
 ```
 Launch the desktop app:
 ```bash
 # Windows (PowerShell / Command Prompt)
-.venv\Scripts\cruzi-counter.exe
+.venv\Scripts\biocounter.exe
 
 # Linux / macOS
-.venv/bin/cruzi-counter
+.venv/bin/biocounter
 ```
 
 #### Using standard `pip` (Windows PowerShell)
 ```powershell
 python -m venv .venv
-.venv\Scripts\pip install -e .
-.venv\Scripts\cruzi-counter.exe
+.venv\Scripts\pip install -e ".[gui]"
+.venv\Scripts\biocounter.exe
 ```
 
 ### Building the Windows `.exe` Yourself
@@ -86,7 +86,7 @@ On a Windows machine with [just](https://github.com/casey/just) and Python 3.11�
 just build windows           # fast incremental build (reuses .venv-build cache)
 just build windows --clean   # clean rebuild from scratch
 ```
-This builds a single standalone executable at `dist/CruziCounter.exe` using `packaging/CruziCounter.spec` and a dedicated lean `uv` build environment (`.venv-build`).
+This builds a single standalone executable at `dist/Biocounter.exe` using `packaging/Biocounter.spec` and a dedicated lean `uv` build environment (`.venv-build`).
 You can also double-click or run `scripts\build_windows.bat` directly.
 
 To validate and publish a GitHub release (clean tree, pushed commits, new version, tests, Windows build):
@@ -173,7 +173,7 @@ recalculation until repaired.
 > **Tip:** Remember that cells partially cut off by the image borders are automatically excluded (along with their surrounding parasites) so `% Infected` stays unbiased.
 
 ### Step 3 — Auto-Save & Manual Save Anytime
-- **Automatic backup:** The app **auto-saves every 10 minutes** (and on window close) whenever you have unsaved edits—writing a sidecar `<session>.autosave.json` file when working from a named session (never overwriting the named session file), or `cruzi_autosave.json` in your application data folder when no session file is named.
+- **Automatic backup:** The app **auto-saves every 10 minutes** (and on window close) whenever you have unsaved edits—writing a sidecar `<session>.autosave.json` file when working from a named session (never overwriting the named session file), or `biocounter_autosave.json` in your application data folder when no session file is named.
 - Press **`Ctrl + S`** (or click **Save Session**) anytime to save a named `.json` session file containing all counts, manual corrections and review decisions.
 - Later, click **Load Session** to resume exactly where you left off.
 
@@ -201,7 +201,7 @@ If a future experiment has noticeably dimmer or brighter fluorescence:
 You can also auto-count an entire folder headlessly, save annotated overlay PNGs, save a `.json` session for later GUI review, and export to Excel in one command:
 
 ```bash
-.venv/bin/cruzi-batch data/ -o results.xlsx --session session.json --overlays-dir visualizations/overlays
+.venv/bin/biocounter-engine data/ -o results.xlsx --session session.json --overlays-dir visualizations/overlays
 ```
 Add `--no-images` to skip embedding images inside the Excel file.
 

@@ -72,7 +72,7 @@ python scripts/check_parity.py \
 semantic Excel snapshot for their 3-field session with embedded overlays.
 Missing data or a missing real baseline fails clearly with exit code `2`. The
 real test in `tests/test_parity_harness.py` skips cleanly when the sibling
-dataset is absent and honors `CRUZI_PARITY_REAL_DATA` when set.
+dataset is absent and honors `BIOCOUNTER_PARITY_REAL_DATA` when set.
 
 ## Updating baselines
 

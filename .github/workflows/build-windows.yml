@@ -21,7 +21,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,gui]"
 
       - name: Run unit tests
         env:
@@ -29,10 +29,10 @@ jobs:
         run: pytest -v
 
       - name: Build Windows one-file .exe with PyInstaller
-        run: pyinstaller --noconfirm --clean packaging/CruziCounter.spec
+        run: pyinstaller --noconfirm --clean packaging/Biocounter.spec
 
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CruziCounter-Windows
-          path: dist/CruziCounter.exe
+          name: Biocounter-Windows
+          path: dist/Biocounter.exe
