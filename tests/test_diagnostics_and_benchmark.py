@@ -478,3 +478,146 @@ def test_benchmark_parallel_matches_sequential_without_timing_noise(tmp_path: Pa
         field["sample_id"] for field in par_report["fields"]
     ]
     assert _report_without_timings(seq_report) == _report_without_timings(par_report)
+
+
+def _write_solution(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_benchmark_directory_gt_loads_nested_solution_jsons_and_ignores_non_json(
+    tmp_path: Path, capsys
+):
+    data_dir, _ = _make_benchmark_dataset(tmp_path)
+    solution_dir = tmp_path / "solutions"
+    _write_solution(
+        solution_dir / "MOI10" / "New" / "4hpi_1.json",
+        {
+            "sample_id": "MOI10/New/4hpi_1",
+            "counts": {"cells": 2, "amas": 3, "tripos": 1, "infected_cells": 1},
+        },
+    )
+    _write_solution(
+        solution_dir / "MOI20" / "Old" / "24hpi_1.json",
+        {
+            "sample_id": "MOI20/Old/24hpi_1",
+            "counts": {"cells": 2, "amas": 3, "tripos": 1, "infected_cells": 2},
+        },
+    )
+    (solution_dir / "notes.txt").write_text("ignore me", encoding="utf-8")
+    json_path = tmp_path / "solution_report.json"
+
+    code = benchmark_gt.main(
+        data_dir=data_dir,
+        gt_path=solution_dir,
+        vis_root=tmp_path / "vis_solutions",
+        json_out=json_path,
+        save_visuals=False,
+    )
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "no GT" in out
+    report = json.loads(json_path.read_text(encoding="utf-8"))
+    assert report["n_gt_fields"] == 2
+    fields = {field["sample_id"]: field for field in report["fields"]}
+    assert fields["MOI10/New/4hpi_1"]["has_gt"] is True
+    assert fields["MOI20/Old/24hpi_1"]["has_gt"] is True
+    assert fields["MOI10/Old/24hpi_2"]["has_gt"] is False
+
+
+@pytest.mark.parametrize(
+    ("files", "expected_fragment"),
+    [
+        (
+            {
+                "a.json": {
+                    "sample_id": "dup",
+                    "counts": {
+                        "cells": 1,
+                        "amas": 0,
+                        "tripos": 0,
+                        "infected_cells": 0,
+                    },
+                },
+                "nested/b.json": {
+                    "sample_id": "dup",
+                    "counts": {
+                        "cells": 2,
+                        "amas": 0,
+                        "tripos": 0,
+                        "infected_cells": 0,
+                    },
+                },
+            },
+            "duplicate sample_id",
+        ),
+        ({"bad.json": "{not json"}, "bad.json"),
+        ({"missing.json": {"counts": {"cells": 1}}}, "sample_id"),
+        ({"counts.json": {"sample_id": "s1", "counts": [1, 2]}}, "counts"),
+        (
+            {
+                "null.json": {
+                    "sample_id": "s1",
+                    "counts": {
+                        "cells": 1,
+                        "amas": 2,
+                        "tripos": None,
+                        "infected_cells": 1,
+                    },
+                }
+            },
+            "tripos",
+        ),
+        (
+            {
+                "missing-field.json": {
+                    "sample_id": "s1",
+                    "counts": {"cells": 1, "amas": 2, "tripos": 0},
+                }
+            },
+            "infected_cells",
+        ),
+        ({"list.json": [1, 2]}, "expected a JSON object"),
+        ({}, "no solution"),
+    ],
+)
+def test_benchmark_directory_gt_rejects_invalid_solutions(
+    tmp_path: Path, capsys, files: dict, expected_fragment: str
+):
+    data_dir, _ = _make_benchmark_dataset(tmp_path)
+    solution_dir = tmp_path / "solutions"
+    solution_dir.mkdir()
+    for rel, payload in files.items():
+        path = solution_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        path.write_text(text, encoding="utf-8")
+
+    code = benchmark_gt.main(
+        data_dir=data_dir,
+        gt_path=solution_dir,
+        vis_root=tmp_path / "vis_bad_solutions",
+        save_visuals=False,
+    )
+    out = capsys.readouterr().out
+    assert code != 0
+    assert "Could not read GT file" in out
+    assert expected_fragment in out
+    assert not (tmp_path / "vis_bad_solutions").exists()
+
+
+def test_benchmark_default_paths_prefer_standardized_then_fall_back(tmp_path: Path):
+    root = tmp_path
+    assert benchmark_gt._default_data_dir(root) == root / "data"
+    assert benchmark_gt._default_gt_path(root) == root / "tests" / "gt_counts.json"
+
+    (root / "data" / "processed").mkdir(parents=True)
+    assert benchmark_gt._default_data_dir(root) == root / "data" / "processed"
+
+    standardized_images = root / "data" / "standardized" / "images" / "keyence_moi"
+    standardized_images.mkdir(parents=True)
+    assert benchmark_gt._default_data_dir(root) == standardized_images
+
+    standardized_solutions = root / "data" / "standardized" / "solutions" / "keyence_moi"
+    standardized_solutions.mkdir(parents=True)
+    assert benchmark_gt._default_gt_path(root) == standardized_solutions

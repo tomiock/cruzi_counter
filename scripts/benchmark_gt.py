@@ -448,6 +448,61 @@ def _print_gate_results(checks: list[dict]) -> None:
             print(f"  reason: {check['reason']}")
 
 
+def _default_data_dir(root: Path) -> Path:
+    standardized = root / "data" / "standardized" / "images" / "keyence_moi"
+    if standardized.exists():
+        return standardized
+    processed = root / "data" / "processed"
+    if processed.exists():
+        return processed
+    return root / "data"
+
+
+def _default_gt_path(root: Path) -> Path:
+    standardized = root / "data" / "standardized" / "solutions" / "keyence_moi"
+    if standardized.exists():
+        return standardized
+    return root / "tests" / "gt_counts.json"
+
+
+def _load_solution_dir_gt(gt_dir: Path) -> dict:
+    gt_map: dict = {}
+    for path in sorted(gt_dir.rglob("*.json")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise ValueError(f"{path}: expected a JSON object")
+        sample_id = payload.get("sample_id")
+        counts = payload.get("counts")
+        if not isinstance(sample_id, str) or not sample_id:
+            raise ValueError(f"{path}: expected non-empty string 'sample_id'")
+        if not isinstance(counts, dict):
+            raise ValueError(f"{path}: expected JSON object 'counts'")
+        for key in _GT_FIELDS:
+            value = counts.get(key)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(
+                    f"{path}: counts[{key!r}] must be an integer for benchmark GT"
+                )
+        if sample_id in gt_map:
+            raise ValueError(f"{path}: duplicate sample_id {sample_id!r}")
+        gt_map[sample_id] = counts
+    if not gt_map:
+        raise ValueError("no solution *.json files found")
+    return gt_map
+
+
+def _load_gt_map(gt_path: Path) -> dict:
+    if gt_path.is_dir():
+        return _load_solution_dir_gt(gt_path)
+    payload = json.loads(gt_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError("expected a JSON object")
+    return payload
+
+
 def main(
     data_dir: str | Path | None = None,
     gt_path: str | Path | None = None,
@@ -461,20 +516,17 @@ def main(
     jobs: int | None = None,
 ) -> int:
     root = Path(__file__).resolve().parent.parent
-    default_data_dir = root / "data" / "processed"
-    if not default_data_dir.exists():
-        default_data_dir = root / "data"
-    data_dir = Path(data_dir) if data_dir is not None else default_data_dir
-    gt_path = Path(gt_path) if gt_path is not None else root / "tests" / "gt_counts.json"
+    data_dir = Path(data_dir) if data_dir is not None else _default_data_dir(root)
+    gt_path = Path(gt_path) if gt_path is not None else _default_gt_path(root)
     vis_root = Path(vis_root) if vis_root is not None else root / "visualizations"
 
     try:
-        gt_map = json.loads(gt_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        print(f"Could not read GT file {gt_path}: {exc}")
-        return 1
-    if not isinstance(gt_map, dict):
+        gt_map = _load_gt_map(gt_path)
+    except TypeError:
         print(f"Could not read GT file {gt_path}: expected a JSON object")
+        return 1
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Could not read GT file {gt_path}: {exc}")
         return 1
 
     sets = discover_image_sets(data_dir)
@@ -680,7 +732,15 @@ def main(
 def _parse_cli_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=None, help="Directory with image sets")
-    parser.add_argument("--gt", type=Path, default=None, help="GT JSON file (default tests/gt_counts.json)")
+    parser.add_argument(
+        "--gt",
+        type=Path,
+        default=None,
+        help=(
+            "GT JSON file or directory of solution JSONs "
+            "(default data/standardized/solutions/keyence_moi if present, else tests/gt_counts.json)"
+        ),
+    )
     parser.add_argument("--vis-root", type=Path, default=None, help="Root directory for visualizations")
     parser.add_argument("--json", dest="json_out", type=Path, default=None, help="Write JSON report to this path")
     parser.add_argument(

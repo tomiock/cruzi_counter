@@ -33,11 +33,25 @@ from cruzi_counter.pipeline import (
 from cruzi_counter.review_state import ReviewState
 
 
+def _has_tiff_images(directory: Path) -> bool:
+    if not directory.is_dir():
+        return False
+    return any(
+        path.is_file() and path.suffix.lower() in {".tif", ".tiff"}
+        for path in directory.rglob("*")
+    )
+
+
 def _lab_data_dir() -> Path:
-    """Return data/processed when available, otherwise the legacy data directory."""
+    """Return the standardized image root, else processed data with images, else the legacy root."""
     root = Path(__file__).resolve().parent.parent
+    standardized = root / "data" / "standardized" / "images" / "keyence_moi"
+    if _has_tiff_images(standardized):
+        return standardized
     processed = root / "data" / "processed"
-    return processed if processed.exists() else root / "data"
+    if _has_tiff_images(processed):
+        return processed
+    return root / "data"
 
 
 def test_discover_image_sets_handles_messy_names():
@@ -51,6 +65,42 @@ def test_discover_image_sets_handles_messy_names():
     assert "MOI10/New/24hpi_11" in sample_ids  # normalized from 24_11
     assert "MOI20/New/24hpi_3" in sample_ids   # normalized from 24hì_3
     assert "MOI20/Old/24hpi_1" in sample_ids   # discovered inside timestamp subfolder
+
+
+def test_discover_standardized_timepoint_folder_matches_legacy_layout(tmp_path: Path):
+    legacy_root = tmp_path / "legacy"
+    standardized_root = tmp_path / "standardized"
+    for root, rel_dir, prefix in [
+        (legacy_root, "MOI10/New", "4hpi_1"),
+        (legacy_root, "MOI20/Old", "24_11"),
+    ]:
+        folder = root / rel_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{prefix}_CH1.tif").write_bytes(b"")
+        (folder / f"{prefix}_CH2.tif").write_bytes(b"")
+    for rel_group, image_id in [
+        ("MOI10/New/4HPI", "4hpi_1"),
+        ("MOI20/Old/24hpi", "24_11"),
+    ]:
+        folder = standardized_root / rel_group / image_id
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "CH1.tif").write_bytes(b"")
+        (folder / "CH2.tif").write_bytes(b"")
+    (standardized_root / "CH1.tif").write_bytes(b"")
+    assert (standardized_root / "MOI10/New/4HPI/4hpi_1").is_dir()
+    assert not (standardized_root / "MOI20/Old/24hpi/24_11" / "extra").exists()
+
+    legacy = discover_image_sets(legacy_root)
+    standardized = discover_image_sets(standardized_root)
+    fields = ("sample_id", "condition", "timepoint", "field_number")
+    assert [{f: getattr(s, f) for f in fields} for s in standardized] == [
+        {f: getattr(s, f) for f in fields} for s in legacy
+    ]
+    by_id = {s.sample_id: s for s in standardized}
+    assert by_id["MOI10/New/4hpi_1"].condition == "MOI10-New-4hpi"
+    assert by_id["MOI10/New/4hpi_1"].timepoint == "4hpi"
+    assert by_id["MOI10/New/4hpi_1"].field_number == 1
+    assert by_id["MOI20/Old/24hpi_11"].condition == "MOI20-Old-24hpi"
 
 
 def test_discover_image_sets_synthetic_messy_names_and_timestamp_dedup(tmp_path: Path):

@@ -16,6 +16,10 @@ _CHANNEL_RE = re.compile(
     r"^(?P<prefix>.+?)_(?P<channel>CH[1234])(?P<contar>_?contar)?\.tif{1,2}$",
     re.IGNORECASE,
 )
+_NESTED_CHANNEL_RE = re.compile(
+    r"^(?P<channel>CH[1234])(?P<contar>_?contar)?\.tif{1,2}$",
+    re.IGNORECASE,
+)
 _FIELD_RE = re.compile(
     r"^(?P<timepoint>\d+\s*h[pìi]*|\d+)[_\-\s]+(?P<field>\d+)$",
     re.IGNORECASE,
@@ -88,13 +92,19 @@ def discover_image_sets(root_dir: str | Path) -> list[ImageSet]:
         if not path.is_file():
             continue
         m = _CHANNEL_RE.match(path.name)
-        if not m:
-            continue
-        prefix = m.group("prefix")
+        if m:
+            prefix = m.group("prefix")
+            folder = path.parent
+        else:
+            m = _NESTED_CHANNEL_RE.match(path.name)
+            if not m or path.parent == root:
+                continue
+            prefix = path.parent.name
+            folder = path.parent.parent
         channel = m.group("channel").upper()
         is_contar = bool(m.group("contar"))
 
-        key = (path.parent, prefix)
+        key = (folder, prefix)
         entry = grouped.setdefault(key, {})
         if is_contar:
             entry["CONTAR"] = path
@@ -109,6 +119,15 @@ def discover_image_sets(root_dir: str | Path) -> list[ImageSet]:
         rel_dir = folder.relative_to(root)
         cond_parts = _clean_condition_parts(rel_dir)
         timepoint, field_num = _parse_prefix(prefix)
+        # Standardized layouts group fields under a timepoint directory (e.g.
+        # MOI10/New/4hpi/4hpi_1_CH1.tif); drop it so condition/sample_id match
+        # the legacy flat layout without duplicating the timepoint.
+        if (
+            timepoint != "unknown"
+            and cond_parts
+            and cond_parts[-1].casefold() == timepoint.casefold()
+        ):
+            cond_parts = cond_parts[:-1]
 
         if timepoint != "unknown":
             condition = "-".join(cond_parts + [timepoint]) if cond_parts else timepoint
