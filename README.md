@@ -216,3 +216,8 @@ Add `--no-images` to skip embedding images inside the Excel file.
   ```bash
   QT_QPA_PLATFORM=offscreen .venv/bin/pytest -v
   ```
+- **Checking numeric and Excel parity before/after a refactor:**
+  ```bash
+  python scripts/check_parity.py
+  ```
+  See `tests/parity/README.md` for the optional real-data suite (`--real-data PATH`), intentional exclusions, and `--update-baseline` workflow.
