@@ -12,7 +12,9 @@ from skimage.feature import peak_local_max
 from skimage.measure import regionprops
 from skimage.segmentation import watershed
 
-from .config import DetectionConfig
+from .core.config import ConfigValues
+from .core.geometry import rasterize_nuclei_labels
+from .profiles.tcruzi.config import DEFAULT_CONFIG
 from .io_utils import extract_dominant_channel
 
 
@@ -168,7 +170,7 @@ def _estimate_background_and_illumination(
 
 def segment_nuclei(
     ch1_rgb: np.ndarray,
-    config: DetectionConfig | None = None,
+    config: ConfigValues | None = None,
     return_diagnostics: bool = False,
 ) -> (
     tuple[list[NucleusDetection], np.ndarray]
@@ -181,7 +183,7 @@ def segment_nuclei(
         (0 = background; excluded border nuclei are removed from label_mask).
     """
     t0 = perf_counter()
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     gray = extract_dominant_channel(ch1_rgb)
     h, w = gray.shape
 
@@ -319,7 +321,7 @@ def segment_nuclei(
 
 def extract_border_nuclei(
     clean_labels: np.ndarray,
-    config: DetectionConfig | None = None,
+    config: ConfigValues | None = None,
     *,
     return_label_map: bool = False,
 ) -> list[NucleusDetection] | tuple[list[NucleusDetection], np.ndarray]:
@@ -332,7 +334,7 @@ def extract_border_nuclei(
     and distinct negative ids matching the returned blockers; non-qualifying border
     pixels are zeroed.
     """
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     border_mask = clean_labels < 0
     assoc_labels = clean_labels
     if not np.any(border_mask):
@@ -369,42 +371,4 @@ def extract_border_nuclei(
     return (blockers, assoc_labels) if return_label_map else blockers
 
 
-def rasterize_nuclei_labels(
-    nuclei: list[NucleusDetection],
-    border_nuclei: list[NucleusDetection] | None = None,
-    image_shape: tuple[int, int] | None = None,
-    config: DetectionConfig | None = None,
-) -> Optional[np.ndarray]:
-    """Deterministic label raster for legacy sessions that predate persisted labels.
 
-    Uses contour polygons when present, otherwise the reported equivalent-radius disk.
-    This is a compatibility fallback only; normal analyses always persist exact labels.
-    """
-    if image_shape is None:
-        return None
-    cfg = config or DetectionConfig()
-    h, w = int(image_shape[0]), int(image_shape[1])
-    labels = np.zeros((h, w), dtype=np.int32)
-
-    def _draw(item: NucleusDetection, radius: float) -> None:
-        if item.contour_xy is not None and len(item.contour_xy) >= 3:
-            pts = np.round(np.asarray(item.contour_xy, dtype=np.float32)).astype(np.int32)
-            cv2.fillPoly(labels, [pts.reshape(-1, 1, 2)], int(item.id))
-        else:
-            cv2.circle(
-                labels,
-                (int(round(item.x)), int(round(item.y))),
-                max(1, int(round(radius))),
-                int(item.id),
-                thickness=-1,
-            )
-
-    for blocker in border_nuclei or []:
-        if blocker.area < cfg.border_blocker_min_area:
-            continue
-        if blocker.solidity < cfg.nuclei_min_solidity:
-            continue
-        _draw(blocker, min(blocker.equiv_radius, cfg.border_blocker_max_radius_px))
-    for nucleus in nuclei:
-        _draw(nucleus, nucleus.equiv_radius)
-    return labels

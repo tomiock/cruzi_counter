@@ -15,7 +15,7 @@ from biocounter.associate import (
     compute_stats,
     distance_to_nucleus_border,
 )
-from biocounter.config import DetectionConfig
+from _config_helpers import config_from_dict, load_config, make_config, save_config
 from biocounter.io_utils import (
     discover_image_sets,
     load_rgb_image,
@@ -61,7 +61,7 @@ def test_border_margin_excludes_nuclei_within_m_pixels_on_all_four_sides():
     _paint_disk(ch1, 12, 140, 20)   # left
     _paint_disk(ch1, 388, 300, 20)  # right
 
-    cfg = DetectionConfig()
+    cfg = make_config()
     nuclei, labels = segment_nuclei(ch1, cfg)
 
     assert len(nuclei) == 1
@@ -85,7 +85,7 @@ def test_border_margin_zero_excludes_nothing_even_at_edge():
     _paint_disk(ch1, 200, 200, 20)
     _paint_disk(ch1, 60, 12, 20)  # clipped by top edge
 
-    cfg = DetectionConfig(nuclei_border_margin=0)
+    cfg = make_config(nuclei_border_margin=0)
     nuclei, labels = segment_nuclei(ch1, cfg)
     assert len(nuclei) == 2
     assert np.all(labels >= 0)
@@ -103,11 +103,11 @@ def test_border_nucleus_failing_solidity_is_protected_and_blocks_stealing():
     _paint_disk(ch2, 70, 125, 5, channel=1, value=200)
 
     # Sanity: with border exclusion disabled the irregular blob fails solidity anyway.
-    no_border_cfg = DetectionConfig(exclude_border_nuclei=False)
+    no_border_cfg = make_config(exclude_border_nuclei=False)
     no_border_nuclei, _ = segment_nuclei(ch1, no_border_cfg)
     assert len(no_border_nuclei) == 1
 
-    cfg = DetectionConfig()
+    cfg = make_config()
     nuclei, labels = segment_nuclei(ch1, cfg)
     assert len(nuclei) == 1
     assert labels[80, 4] == -1  # border blob marked protected despite failing solidity
@@ -125,7 +125,7 @@ def test_border_nucleus_failing_solidity_is_protected_and_blocks_stealing():
 
 def test_segment_nuclei_signature_backwards_compatible():
     ch1 = np.zeros((120, 120, 3), dtype=np.uint8)
-    result = segment_nuclei(ch1, DetectionConfig())
+    result = segment_nuclei(ch1, make_config())
     assert isinstance(result, tuple) and len(result) == 2
     detections, labels = result
     assert detections == []
@@ -137,12 +137,12 @@ def test_border_margin_band_boundary_is_exact_on_top_and_bottom():
     # only when k < margin; at margin == k it must be kept (this catches the old <= off-by-one).
     ch1 = np.zeros((320, 320, 3), dtype=np.uint8)
     _paint_disk(ch1, 160, 30, 20)
-    nuclei0, labels0 = segment_nuclei(ch1, DetectionConfig(nuclei_border_margin=0))
+    nuclei0, labels0 = segment_nuclei(ch1, make_config(nuclei_border_margin=0))
     assert len(nuclei0) == 1
     top_row = int(np.nonzero(labels0 == nuclei0[0].id)[0].min())
-    kept, _ = segment_nuclei(ch1, DetectionConfig(nuclei_border_margin=top_row))
+    kept, _ = segment_nuclei(ch1, make_config(nuclei_border_margin=top_row))
     assert len(kept) == 1
-    excluded, labels_excluded = segment_nuclei(ch1, DetectionConfig(nuclei_border_margin=top_row + 1))
+    excluded, labels_excluded = segment_nuclei(ch1, make_config(nuclei_border_margin=top_row + 1))
     assert excluded == []
     assert np.any(labels_excluded == -1)
 
@@ -150,16 +150,16 @@ def test_border_margin_band_boundary_is_exact_on_top_and_bottom():
     # row h-1-m is kept at margin == m and excluded at margin == m+1.
     ch1_bottom = np.zeros((320, 320, 3), dtype=np.uint8)
     _paint_disk(ch1_bottom, 160, 290, 20)
-    nuclei_b0, labels_b0 = segment_nuclei(ch1_bottom, DetectionConfig(nuclei_border_margin=0))
+    nuclei_b0, labels_b0 = segment_nuclei(ch1_bottom, make_config(nuclei_border_margin=0))
     assert len(nuclei_b0) == 1
     max_row_excl = int(np.nonzero(labels_b0 == nuclei_b0[0].id)[0].max()) + 1
     bottom_margin = ch1_bottom.shape[0] - max_row_excl
     kept_b, _ = segment_nuclei(
-        ch1_bottom, DetectionConfig(nuclei_border_margin=bottom_margin)
+        ch1_bottom, make_config(nuclei_border_margin=bottom_margin)
     )
     assert len(kept_b) == 1
     excluded_b, labels_b_excl = segment_nuclei(
-        ch1_bottom, DetectionConfig(nuclei_border_margin=bottom_margin + 1)
+        ch1_bottom, make_config(nuclei_border_margin=bottom_margin + 1)
     )
     assert excluded_b == []
     assert np.any(labels_b_excl == -1)
@@ -190,7 +190,7 @@ def test_associate_fallback_uses_border_nuclei_blockers():
     border = NucleusDetection(-1, 30.0, 150.0, 1000, 25.0, 1.0, 0.0, touches_border=True)
     p = ParasiteDetection(1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95)
 
-    cfg = DetectionConfig()
+    cfg = make_config()
     # Without border blockers, the interior cell owns the parasite (distance 80 <= 95).
     associate_parasites_to_cells([interior], [p], cfg)
     assert p.kind == "amastigote"
@@ -209,7 +209,7 @@ def test_associate_fallback_uses_border_nuclei_blockers():
 
 
 def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: Path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     img_set = _make_border_fixture(tmp_path / "data")
     res = analyze_image_set(img_set, cfg)
 
@@ -300,7 +300,7 @@ def test_compute_stats_orphan_amastigotes_do_not_inflate_counts():
 def test_associate_manual_link_and_orphan_invariants():
     n1 = NucleusDetection(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
     n2 = NucleusDetection(2, 300.0, 100.0, 1256, 20.0, 1.0, 50.0)
-    cfg = DetectionConfig(max_cytoplasm_distance_px=10.0, require_near_nucleus_for_infection=True)
+    cfg = make_config(max_cytoplasm_distance_px=10.0, require_near_nucleus_for_infection=True)
 
     # Explicit manual link to a valid cell is preserved and distance is recomputed.
     far_manual = ParasiteDetection(
@@ -363,7 +363,7 @@ def test_associate_manual_unlinked_amastigote_near_border_cell_is_excluded_borde
     p = ParasiteDetection(
         1, 30.0, 150.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95, manual=True,
     )
-    associate_parasites_to_cells([interior], [p], DetectionConfig(), border_nuclei=[border])
+    associate_parasites_to_cells([interior], [p], make_config(), border_nuclei=[border])
     assert p.kind == "amastigote"
     assert p.assigned_cell_id == -1
     assert p.count_state == "excluded_border"
@@ -372,7 +372,7 @@ def test_associate_manual_unlinked_amastigote_near_border_cell_is_excluded_borde
 def test_associate_auto_assignment_clears_manual_flag_but_keeps_explicit_links():
     n1 = NucleusDetection(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
     n2 = NucleusDetection(2, 300.0, 100.0, 1256, 20.0, 1.0, 50.0)
-    cfg = DetectionConfig(
+    cfg = make_config(
         max_cytoplasm_distance_px=10.0, require_near_nucleus_for_infection=True
     )
 
@@ -578,7 +578,7 @@ def test_8bit_and_16bit_equivalent_images_give_matching_counts(tmp_path: Path):
     Image.fromarray(gray1_8.astype(np.uint16) * 257).save(p1_16)
     Image.fromarray(gray2_8.astype(np.uint16) * 257).save(p2_16)
 
-    cfg = DetectionConfig()
+    cfg = make_config()
     nuc8, _ = segment_nuclei(load_rgb_image(p1_8), cfg)
     nuc16, _ = segment_nuclei(load_rgb_image(p1_16), cfg)
     par8 = detect_parasites(load_rgb_image(p2_8), cfg)
@@ -614,7 +614,7 @@ def test_validate_image_shapes_and_pipeline_mismatch(tmp_path: Path):
     Image.fromarray(ch2).save(folder / "4hpi_1_CH2.tif")
     img_set = discover_image_sets(tmp_path)[0]
     with pytest.raises(ValueError) as ei_pipe:
-        analyze_image_set(img_set, DetectionConfig())
+        analyze_image_set(img_set, make_config())
     pipeline_msg = str(ei_pipe.value)
     assert str(img_set.ch1_path) in pipeline_msg
     assert str(img_set.ch2_path) in pipeline_msg
@@ -630,7 +630,7 @@ def test_analyze_image_set_rejects_mismatched_ch4(tmp_path: Path):
     img_set = discover_image_sets(tmp_path)[0]
     assert img_set.ch4_path is not None
     with pytest.raises(ValueError) as ei:
-        analyze_image_set(img_set, DetectionConfig())
+        analyze_image_set(img_set, make_config())
     msg = str(ei.value)
     assert "CH4" in msg and str(img_set.ch4_path) in msg and "(30, 41, 3)" in msg
 
@@ -828,7 +828,7 @@ def test_session_load_rejects_invalid_payloads(tmp_path: Path):
     p.write_text(json.dumps(good), encoding="utf-8")
     loaded = SessionData.load(p)
     assert loaded.results == []
-    assert loaded.config == DetectionConfig()
+    assert loaded.config == make_config()
 
 
 def test_image_analysis_result_from_dict_names_missing_required_keys():
@@ -861,11 +861,11 @@ def test_parasite_from_dict_validates_kind():
 
 
 def test_config_roundtrip_unknown_keys_and_atomic_save(tmp_path: Path):
-    cfg = DetectionConfig(nuclei_snr_threshold=4.5, max_cytoplasm_distance_px=77.0)
-    assert DetectionConfig.from_dict(cfg.to_dict()) == cfg
+    cfg = make_config(nuclei_snr_threshold=4.5, max_cytoplasm_distance_px=77.0)
+    assert config_from_dict(cfg.to_dict()) == cfg
 
     with pytest.raises(ValueError) as ei:
-        DetectionConfig.from_dict(
+        config_from_dict(
             {"nuclei_snr_treshold": 4.0, "zzz_bogus": 1, "aaa_bogus": 2}
         )
     msg = str(ei.value)
@@ -873,10 +873,10 @@ def test_config_roundtrip_unknown_keys_and_atomic_save(tmp_path: Path):
     assert msg.index("aaa_bogus") < msg.index("nuclei_snr_treshold") < msg.index("zzz_bogus")
 
     with pytest.raises(ValueError):
-        DetectionConfig.from_dict(["not", "a", "dict"])  # type: ignore[arg-type]
+        config_from_dict(["not", "a", "dict"])  # type: ignore[arg-type]
 
     target = tmp_path / "nested" / "deeper" / "cfg.json"
-    cfg.save(target)
+    save_config(cfg, target)
     assert target.exists()
     assert not target.with_suffix(target.suffix + ".tmp").exists()
-    assert DetectionConfig.load(target) == cfg
+    assert load_config(target) == cfg

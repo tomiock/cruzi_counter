@@ -23,8 +23,16 @@ from .associate import (
     compute_stats,
     effective_border_state,
 )
-from .config import DetectionConfig
-from .nuclei import NucleusDetection, rasterize_nuclei_labels
+from .core.config import ConfigValues
+from .core.geometry import (
+    center_in_region,
+    edge_distance,
+    field_shape,
+    rasterize_nuclei_labels,
+    rasterize_polygon_crop,
+)
+from .profiles.tcruzi.config import DEFAULT_CONFIG
+from .nuclei import NucleusDetection
 from .parasites import ParasiteDetection
 
 _SELECTION_KINDS = ("nucleus", "parasite")
@@ -272,75 +280,11 @@ def _owner_id(payload: Any) -> int:
     return int(value)
 
 
-def _shape(result: Any) -> Optional[tuple[int, int]]:
-    height = int(getattr(result, "image_height", 0) or 0)
-    width = int(getattr(result, "image_width", 0) or 0)
-    if height > 0 and width > 0:
-        return height, width
-    labels = getattr(result, "nuclei_labels", None)
-    if labels is not None:
-        array = np.asarray(labels)
-        if array.ndim == 2:
-            return int(array.shape[0]), int(array.shape[1])
-    return None
-
-
-def _rasterize_polygon_crop(
-    points: Any, shape: tuple[int, int]
-) -> Optional[tuple[np.ndarray, int, int]]:
-    """Rasterize within the image using the contour editor's fixed-point grid."""
-    height, width = int(shape[0]), int(shape[1])
-    if height <= 0 or width <= 0:
-        return None
-    pts = np.asarray(points, dtype=np.float64)
-    if pts.ndim != 2 or pts.shape[0] < 3 or pts.shape[1] != 2:
-        return None
-    xs = pts[:, 0]
-    ys = pts[:, 1]
-    if not np.all(np.isfinite(pts)) or np.max(np.abs(pts)) > (2**31 - 1) / 256:
-        return None
-    x0 = max(0, int(math.floor(float(xs.min()))))
-    x1 = min(width, int(math.ceil(float(xs.max()))) + 1)
-    y0 = max(0, int(math.floor(float(ys.min()))))
-    y1 = min(height, int(math.ceil(float(ys.max()))) + 1)
-    if x0 >= x1 or y0 >= y1:
-        return None
-    fixed = np.rint(pts * 256)
-    fixed -= (x0 * 256, y0 * 256)
-    if fixed.min() < -(2**31) or fixed.max() >= 2**31:
-        return None
-    crop = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
-    try:
-        cv2.fillPoly(
-            crop,
-            [fixed.astype(np.int32).reshape(-1, 1, 2)],
-            1,
-            shift=8,
-        )
-    except cv2.error:
-        return None
-    return crop != 0, x0, y0
-
-
-def _edge_distance(x: float, y: float, width: int, height: int) -> float:
-    return float(min(x, y, (width - 1) - x, (height - 1) - y))
-
-
-def _center_in_region(
-    region: Optional[np.ndarray], x: float, y: float, height: int, width: int
-) -> bool:
-    if region is None:
-        return True
-    cx = int(round(float(x)))
-    cy = int(round(float(y)))
-    return 0 <= cy < height and 0 <= cx < width and bool(region[cy, cx])
-
-
 @dataclass
 class ReviewState:
     """Review flags, manual overrides and derived statistics for one image."""
 
-    config: DetectionConfig = field(default_factory=DetectionConfig)
+    config: ConfigValues = field(default_factory=lambda: DEFAULT_CONFIG)
     excluded_nuclei: set[int] = field(default_factory=set)
     discarded_nuclei: set[int] = field(default_factory=set)
     # Sparse immutable original label footprints of discarded nuclei, archived
@@ -398,7 +342,7 @@ class ReviewState:
 
     @classmethod
     def from_unreviewed(
-        cls, config: DetectionConfig, parasites: list[ParasiteDetection]
+        cls, config: ConfigValues, parasites: list[ParasiteDetection]
     ) -> ReviewState:
         """Import legacy manual links before the first review edit."""
         return cls(
@@ -483,7 +427,7 @@ class ReviewState:
 
     @classmethod
     def from_dict(
-        cls, payload: Any, config: Optional[DetectionConfig] = None
+        cls, payload: Any, config: Optional[ConfigValues] = None
     ) -> "ReviewState":
         """Parse and validate a persisted review payload at the trust boundary."""
         if not isinstance(payload, dict):
@@ -584,7 +528,7 @@ class ReviewState:
         )
 
         return cls(
-            config=config if config is not None else DetectionConfig(),
+            config=config if config is not None else DEFAULT_CONFIG,
             pending_edits=pending_edits,
             excluded_nuclei=_parse_id_list(payload, "excluded_nuclei"),
             discarded_nuclei=discarded_nuclei,
@@ -695,7 +639,7 @@ class ReviewState:
                 "Review 'discarded_nucleus_runs' contains nucleus ID(s) that "
                 f"are not discarded: {stray_archived}."
             )
-        shape = _shape(result)
+        shape = field_shape(result)
         if self.discarded_nucleus_runs and shape is None:
             raise ValueError(
                 "Review 'discarded_nucleus_runs' requires an image shape."
@@ -882,7 +826,7 @@ class ReviewState:
                 "Border blockers do not support an estimated territory; "
                 "they are not accepted nuclei."
             )
-        raster = _rasterize_polygon_crop(points, labels.shape)
+        raster = rasterize_polygon_crop(points, labels.shape)
         if raster is None:
             raise ValueError(
                 f"The estimated territory must contain the whole nucleus "
@@ -954,7 +898,7 @@ class ReviewState:
                 or other in self.territories_needing_repair
             ):
                 continue
-            raster = _rasterize_polygon_crop(points, labels.shape)
+            raster = rasterize_polygon_crop(points, labels.shape)
             if raster is None:
                 continue
             mask, x0, y0 = raster
@@ -1089,7 +1033,7 @@ class ReviewState:
 
     def _draw_nucleus(self, result: Any, payload: Any) -> bool:
         points = _normalize_points(payload, "nucleus")
-        shape = _shape(result)
+        shape = field_shape(result)
         if shape is None:
             raise ValueError("No image is loaded to draw the nucleus.")
         height, width = shape
@@ -1797,7 +1741,7 @@ class ReviewState:
     # -------------------------------------------------------------- association
 
     def _association_labels(
-        self, result: Any, config: DetectionConfig, shape: Optional[tuple[int, int]]
+        self, result: Any, config: ConfigValues, shape: Optional[tuple[int, int]]
     ) -> Optional[np.ndarray]:
         if result.nuclei_labels is not None:
             labels = self.copy_active_nuclei_labels(result.nuclei_labels)
@@ -1831,7 +1775,7 @@ class ReviewState:
                 or len(points) < 3
             ):
                 continue
-            raster = _rasterize_polygon_crop(points, labels.shape)
+            raster = rasterize_polygon_crop(points, labels.shape)
             if raster is None:
                 continue
             territory_mask, x0, y0 = raster
@@ -1850,7 +1794,7 @@ class ReviewState:
     def recalculate(
         self,
         result: Any,
-        config: Optional[DetectionConfig] = None,
+        config: Optional[ConfigValues] = None,
         *,
         parasite_ids: Optional[set[int]] = None,
         border_ids: Optional[set[int]] = None,
@@ -1868,12 +1812,12 @@ class ReviewState:
         untouched.  ``border_ids`` lets a regional merge derive border fields
         for newly added nuclei/blockers only.
         """
-        cfg = config or self.config or DetectionConfig()
+        cfg = config or self.config or DEFAULT_CONFIG
         writeback_ids = parasite_ids
         border_write_ids = border_ids if writeback_ids is not None else None
         if writeback_ids is None:
             self.config = copy.deepcopy(cfg)
-        shape = _shape(result)
+        shape = field_shape(result)
         discarded_nuclei = set(self.discarded_nuclei)
         discarded_parasites = set(self.discarded_parasites)
         locked_nuclei = set(self.locked_nuclei)
@@ -2055,7 +1999,7 @@ class ReviewState:
                         continue
                     if nucleus_id in discarded_nuclei or nucleus_id in locked_nuclei:
                         continue
-                    edge = _edge_distance(
+                    edge = edge_distance(
                         float(nucleus.x), float(nucleus.y), width, height
                     )
                     nucleus.border_state = "in" if edge >= diag.r_mem_px else "out"
@@ -2077,7 +2021,7 @@ class ReviewState:
                         or blocker_id in locked_nuclei
                     ):
                         continue
-                    edge = _edge_distance(
+                    edge = edge_distance(
                         float(blocker.x), float(blocker.y), width, height
                     )
                     blocker.border_state = "in" if edge >= diag.r_mem_px else "out"
@@ -2228,7 +2172,7 @@ class ReviewState:
                 or owner_id in self.territories_needing_repair
             ):
                 continue
-            raster = _rasterize_polygon_crop(points, shape)
+            raster = rasterize_polygon_crop(points, shape)
             if raster is None:
                 continue
             crop, x0, y0 = raster
@@ -2240,8 +2184,8 @@ class ReviewState:
     def _merge_ch1(
         self,
         result: Any,
-        old_cfg: DetectionConfig,
-        new_cfg: DetectionConfig,
+        old_cfg: ConfigValues,
+        new_cfg: ConfigValues,
         fresh_nuclei: list[NucleusDetection],
         fresh_border_nuclei: list[NucleusDetection],
         fresh_nuclei_labels: Optional[np.ndarray],
@@ -2323,7 +2267,7 @@ class ReviewState:
             # to matching replacement objects below instead of blocking
             # redetection of the selected host.
             for existing in (*result.nuclei, *result.border_nuclei):
-                if not _center_in_region(
+                if not center_in_region(
                     region,
                     float(existing.x),
                     float(existing.y),
@@ -2467,7 +2411,7 @@ class ReviewState:
             if area < min_interior_area or area > max_interior_area:
                 continue
             x, y = float(xs.mean()), float(ys.mean())
-            if not _center_in_region(region, x, y, height, width):
+            if not center_in_region(region, x, y, height, width):
                 continue
             binary = clipped.astype(np.uint8)
             solidity = float(regionprops(binary)[0].solidity)
@@ -2496,7 +2440,7 @@ class ReviewState:
             if area < int(new_cfg.border_blocker_min_area):
                 continue
             x, y = float(xs.mean()), float(ys.mean())
-            if not _center_in_region(region, x, y, height, width):
+            if not center_in_region(region, x, y, height, width):
                 continue
             binary = clipped.astype(np.uint8)
             solidity = float(regionprops(binary)[0].solidity)
@@ -2552,7 +2496,7 @@ class ReviewState:
     def _merge_ch2(
         self,
         result: Any,
-        new_cfg: DetectionConfig,
+        new_cfg: ConfigValues,
         fresh_parasites: list[ParasiteDetection],
         region: Optional[np.ndarray] = None,
     ) -> None:
@@ -2560,7 +2504,7 @@ class ReviewState:
         had_decisions = not self.is_empty()
         height = width = 0
         if region is not None:
-            shape = _shape(result)
+            shape = field_shape(result)
             if shape is None:
                 shape = (int(region.shape[0]), int(region.shape[1]))
             if region.shape != shape:
@@ -2570,7 +2514,7 @@ class ReviewState:
                 )
             height, width = shape
             for parasite in result.parasites:
-                if not _center_in_region(
+                if not center_in_region(
                     region,
                     float(parasite.x),
                     float(parasite.y),
@@ -2611,7 +2555,7 @@ class ReviewState:
         added_parasites: list[ParasiteDetection] = []
         for cand in fresh_parasites:
             fx, fy = float(cand.x), float(cand.y)
-            if region is not None and not _center_in_region(
+            if region is not None and not center_in_region(
                 region, fx, fy, height, width
             ):
                 continue
@@ -2633,7 +2577,7 @@ class ReviewState:
     def merge_redetection(
         self,
         result: Any,
-        config: DetectionConfig,
+        config: ConfigValues,
         *,
         fresh_nuclei: Optional[list[NucleusDetection]] = None,
         fresh_border_nuclei: Optional[list[NucleusDetection]] = None,
@@ -2663,7 +2607,7 @@ class ReviewState:
             shape_candidates: list[tuple[int, int]] = []
             if image_shape is not None:
                 shape_candidates.append((int(image_shape[0]), int(image_shape[1])))
-            existing_shape = _shape(result)
+            existing_shape = field_shape(result)
             if existing_shape is not None:
                 shape_candidates.append(existing_shape)
             if fresh_nuclei_labels is not None:
@@ -2713,7 +2657,7 @@ class ReviewState:
             result.image_height = int(image_shape[0])
             result.image_width = int(image_shape[1])
         if region is not None:
-            shape = _shape(result)
+            shape = field_shape(result)
             if shape is None:
                 raise ValueError(
                     "Cannot merge a redetection region without an image shape."
@@ -2722,7 +2666,7 @@ class ReviewState:
             regional_ids = {
                 int(parasite.id)
                 for parasite in result.parasites
-                if _center_in_region(
+                if center_in_region(
                     region,
                     float(parasite.x),
                     float(parasite.y),

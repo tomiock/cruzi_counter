@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from biocounter.config import DetectionConfig
+from _config_helpers import make_config
 from biocounter.io_utils import discover_image_sets
 from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
 
@@ -79,7 +79,7 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     assert len(sets) == 1
     img_set = sets[0]
     assert img_set.ch4_path == ch4_path
-    cfg = DetectionConfig()
+    cfg = make_config()
 
     base = analyze_image_set(img_set, cfg)
     assert base.nuclei and base.parasites

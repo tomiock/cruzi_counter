@@ -20,7 +20,8 @@ import numpy as np
 from PIL import Image
 
 from biocounter.associate import associate_parasites_to_cells
-from biocounter.config import DetectionConfig
+from biocounter.core.config import ConfigValues
+from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.io_utils import (
     discover_image_sets,
     load_rgb_image,
@@ -219,7 +220,7 @@ def _aggregate_records(records: list[dict]) -> dict:
 def _run_stages(
     ch1: np.ndarray,
     ch2: np.ndarray,
-    cfg: DetectionConfig,
+    cfg: ConfigValues,
     segment_fn,
     detect_fn,
     associate_fn,
@@ -279,7 +280,7 @@ def _build_field_record(
 def _analyze_field(
     task,
     *,
-    cfg: DetectionConfig,
+    cfg: ConfigValues,
     overlays_dir: Path,
     comp_dir: Path,
     segment_fn,
@@ -551,7 +552,7 @@ def main(
         print(f"Invalid --fail-over: {exc}")
         return 2
 
-    cfg = DetectionConfig()
+    cfg = DEFAULT_CONFIG
     injected_callables = segment_fn is not None or detect_fn is not None or associate_fn is not None
     segment_fn = segment_fn or segment_nuclei
     detect_fn = detect_fn or detect_parasites

@@ -32,12 +32,8 @@ from PySide6.QtWidgets import (
 )
 from skimage.measure import regionprops
 
-from .config import (
-    ASSOC_PARAM_FIELDS,
-    CH1_PARAM_FIELDS,
-    CH2_PARAM_FIELDS,
-    DetectionConfig,
-)
+from .core.config import ConfigValues
+from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .io_utils import load_rgb_image, make_merged_rgb
 from .nuclear_review import review_nuclei
 from .nuclei import NucleusDetection
@@ -209,23 +205,28 @@ def _same_closed_polygons(
 
 
 def _stage_merged_config(
-    base: DetectionConfig,
-    desired: DetectionConfig,
+    base: ConfigValues,
+    desired: ConfigValues,
     *,
     update_ch1: bool,
     update_ch2: bool,
-) -> DetectionConfig:
+) -> ConfigValues:
     """Return base updated only for the stages actually applied."""
-    merged = copy.deepcopy(base)
-    for name in ASSOC_PARAM_FIELDS:
-        setattr(merged, name, getattr(desired, name))
+    stages = CONFIG_SCHEMA.fields_by_stage
+    updates = {spec.key: desired.values[spec.key] for spec in stages["association"]}
     if update_ch1:
-        for name in CH1_PARAM_FIELDS:
-            setattr(merged, name, getattr(desired, name))
+        updates.update(
+            {spec.key: desired.values[spec.key] for spec in stages["host_detection"]}
+        )
     if update_ch2:
-        for name in CH2_PARAM_FIELDS:
-            setattr(merged, name, getattr(desired, name))
-    return merged
+        updates.update(
+            {
+                spec.key: desired.values[spec.key]
+                for stage in ("target_detection", "target_classification")
+                for spec in stages[stage]
+            }
+        )
+    return base.with_values(updates)
 
 
 class ReviewEditor(QWidget):
@@ -238,11 +239,11 @@ class ReviewEditor(QWidget):
         status: QStatusBar,
         parent: Optional[QWidget] = None,
         *,
-        parameter_config: Optional[Callable[[], DetectionConfig]] = None,
+        parameter_config: Optional[Callable[[], ConfigValues]] = None,
     ):
         super().__init__(parent)
         self.status = status
-        self.config = DetectionConfig()
+        self.config = DEFAULT_CONFIG
         self._parameter_config = parameter_config
         self.results: list[ImageAnalysisResult] = []
         self._channels: dict[str, np.ndarray] = {}
@@ -689,7 +690,7 @@ class ReviewEditor(QWidget):
 
     # -------------------------------------------------------------- loading
 
-    def _field_config(self, result: ImageAnalysisResult) -> DetectionConfig:
+    def _field_config(self, result: ImageAnalysisResult) -> ConfigValues:
         """Return the config that currently governs one field."""
         if result.applied_config is not None:
             return result.applied_config
@@ -698,7 +699,7 @@ class ReviewEditor(QWidget):
             return state.config
         return self.config
 
-    def _lasso_config(self, result: ImageAnalysisResult) -> DetectionConfig:
+    def _lasso_config(self, result: ImageAnalysisResult) -> ConfigValues:
         """Return the live Parameters panel config for lasso actions."""
         if self._parameter_config is not None:
             return self._parameter_config()
@@ -708,7 +709,7 @@ class ReviewEditor(QWidget):
         self,
         result: ImageAnalysisResult,
         state: ReviewState,
-        requested: DetectionConfig,
+        requested: ConfigValues,
     ) -> None:
         """Record association parameters from a lasso action as the baseline.
 
@@ -752,7 +753,7 @@ class ReviewEditor(QWidget):
         finally:
             self._switching_field = False
 
-        self.config = session.config if isinstance(session.config, DetectionConfig) else DetectionConfig()
+        self.config = session.config if isinstance(session.config, ConfigValues) else DEFAULT_CONFIG
         self.results = session.results
         for result in self.results:
             state = result.review_state

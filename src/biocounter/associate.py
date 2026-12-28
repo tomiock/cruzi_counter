@@ -11,7 +11,8 @@ import numpy as np
 from scipy import ndimage as ndi
 from skimage.measure import regionprops
 
-from .config import DetectionConfig
+from .core.config import ConfigValues
+from .profiles.tcruzi.config import DEFAULT_CONFIG
 from .nuclei import NucleusDetection
 from .parasites import ParasiteDetection
 
@@ -89,9 +90,9 @@ def effective_border_state(nucleus: NucleusDetection) -> str:
     return "in"
 
 
-def field_scale(nuclei: list[NucleusDetection], config: DetectionConfig | None = None) -> float:
+def field_scale(nuclei: list[NucleusDetection], config: ConfigValues | None = None) -> float:
     """Deterministic field scale from median accepted nuclear equivalent radius."""
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     radii = sorted(
         float(n.equiv_radius)
         for n in nuclei
@@ -111,10 +112,10 @@ def field_scale(nuclei: list[NucleusDetection], config: DetectionConfig | None =
 
 
 def effective_max_cytoplasm_distance(
-    nuclei: list[NucleusDetection], config: DetectionConfig | None = None
+    nuclei: list[NucleusDetection], config: ConfigValues | None = None
 ) -> float:
     """Scale-aware cytoplasmic membership radius (95 px at reference scale)."""
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     return float(cfg.max_cytoplasm_distance_px * field_scale(nuclei, cfg))
 
 
@@ -126,7 +127,7 @@ def _prepare_owner_labels(
     nuclei: list[NucleusDetection],
     border_nuclei: Optional[list[NucleusDetection]],
     nuclei_labels: Optional[np.ndarray],
-    cfg: DetectionConfig,
+    cfg: ConfigValues,
 ) -> tuple[Optional[np.ndarray], list[NucleusDetection]]:
     """Return owner label map (positive accepted, negative qualifying borders)."""
     if nuclei_labels is None:
@@ -229,7 +230,7 @@ def _prepare_owner_labels(
 def _reference_margin(
     nuclei: list[NucleusDetection],
     parasites: list[ParasiteDetection],
-    cfg: DetectionConfig,
+    cfg: ConfigValues,
     image_shape: Optional[tuple[int, int]],
 ) -> tuple[float, dict, str, bool, Optional[str]]:
     """Compute image-local M_far reference from pre-border accepted assignments."""
@@ -335,7 +336,7 @@ def _nearest_by_circle(
 def associate_parasites_to_cells(
     nuclei: list[NucleusDetection],
     parasites: list[ParasiteDetection],
-    config: DetectionConfig | None = None,
+    config: ConfigValues | None = None,
     nuclei_labels: Optional[np.ndarray] = None,
     border_nuclei: Optional[list[NucleusDetection]] = None,
     return_diagnostics: bool = False,
@@ -350,7 +351,7 @@ def associate_parasites_to_cells(
     demoting excluded border-owned parasites to ``extracellular``.
     """
     t0 = perf_counter()
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     scale = field_scale(nuclei, cfg)
     eff_max = float(cfg.max_cytoplasm_distance_px * scale)
     diag = AssociationDiagnostics(

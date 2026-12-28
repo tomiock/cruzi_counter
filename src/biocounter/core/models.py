@@ -1,0 +1,440 @@
+"""Generic domain models shared by core, review, UI and profiles."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Optional
+
+import numpy as np
+
+Point = tuple[float, float]
+JSONValue = Any
+
+
+@dataclass
+class Geometry:
+    """Spatial and photometric properties of a detected object."""
+
+    x: float
+    y: float
+    area: int
+    solidity: float
+    equiv_radius: Optional[float] = None
+    contour_xy: Optional[list[Point]] = None
+    mean_intensity: Optional[float] = None
+    peak_intensity: Optional[float] = None
+
+
+@dataclass
+class HostObject:
+    """A detected host (for example a cell nucleus)."""
+
+    id: int
+    geometry: Geometry
+    class_id: Optional[str] = None
+    touches_border: bool = False
+    border_state: Optional[str] = None
+    manual: bool = False
+    uncertain: bool = False
+    uncertainty_reason: Optional[str] = None
+    confidence: Optional[float] = None
+    measurements: dict[str, float] = field(default_factory=dict)
+
+    # Compatibility accessors for phase-2 consumers that are decomposed later.
+    @property
+    def x(self) -> float:
+        return self.geometry.x
+
+    @x.setter
+    def x(self, value: float) -> None:
+        self.geometry.x = float(value)
+
+    @property
+    def y(self) -> float:
+        return self.geometry.y
+
+    @y.setter
+    def y(self, value: float) -> None:
+        self.geometry.y = float(value)
+
+    @property
+    def area(self) -> int:
+        return self.geometry.area
+
+    @area.setter
+    def area(self, value: int) -> None:
+        self.geometry.area = int(value)
+
+    @property
+    def solidity(self) -> float:
+        return self.geometry.solidity
+
+    @solidity.setter
+    def solidity(self, value: float) -> None:
+        self.geometry.solidity = float(value)
+
+    @property
+    def equiv_radius(self) -> float:
+        if self.geometry.equiv_radius is not None:
+            return float(self.geometry.equiv_radius)
+        return float(np.sqrt(max(float(self.geometry.area), 1.0) / np.pi))
+
+    @equiv_radius.setter
+    def equiv_radius(self, value: float) -> None:
+        self.geometry.equiv_radius = float(value)
+
+    @property
+    def contour_xy(self) -> Optional[list[Point]]:
+        return self.geometry.contour_xy
+
+    @contour_xy.setter
+    def contour_xy(self, value: Optional[list[Point]]) -> None:
+        self.geometry.contour_xy = value
+
+    @property
+    def mean_intensity(self) -> float:
+        return 0.0 if self.geometry.mean_intensity is None else float(self.geometry.mean_intensity)
+
+    @mean_intensity.setter
+    def mean_intensity(self, value: float) -> None:
+        self.geometry.mean_intensity = float(value)
+
+    @property
+    def peak_intensity(self) -> float:
+        return 0.0 if self.geometry.peak_intensity is None else float(self.geometry.peak_intensity)
+
+    @peak_intensity.setter
+    def peak_intensity(self, value: float) -> None:
+        self.geometry.peak_intensity = float(value)
+
+    @property
+    def border_uncertain_reason(self) -> Optional[str]:
+        return self.uncertainty_reason
+
+    @border_uncertain_reason.setter
+    def border_uncertain_reason(self, value: Optional[str]) -> None:
+        self.uncertainty_reason = value
+
+    @property
+    def membrane_unknown(self) -> bool:
+        return bool(self.measurements.get("membrane_unknown", 0.0))
+
+    @membrane_unknown.setter
+    def membrane_unknown(self, value: bool) -> None:
+        if value:
+            self.measurements["membrane_unknown"] = 1.0
+        else:
+            self.measurements.pop("membrane_unknown", None)
+
+    def move_to(self, x: float, y: float) -> None:
+        self.geometry.x = float(x)
+        self.geometry.y = float(y)
+
+    def resize_radius(self, radius: float) -> None:
+        radius = max(1.0, float(radius))
+        self.geometry.equiv_radius = radius
+        self.geometry.area = int(round(np.pi * radius * radius))
+
+
+@dataclass
+class TargetObject:
+    """A detected target (for example a parasite body)."""
+
+    id: int
+    geometry: Geometry
+    class_id: Optional[str] = None
+    host_id: Optional[int] = None
+    distance_to_host: Optional[float] = None
+    group_id: Optional[int] = None
+    manual: bool = False
+    uncertain: bool = False
+    uncertainty_reason: Optional[str] = None
+    confidence: Optional[float] = None
+    measurements: dict[str, float] = field(default_factory=dict)
+    count_state: Optional[str] = None
+
+    # Compatibility accessors for phase-2 consumers that are decomposed later.
+    @property
+    def x(self) -> float:
+        return self.geometry.x
+
+    @x.setter
+    def x(self, value: float) -> None:
+        self.geometry.x = float(value)
+
+    @property
+    def y(self) -> float:
+        return self.geometry.y
+
+    @y.setter
+    def y(self, value: float) -> None:
+        self.geometry.y = float(value)
+
+    @property
+    def area(self) -> int:
+        return self.geometry.area
+
+    @area.setter
+    def area(self, value: int) -> None:
+        self.geometry.area = int(value)
+
+    @property
+    def core_area(self) -> int:
+        return self.geometry.area
+
+    @core_area.setter
+    def core_area(self, value: int) -> None:
+        self.geometry.area = int(value)
+
+    @property
+    def solidity(self) -> float:
+        return self.geometry.solidity
+
+    @solidity.setter
+    def solidity(self, value: float) -> None:
+        self.geometry.solidity = float(value)
+
+    @property
+    def equiv_radius(self) -> float:
+        if self.geometry.equiv_radius is not None:
+            return float(self.geometry.equiv_radius)
+        return float(np.sqrt(max(float(self.geometry.area), 1.0) / np.pi))
+
+    @equiv_radius.setter
+    def equiv_radius(self, value: float) -> None:
+        self.geometry.equiv_radius = float(value)
+
+    @property
+    def contour_xy(self) -> Optional[list[Point]]:
+        return self.geometry.contour_xy
+
+    @contour_xy.setter
+    def contour_xy(self, value: Optional[list[Point]]) -> None:
+        self.geometry.contour_xy = value
+
+    @property
+    def peak_intensity(self) -> float:
+        return 0.0 if self.geometry.peak_intensity is None else float(self.geometry.peak_intensity)
+
+    @peak_intensity.setter
+    def peak_intensity(self, value: float) -> None:
+        self.geometry.peak_intensity = float(value)
+
+    @property
+    def kind(self) -> Optional[str]:
+        return self.class_id
+
+    @kind.setter
+    def kind(self, value: Optional[str]) -> None:
+        self.class_id = value
+
+    @property
+    def assigned_cell_id(self) -> Optional[int]:
+        return self.host_id
+
+    @assigned_cell_id.setter
+    def assigned_cell_id(self, value: Optional[int]) -> None:
+        self.host_id = value
+
+    @property
+    def distance_to_nucleus(self) -> Optional[float]:
+        return self.distance_to_host
+
+    @distance_to_nucleus.setter
+    def distance_to_nucleus(self, value: Optional[float]) -> None:
+        self.distance_to_host = value
+
+    @property
+    def tail_length(self) -> float:
+        return float(self.measurements.get("tail_length", 0.0))
+
+    @tail_length.setter
+    def tail_length(self, value: float) -> None:
+        self.measurements["tail_length"] = float(value)
+
+    @property
+    def aspect_ratio(self) -> float:
+        return float(self.measurements.get("aspect_ratio", 1.0))
+
+    @aspect_ratio.setter
+    def aspect_ratio(self, value: float) -> None:
+        self.measurements["aspect_ratio"] = float(value)
+
+    @property
+    def in_cluster(self) -> bool:
+        return bool(self.measurements.get("in_cluster", 0.0))
+
+    @in_cluster.setter
+    def in_cluster(self, value: bool) -> None:
+        if value:
+            self.measurements["in_cluster"] = 1.0
+        else:
+            self.measurements.pop("in_cluster", None)
+
+    @property
+    def border_uncertain_reason(self) -> Optional[str]:
+        return self.uncertainty_reason
+
+    @border_uncertain_reason.setter
+    def border_uncertain_reason(self, value: Optional[str]) -> None:
+        self.uncertainty_reason = value
+
+    @property
+    def membrane_unknown(self) -> bool:
+        return bool(self.measurements.get("membrane_unknown", 0.0))
+
+    @membrane_unknown.setter
+    def membrane_unknown(self, value: bool) -> None:
+        if value:
+            self.measurements["membrane_unknown"] = 1.0
+        else:
+            self.measurements.pop("membrane_unknown", None)
+
+
+@dataclass
+class FieldStats:
+    """Profile-defined count values plus per-host target counts."""
+
+    values: dict[str, int | float] = field(default_factory=dict)
+    per_host_counts: dict[int, int] = field(default_factory=dict)
+
+    def __getitem__(self, key: str) -> int | float:
+        return self.values[key]
+
+    def __getattr__(self, name: str) -> Any:
+        values = self.__dict__.get("values")
+        if values is not None and name in values:
+            return values[name]
+        raise AttributeError(name)
+
+    @property
+    def per_cell_ama_counts(self) -> dict[int, int]:
+        return self.per_host_counts
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "values": dict(self.values),
+            "per_host_counts": {
+                str(int(key)): int(value) for key, value in sorted(self.per_host_counts.items())
+            },
+        }
+
+
+@dataclass
+class StageDiagnostics:
+    """Generic diagnostics emitted by a stage or strategy."""
+
+    stage_id: str
+    duration_ms: float = 0.0
+    counts: dict[str, int] = field(default_factory=dict)
+    metrics: dict[str, JSONValue] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "ms":
+            return self.duration_ms
+        counts = self.__dict__.get("counts")
+        if counts is not None and name in counts:
+            return counts[name]
+        metrics = self.__dict__.get("metrics")
+        if metrics is not None and name in metrics:
+            return metrics[name]
+        raise AttributeError(name)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage_id": self.stage_id,
+            "duration_ms": float(self.duration_ms),
+            "counts": dict(self.counts),
+            "metrics": dict(self.metrics),
+            "warnings": list(self.warnings),
+        }
+
+
+@dataclass
+class ImageSet:
+    """A field of view described by generic metadata and channel paths."""
+
+    sample_id: str
+    metadata: dict[str, str | int]
+    channels: dict[str, Any]
+
+    # Compatibility properties for legacy phase-2 consumers.
+    @property
+    def condition(self) -> str:
+        return str(self.metadata.get("condition", ""))
+
+    @property
+    def field_label(self) -> str:
+        return str(self.metadata.get("field_label", ""))
+
+    @property
+    def field_number(self) -> int:
+        value = self.metadata.get("field_number", 0)
+        return int(value) if isinstance(value, (int, float, str)) else 0
+
+    @property
+    def timepoint(self) -> str:
+        return str(self.metadata.get("timepoint", ""))
+
+    @property
+    def ch1_path(self):
+        return self.channels.get("ch1")
+
+    @property
+    def ch2_path(self):
+        return self.channels.get("ch2")
+
+    @property
+    def ch4_path(self):
+        return self.channels.get("ch4")
+
+    @property
+    def contar_path(self):
+        return self.channels.get("contar")
+
+    def metadata_for(self, key: str, default: Any = None) -> Any:
+        return self.metadata.get(key, default)
+
+
+@dataclass
+class LoadedField:
+    """A field whose declared channels have been loaded into memory."""
+
+    image_set: ImageSet
+    channels: Mapping[str, np.ndarray]
+
+
+@dataclass
+class HostDetectionResult:
+    hosts: list[HostObject]
+    border_hosts: list[HostObject]
+    labels: Optional[np.ndarray]
+    diagnostics: StageDiagnostics
+
+
+@dataclass
+class TargetDetectionResult:
+    targets: list[TargetObject]
+    diagnostics: StageDiagnostics
+
+
+@dataclass
+class TargetClassificationResult:
+    targets: list[TargetObject]
+    diagnostics: StageDiagnostics
+
+
+@dataclass
+class AssociationResult:
+    hosts: list[HostObject]
+    border_hosts: list[HostObject]
+    targets: list[TargetObject]
+    diagnostics: StageDiagnostics
+
+
+@dataclass(frozen=True)
+class Provenance:
+    profile_id: str
+    profile_version: int
+    stage_strategy_ids: dict[str, str]

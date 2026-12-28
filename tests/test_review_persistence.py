@@ -10,13 +10,8 @@ import pytest
 from PIL import Image
 
 from biocounter import export_excel
-from biocounter.config import (
-    ASSOC_PARAM_FIELDS,
-    CH1_PARAM_FIELDS,
-    CH2_PARAM_FIELDS,
-    DetectionConfig,
-    changed_stages,
-)
+from _config_helpers import make_config
+from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.export_excel import _overlay_inputs
 from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
 from biocounter.parasites import ParasiteDetection
@@ -102,7 +97,7 @@ def _make_result(tmp_path: Path, *, reviewed: bool = False) -> ImageAnalysisResu
 
 
 def _apply_combined_decisions(result: ImageAnalysisResult) -> ReviewState:
-    cfg = DetectionConfig()
+    cfg = make_config()
     state = ReviewState(config=cfg)
     result.review_state = state
     state.apply(
@@ -139,7 +134,7 @@ def _apply_combined_decisions(result: ImageAnalysisResult) -> ReviewState:
 
 
 def test_review_roundtrip_pending_and_recalculated(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path, reviewed=True)
     state = _apply_combined_decisions(result)
 
@@ -231,7 +226,7 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
 
 
 def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     payload = result.to_dict(config=cfg)
     payload["review"] = ReviewState(config=cfg).to_dict()
@@ -281,7 +276,7 @@ def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
     ],
 )
 def test_bad_review_payload_fails_load(tmp_path, label):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     payload = result.to_dict(config=cfg)
     payload["review"] = ReviewState(config=cfg).to_dict()
@@ -383,7 +378,7 @@ def test_bad_review_payload_fails_load(tmp_path, label):
 
 
 def test_session_load_wraps_bad_review_error(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     payload = result.to_dict(config=cfg)
     payload["review"] = ReviewState(config=cfg).to_dict()
@@ -403,7 +398,7 @@ def test_session_load_wraps_bad_review_error(tmp_path):
 
 
 def test_legacy_session_without_review_keeps_existing_stats_and_pins(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites = [
         _parasite(1, 100, 94, owner=1, manual=True),
@@ -453,7 +448,7 @@ def test_legacy_session_without_review_keeps_existing_stats_and_pins(tmp_path):
 
 
 def test_excel_overlay_hides_discarded_and_unlinks_non_counted(tmp_path, monkeypatch):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path, reviewed=True)
     state = ReviewState(config=cfg)
     result.review_state = state
@@ -509,7 +504,7 @@ def test_excel_overlay_hides_discarded_and_unlinks_non_counted(tmp_path, monkeyp
 
 
 def test_draw_territory_validates_whole_owner_and_no_other_active_labels(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     state = ReviewState(config=cfg)
     result.review_state = state
@@ -585,7 +580,7 @@ def test_draw_territory_validates_whole_owner_and_no_other_active_labels(tmp_pat
 
 
 def test_territory_blocks_new_nucleus_inside_and_conflicting_restore(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
     state = ReviewState(config=cfg)
@@ -635,7 +630,7 @@ def test_territory_blocks_new_nucleus_inside_and_conflicting_restore(tmp_path):
 
 
 def test_valid_territory_reassigns_parasite_and_owner_delete_removes_territory(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
     state = ReviewState(config=cfg)
@@ -676,7 +671,7 @@ def test_valid_territory_reassigns_parasite_and_owner_delete_removes_territory(t
 
 
 def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_association(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
     invalid_owner = [(150.0, 150.0), (195.0, 150.0), (195.0, 195.0), (150.0, 195.0)]
@@ -746,34 +741,60 @@ def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_associa
     assert parasite.assigned_cell_id == 1
 
 
-def test_config_stage_fields_partition_detection_config():
-    all_fields = set(DetectionConfig.__dataclass_fields__)
-    assert CH1_PARAM_FIELDS & CH2_PARAM_FIELDS == set()
-    assert CH1_PARAM_FIELDS & ASSOC_PARAM_FIELDS == set()
-    assert CH2_PARAM_FIELDS & ASSOC_PARAM_FIELDS == set()
-    assert CH1_PARAM_FIELDS | CH2_PARAM_FIELDS | ASSOC_PARAM_FIELDS == all_fields
+def test_config_stage_fields_partition_schema():
+    stages = CONFIG_SCHEMA.fields_by_stage
+    keys = {
+        stage: {spec.key for spec in specs} for stage, specs in stages.items()
+    }
+    assert set(keys) == {
+        "host_detection",
+        "target_detection",
+        "target_classification",
+        "association",
+    }
+    assert [len(keys[name]) for name in (
+        "host_detection",
+        "target_detection",
+        "target_classification",
+        "association",
+    )] == [14, 10, 6, 7]
+    assert len(CONFIG_SCHEMA.fields) == 37
+    assert set().union(*keys.values()) == set(CONFIG_SCHEMA.fields_by_key)
+    values = list(keys.values())
+    assert all(
+        not (values[i] & values[j])
+        for i in range(len(values))
+        for j in range(i + 1, len(values))
+    )
 
-    base = DetectionConfig()
-    assert changed_stages(base, DetectionConfig()) == (False, False, False)
-    assert changed_stages(base, DetectionConfig(nuclei_snr_threshold=4.5)) == (
-        True,
-        False,
-        False,
-    )
-    assert changed_stages(base, DetectionConfig(parasite_min_peak_intensity=18.0)) == (
-        False,
-        True,
-        False,
-    )
-    assert changed_stages(base, DetectionConfig(max_cytoplasm_distance_px=40.0)) == (
-        False,
-        False,
-        True,
-    )
+    base = make_config()
+
+    def changed(new):
+        return CONFIG_SCHEMA.changed_stages(base, new)
+
+    assert changed(make_config()) == {stage: False for stage in keys}
+    assert changed(make_config(nuclei_snr_threshold=4.5)) == {
+        "host_detection": True,
+        "target_detection": False,
+        "target_classification": False,
+        "association": False,
+    }
+    assert changed(make_config(parasite_min_peak_intensity=18.0)) == {
+        "host_detection": False,
+        "target_detection": True,
+        "target_classification": False,
+        "association": False,
+    }
+    assert changed(make_config(max_cytoplasm_distance_px=40.0)) == {
+        "host_detection": False,
+        "target_detection": False,
+        "target_classification": False,
+        "association": True,
+    }
 
 
 def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     state = ReviewState.from_unreviewed(cfg, result.parasites)
     result.review_state = state
@@ -799,7 +820,7 @@ def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
     ]
     loaded_state.merge_redetection(
         loaded,
-        DetectionConfig(parasite_min_peak_intensity=15.0),
+        make_config(parasite_min_peak_intensity=15.0),
         fresh_parasites=fresh_parasites,
     )
     by_id = {int(p.id): p for p in loaded.parasites}
@@ -812,7 +833,7 @@ def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
 
 
 def test_multiple_moves_roundtrip_suppress_source_and_current_not_distant(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     state = ReviewState.from_unreviewed(cfg, result.parasites)
     result.review_state = state
@@ -868,7 +889,7 @@ def test_multiple_moves_roundtrip_suppress_source_and_current_not_distant(tmp_pa
 
 
 def test_legacy_moved_id_without_origin_loads_and_dedups_only_current(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites[0].x = 112.0
     result.parasites[0].y = 108.0
@@ -906,7 +927,7 @@ def test_legacy_moved_id_without_origin_loads_and_dedups_only_current(tmp_path):
 
 
 def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     state = ReviewState(config=cfg)
     result.review_state = state
@@ -952,7 +973,7 @@ def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
 
 
 def test_delete_created_parasite_clears_move_provenance_and_roundtrips(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     state = ReviewState(config=cfg)
     result.review_state = state
@@ -973,7 +994,7 @@ def test_delete_created_parasite_clears_move_provenance_and_roundtrips(tmp_path)
 
 
 def test_discarded_parasite_keeps_owner_across_ch1_merge_and_restores(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = _make_result(tmp_path)
     state = ReviewState.from_unreviewed(cfg, result.parasites)
     result.review_state = state
@@ -1019,7 +1040,7 @@ def test_discarded_parasite_keeps_owner_across_ch1_merge_and_restores(tmp_path):
 
 
 def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     shape = (400, 480)
     # 6 interior nuclei:
     #   1: CH4 locked (with member parasite 1)
@@ -1105,7 +1126,7 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
         _parasite(4, 255, 340),
     ]
 
-    new_cfg = DetectionConfig(
+    new_cfg = make_config(
         nuclei_snr_threshold=3.0,
         parasite_min_peak_intensity=18.0,
         max_cytoplasm_distance_px=55.0,
@@ -1167,7 +1188,7 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
 
 
 def test_result_recompute_association_respects_review_state_locks(tmp_path):
-    cfg = DetectionConfig(max_cytoplasm_distance_px=95.0)
+    cfg = make_config(max_cytoplasm_distance_px=95.0)
     result = _make_result(tmp_path)
     state = ReviewState.from_unreviewed(cfg, result.parasites)
     result.review_state = state
@@ -1177,7 +1198,7 @@ def test_result_recompute_association_respects_review_state_locks(tmp_path):
 
     # Shrinking cytoplasm distance to 1 px via result.recompute_association must
     # still honor locked nucleus 1 and manual kind of parasite 2.
-    result.recompute_association(DetectionConfig(max_cytoplasm_distance_px=1.0))
+    result.recompute_association(make_config(max_cytoplasm_distance_px=1.0))
     by_id = {int(p.id): p for p in result.parasites}
     assert by_id[1].assigned_cell_id == 1
     assert by_id[2].kind == "trypomastigote"
@@ -1186,7 +1207,7 @@ def test_result_recompute_association_respects_review_state_locks(tmp_path):
 def test_merge_ch1_rasterizes_kept_nuclei_when_old_labels_missing_and_enforces_detector_gates(
     tmp_path,
 ):
-    cfg = DetectionConfig(nuclei_min_area=420, nuclei_min_solidity=0.68)
+    cfg = make_config(nuclei_min_area=420, nuclei_min_solidity=0.68)
     shape = (300, 300)
     # Legacy result: no cached nuclei_labels and missing image dimensions.
     kept = _nucleus(1, 100, 100, radius=20.0)
@@ -1249,7 +1270,7 @@ def _region_rect(shape, x0, y0, x1, y1):
 def test_regional_merge_ch1_preserves_outside_labels_and_rebinds_outside_links(
     tmp_path,
 ):
-    cfg = DetectionConfig()
+    cfg = make_config()
     shape = (320, 400)
     region = _region_rect(shape, 60, 40, 220, 200)
     nuclei = [
@@ -1298,7 +1319,7 @@ def test_regional_merge_ch1_preserves_outside_labels_and_rebinds_outside_links(
         _nucleus(4, 150, 60, radius=16.0),
     ]
     fresh_labels = rasterize_nuclei_labels(fresh_nuclei, [], shape, cfg)
-    new_cfg = DetectionConfig(parasite_min_peak_intensity=99.0)
+    new_cfg = make_config(parasite_min_peak_intensity=99.0)
     stats = state.merge_redetection(
         result,
         new_cfg,
@@ -1345,7 +1366,7 @@ def test_regional_merge_ch1_preserves_outside_labels_and_rebinds_outside_links(
 
 
 def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     shape = (240, 320)
     region = _region_rect(shape, 40, 40, 160, 160)
     nuclei = [_nucleus(1, 90, 100, radius=20.0), _nucleus(2, 260, 100, radius=20.0)]
@@ -1390,7 +1411,7 @@ def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
         _parasite(4, 110, 90),  # new inside
         _parasite(5, 250, 150),  # outside area
     ]
-    new_cfg = DetectionConfig(max_cytoplasm_distance_px=1.0)
+    new_cfg = make_config(max_cytoplasm_distance_px=1.0)
     stats = state.merge_redetection(
         result,
         new_cfg,
@@ -1442,7 +1463,7 @@ def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
 
 
 def _single_nucleus_result(tmp_path, shape, nucleus):
-    cfg = DetectionConfig()
+    cfg = make_config()
     result = ImageAnalysisResult(
         sample_id="tight_lasso",
         condition="MOI10-New",
@@ -1473,7 +1494,7 @@ def test_regional_ch1_redetection_replaces_selected_nucleus_cut_by_lasso(tmp_pat
     region = _region_rect(shape, 90, 90, 110, 110)
     assert result.nuclei_labels is not None
     assert np.any((result.nuclei_labels == nucleus.id) & ~region)
-    strict_cfg = DetectionConfig(nuclei_min_area=int(nucleus.area) + 1)
+    strict_cfg = make_config(nuclei_min_area=int(nucleus.area) + 1)
 
     state.merge_redetection(
         result,
@@ -1501,10 +1522,10 @@ def test_regional_ch1_redetection_preserves_full_fresh_geometry_beyond_lasso(
     assert np.any((result.nuclei_labels == 1) & ~region)
 
     fresh = _nucleus(1, 100, 100, radius=16.0)
-    fresh_labels = rasterize_nuclei_labels([fresh], [], shape, DetectionConfig())
+    fresh_labels = rasterize_nuclei_labels([fresh], [], shape, make_config())
     state.merge_redetection(
         result,
-        DetectionConfig(),
+        make_config(),
         fresh_nuclei=[fresh],
         fresh_border_nuclei=[],
         fresh_nuclei_labels=fresh_labels,

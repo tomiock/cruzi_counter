@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from biocounter.config import DetectionConfig
+from _config_helpers import load_config, make_config
+from biocounter.core.config import ConfigValues
 from biocounter.gui import (
     BatchWorker,
     BiocounterMainWindow,
@@ -217,7 +218,7 @@ def test_constructor_isolates_settings_and_autosave_dir(tmp_path: Path, qapp):
 
 def test_autosave_named_session_writes_sidecar_not_named_file(window, tmp_path: Path):
     res = _make_result(tmp_path)
-    sess = SessionData(root_dir=str(tmp_path / "data"), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path / "data"), config=make_config(), results=[res])
     named = tmp_path / "named_session.json"
     named.write_text("SENTINEL-ORIGINAL", encoding="utf-8")
     window._load_session_object(sess, session_path=named, dirty=True)
@@ -238,7 +239,7 @@ def test_autosave_default_path_uses_injected_dir_not_root_or_cwd(window, tmp_pat
     res = _make_result(tmp_path)
     root = tmp_path / "data_root"
     root.mkdir()
-    sess = SessionData(root_dir=str(root), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(root), config=make_config(), results=[res])
     window._load_session_object(sess)
     target = window._get_autosave_path()
     assert target.parent == tmp_path / "autosave"
@@ -253,7 +254,7 @@ def test_autosave_failure_keeps_dirty_and_reports_status(window, tmp_path: Path)
     res = _make_result(tmp_path)
     blocker = tmp_path / "autosave"
     blocker.write_text("file blocks directory creation", encoding="utf-8")
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=True)
     window._dirty = True
 
@@ -266,7 +267,7 @@ def test_save_session_failure_shows_dialog_and_preserves_path_and_dirty(
     window, tmp_path: Path, monkeypatch
 ):
     res = _make_result(tmp_path)
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     original_path = tmp_path / "original.json"
     window._load_session_object(sess, session_path=original_path, dirty=True)
 
@@ -315,7 +316,7 @@ def test_undo_marks_dirty_and_restores_border_and_reviewed(window, tmp_path: Pat
         border_nuclei=[border],
         reviewed=True,
     )
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
     assert window._dirty is False
 
@@ -348,7 +349,7 @@ def test_confirm_discard_or_save_dirty_respects_cancel_and_discard(
     window, tmp_path: Path, monkeypatch
 ):
     res = _make_result(tmp_path)
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=True)
 
     monkeypatch.setattr(QMessageBox, "warning", lambda *_a, **_k: QMessageBox.Cancel)
@@ -363,7 +364,7 @@ def test_confirm_discard_or_save_dirty_save_failure_blocks_switch(
     window, tmp_path: Path, monkeypatch
 ):
     res = _make_result(tmp_path)
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=True)
     monkeypatch.setattr(QMessageBox, "warning", lambda *_a, **_k: QMessageBox.Save)
     monkeypatch.setattr(
@@ -383,10 +384,10 @@ def test_load_session_dirty_cancel_aborts_and_keeps_current(
     window, tmp_path: Path, monkeypatch
 ):
     res = _make_result(tmp_path, name="first")
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=True)
     other_path = tmp_path / "other.json"
-    SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[]).save(other_path)
+    SessionData(root_dir=str(tmp_path), config=make_config(), results=[]).save(other_path)
 
     monkeypatch.setattr(
         QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(other_path), "JSON Files (*.json)")
@@ -401,7 +402,7 @@ def test_open_folder_dirty_cancel_does_not_start_batch(
     window, tmp_path: Path, monkeypatch
 ):
     res = _make_result(tmp_path, name="first")
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     target = tmp_path / "folder_to_open"
     target.mkdir()
     window._load_session_object(sess, dirty=True)
@@ -423,7 +424,7 @@ def test_load_empty_session_resets_current_index_undo_and_stats(
         nuclei=[_nuc(1, 40, 40)],
         parasites=[_ama(1, 45, 40, assigned=1, manual=True)],
     )
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=True)
     window.editor.apply_redetection(
         fresh_nuclei=[],
@@ -433,7 +434,7 @@ def test_load_empty_session_resets_current_index_undo_and_stats(
     )
     assert window.editor.undo() is True
 
-    empty = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[])
+    empty = SessionData(root_dir=str(tmp_path), config=make_config(), results=[])
     window._load_session_object(empty, dirty=False)
 
     assert window.current_index == -1
@@ -450,7 +451,7 @@ def test_load_empty_session_resets_current_index_undo_and_stats(
 
 def test_load_second_session_clears_undo_and_stale_channels(window, tmp_path: Path):
     first = _make_result(tmp_path, name="first")
-    sess1 = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[first])
+    sess1 = SessionData(root_dir=str(tmp_path), config=make_config(), results=[first])
     window._load_session_object(sess1, dirty=False)
     window.editor.apply_redetection(
         fresh_nuclei=[_nuc(5, 40, 40)],
@@ -466,7 +467,7 @@ def test_load_second_session_clears_undo_and_stale_channels(window, tmp_path: Pa
     old_ch1 = window.editor._channels["CH1"]
 
     second = _make_result(tmp_path, name="second")
-    sess2 = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[second])
+    sess2 = SessionData(root_dir=str(tmp_path), config=make_config(), results=[second])
     window._load_session_object(sess2, dirty=False)
 
     assert window.current_index == 0
@@ -489,7 +490,7 @@ def test_relink_preserves_manual_links_and_avoids_noop_undo(window, tmp_path: Pa
     manual = _ama(1, 105, 100, assigned=2, manual=True)
     auto = _ama(2, 215, 100, assigned=1, manual=False)
     res = _make_result(tmp_path, nuclei=[n1, n2], parasites=[manual, auto])
-    cfg = DetectionConfig()
+    cfg = make_config()
     assert manual.assigned_cell_id == 2 and manual.manual is True
     assert auto.assigned_cell_id == 1 and auto.manual is False
     sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
@@ -523,7 +524,7 @@ def test_contour_edit_recomputes_association_and_coalesces_undo(
     window, tmp_path: Path, qapp
 ):
     _review_button(window, "review_auto").setChecked(False)
-    cfg = DetectionConfig(max_cytoplasm_distance_px=10.0)
+    cfg = make_config(max_cytoplasm_distance_px=10.0)
     n = _nuc(1, 100, 100, radius=40.0)
     p = _ama(1, 147, 100, assigned=1, manual=False)
     res = _make_result(tmp_path, nuclei=[n], parasites=[p], image_shape=(200, 200))
@@ -593,7 +594,7 @@ def test_select_image_partial_load_failure_preserves_previous_state(
                 ch4_path=folder / f"{name}_CH4.tif",
             )
         )
-    sess = SessionData(root_dir=str(folder), config=DetectionConfig(), results=results)
+    sess = SessionData(root_dir=str(folder), config=make_config(), results=results)
     window._load_session_object(sess, dirty=False)
     window.list_images.setCurrentRow(0)
     original_result = window.current_result()
@@ -641,7 +642,7 @@ def test_redetect_error_shows_dialog_and_changes_nothing(
         parasites=[_ama(1, 45, 40, assigned=1, manual=True)],
         reviewed=True,
     )
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
     res.ch1_path = tmp_path / "missing_CH1.tif"
     res.ch2_path = tmp_path / "missing_CH2.tif"
@@ -688,7 +689,7 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
     )
     res.recompute_stats_only()
     sess = SessionData(
-        root_dir=str(folder), config=DetectionConfig(), results=[res]
+        root_dir=str(folder), config=make_config(), results=[res]
     )
     window._load_session_object(sess, dirty=False)
     initial_min_area = res.applied_config.nuclei_min_area
@@ -722,7 +723,7 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
 
 
 def test_widget_config_is_pure_until_explicitly_applied(window, tmp_path: Path, qapp):
-    cfg = DetectionConfig(nuclei_min_area=100, max_cytoplasm_distance_px=95.0)
+    cfg = make_config(nuclei_min_area=100, max_cytoplasm_distance_px=95.0)
     res = _make_result(
         tmp_path,
         nuclei=[_nuc(1, 100, 100)],
@@ -770,7 +771,7 @@ def test_canvas_draw_detections_uses_palette_and_dashed_uncertain_ring(
     manual_uncertain = _ama(3, 75, 50, assigned=7, manual=True)
     manual_uncertain.uncertain = True
     res = _make_result(tmp_path, nuclei=[n], parasites=[ama, uncertain, manual_uncertain])
-    res.recompute_association(DetectionConfig())
+    res.recompute_association(make_config())
     monkeypatch.setattr(palette, "UNCERTAIN_RING_COLOR", (1, 2, 3))
     monkeypatch.setattr(palette, "LABEL_INFECTED_COLOR", (4, 5, 6))
     monkeypatch.setattr(palette, "NUCLEUS_INFECTED_2PLUS_COLOR", (7, 8, 9))
@@ -850,7 +851,7 @@ def test_batch_cancel_marks_session_partial_and_preserves_results(
                 folder / f"4hpi_{i}_{ch}.tif"
             )
 
-    worker = BatchWorker(folder, DetectionConfig())
+    worker = BatchWorker(folder, make_config())
     captured: list[SessionData] = []
 
     def _cancel_on_first_progress(i: int, _n: int, _sid: str) -> None:
@@ -903,7 +904,7 @@ def test_active_worker_guard_blocks_second_batch_or_export(
         window._worker = blocker
         res = _make_result(tmp_path)
         window.session = SessionData(
-            root_dir=str(tmp_path), config=DetectionConfig(), results=[res]
+            root_dir=str(tmp_path), config=make_config(), results=[res]
         )
 
         infos: list[str] = []
@@ -952,8 +953,8 @@ def test_export_uses_deep_snapshot_and_cleans_up_worker(
         nuclei=[_nuc(1, 50, 50)],
         parasites=[_ama(1, 55, 50, assigned=1, manual=False)],
     )
-    res.recompute_association(DetectionConfig())
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    res.recompute_association(make_config())
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
 
     window._on_export_excel()
@@ -1011,7 +1012,7 @@ def test_gui_added_amastigote_without_cells_stays_unassigned_manual(
     window, tmp_path: Path, qapp
 ):
     res = _make_result(tmp_path, nuclei=[], parasites=[])
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
     canvas = window.editor.canvas
     canvas.setFocus()
@@ -1040,11 +1041,11 @@ def test_gui_discard_imported_nucleus_suspends_legacy_manual_link_and_undo_resto
         parasites=[_ama(1, 74, 50, assigned=1, manual=True)],
         image_shape=(200, 200),
     )
-    res.recompute_association(DetectionConfig())
+    res.recompute_association(make_config())
     assert res.parasites[0].assigned_cell_id == 1
     assert res.stats.n_amas == 1
     assert res.parasites[0].kind == "amastigote"
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
     canvas = window.editor.canvas
     canvas.setFocus()
@@ -1094,14 +1095,14 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
         border_nuclei=[border],
         image_shape=(200, 200),
     )
-    res.recompute_association(DetectionConfig())
+    res.recompute_association(make_config())
     assert p.kind == "extracellular"
     assert p.assigned_cell_id is None
     assert p.count_state is None
     assert res.stats.n_extracellular == 1
 
     sess_path = tmp_path / "border_session.json"
-    SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res]).save(
+    SessionData(root_dir=str(tmp_path), config=make_config(), results=[res]).save(
         sess_path
     )
     loaded = SessionData.load(sess_path)
@@ -1109,7 +1110,7 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     assert len(lres.border_nuclei) == 1
     assert lres.border_nuclei[0].id == -1
     assert lres.border_nuclei[0].touches_border is True
-    lres.recompute_association(DetectionConfig())
+    lres.recompute_association(make_config())
     assert lres.parasites[0].kind == "extracellular"
     assert lres.parasites[0].assigned_cell_id is None
     assert lres.parasites[0].count_state is None
@@ -1181,7 +1182,7 @@ def test_relink_auto_assignment_clears_manual_flag(window, tmp_path: Path):
     p = _ama(1, 105, 100, assigned=None, manual=True)
     res = _make_result(tmp_path, nuclei=[n], parasites=[p])
     res.recompute_stats_only()
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
 
     window._on_relink_current()
@@ -1194,7 +1195,7 @@ def test_relink_auto_assignment_clears_manual_flag(window, tmp_path: Path):
 def test_save_config_preserves_active_session_config(
     window, tmp_path: Path, monkeypatch
 ):
-    existing = DetectionConfig(nuclei_min_area=100, max_cytoplasm_distance_px=55.0)
+    existing = make_config(nuclei_min_area=100, max_cytoplasm_distance_px=55.0)
     res = _make_result(tmp_path)
     sess = SessionData(root_dir=str(tmp_path), config=existing, results=[res])
     window._load_session_object(sess, dirty=False)
@@ -1209,7 +1210,7 @@ def test_save_config_preserves_active_session_config(
     window.sp_cyto_dist.setValue(12.0)
     window._on_save_config()
 
-    saved = DetectionConfig.load(out_path)
+    saved = load_config(out_path)
     assert saved.nuclei_min_area == 275
     assert saved.max_cytoplasm_distance_px == 12.0
     assert window.config == existing
@@ -1220,7 +1221,7 @@ def test_save_config_preserves_active_session_config(
 def test_start_batch_folder_preserves_existing_session_config(
     window, tmp_path: Path, qapp
 ):
-    existing = DetectionConfig(nuclei_min_area=100, max_cytoplasm_distance_px=55.0)
+    existing = make_config(nuclei_min_area=100, max_cytoplasm_distance_px=55.0)
     res = _make_result(tmp_path)
     prior_session = SessionData(root_dir=str(tmp_path), config=existing, results=[res])
     window._load_session_object(prior_session, dirty=False)
@@ -1251,7 +1252,7 @@ def test_start_batch_folder_preserves_existing_session_config(
 
 
 def _assert_labels_match_geometry(
-    res: ImageAnalysisResult, cfg: DetectionConfig
+    res: ImageAnalysisResult, cfg: ConfigValues
 ) -> None:
     assert res.labels_conform_to_geometry()
     assert res.nuclei_labels is not None
@@ -1274,7 +1275,7 @@ def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
     Image.fromarray(np.zeros((300, 300, 3), dtype=np.uint8)).save(
         tmp_path / "sample_CH1.tif"
     )
-    cfg = DetectionConfig(max_cytoplasm_distance_px=10.0)
+    cfg = make_config(max_cytoplasm_distance_px=10.0)
     shape = (300, 300)
     existing = _nuc(1, 220, 150, radius=20.0)
     parasite = _ama(1, 110, 150)
@@ -1345,7 +1346,7 @@ def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
 def test_direct_geometry_mutation_is_detected_and_repairs_labels(
     window, tmp_path: Path
 ):
-    cfg = DetectionConfig()
+    cfg = make_config()
     shape = (260, 320)
     nucleus = _nuc(1, 100, 100, radius=20.0)
     res = _make_result(tmp_path, nuclei=[nucleus], image_shape=shape)
@@ -1361,7 +1362,7 @@ def test_direct_geometry_mutation_is_detected_and_repairs_labels(
 
 
 def test_ensure_labels_reuses_cached_shape_when_image_dims_missing(tmp_path: Path):
-    cfg = DetectionConfig()
+    cfg = make_config()
     shape = (260, 320)
     nucleus = _nuc(1, 100, 100, radius=20.0)
     res = _make_result(tmp_path, nuclei=[nucleus])
@@ -1415,7 +1416,7 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
     window, tmp_path: Path, monkeypatch
 ):
     folder, img_set = _make_two_cell_tiffs(tmp_path, dim_extra_parasite=False)
-    cfg = DetectionConfig(max_cytoplasm_distance_px=95.0)
+    cfg = make_config(max_cytoplasm_distance_px=95.0)
     res = analyze_image_set(img_set, cfg)
     assert len(res.nuclei) == 2
     assert len(res.parasites) == 2
@@ -1465,7 +1466,7 @@ def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
     window, tmp_path: Path, monkeypatch
 ):
     folder, img_set = _make_two_cell_tiffs(tmp_path, dim_extra_parasite=True)
-    cfg = DetectionConfig(
+    cfg = make_config(
         parasite_core_min_intensity=45.0,
         parasite_min_peak_intensity=50.0,
     )
@@ -1514,7 +1515,7 @@ def test_redetect_and_ch1_param_apply_preserve_locks_edits_and_undo(
     window, tmp_path: Path
 ):
     folder, img_set = _make_two_cell_tiffs(tmp_path, dim_extra_parasite=False)
-    cfg = DetectionConfig()
+    cfg = make_config()
     res = analyze_image_set(img_set, cfg)
     assert len(res.nuclei) == 2
     sess = SessionData(root_dir=str(folder), config=cfg, results=[res])
@@ -1574,7 +1575,7 @@ def test_apply_params_across_two_images_uses_per_field_baseline(
     folder, set1 = _make_pair_folder(tmp_path / "f1", name="4hpi", ch1=ch1, ch2=ch2)
     _, set2 = _make_pair_folder(tmp_path / "f2", name="24hpi", ch1=ch1, ch2=ch2)
 
-    cfg = DetectionConfig(nuclei_min_area=420)
+    cfg = make_config(nuclei_min_area=420)
     res1 = analyze_image_set(set1, cfg)
     res2 = analyze_image_set(set2, cfg)
     sess = SessionData(root_dir=str(folder), config=cfg, results=[res1, res2])
@@ -1631,7 +1632,7 @@ def test_redetect_failed_transaction_rolls_back_configs(
         parasites=[_ama(1, 45, 40, assigned=1, manual=True)],
         reviewed=True,
     )
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
     original_cfg = sess.config
     original_min_area = original_cfg.nuclei_min_area
@@ -1670,7 +1671,7 @@ def test_redetect_blocked_transaction_rolls_back_configs(
         parasites=[_ama(1, 45, 40, assigned=1, manual=True)],
         reviewed=True,
     )
-    sess = SessionData(root_dir=str(tmp_path), config=DetectionConfig(), results=[res])
+    sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
     original_cfg = sess.config
     original_min_area = original_cfg.nuclei_min_area
@@ -1712,8 +1713,8 @@ def test_relink_and_recalculate_use_field_config_after_reload(
     _, set1 = _make_pair_folder(tmp_path / "f1", name="4hpi", ch1=ch1, ch2=ch2)
     _, set2 = _make_pair_folder(tmp_path / "f2", name="24hpi", ch1=ch1, ch2=ch2)
 
-    field_cfg = DetectionConfig(max_cytoplasm_distance_px=95.0)
-    global_cfg = DetectionConfig(max_cytoplasm_distance_px=10.0)
+    field_cfg = make_config(max_cytoplasm_distance_px=95.0)
+    global_cfg = make_config(max_cytoplasm_distance_px=10.0)
     res1 = analyze_image_set(set1, field_cfg)
     res2 = analyze_image_set(set2, global_cfg)
     assert res1.parasites
@@ -1746,7 +1747,7 @@ def test_relink_and_recalculate_use_field_config_after_reload(
 def test_association_only_redetection_keeps_field_channel_config(
     window, tmp_path: Path
 ):
-    field_cfg = DetectionConfig(
+    field_cfg = make_config(
         nuclei_min_area=420,
         parasite_core_min_intensity=45.0,
         max_cytoplasm_distance_px=95.0,
@@ -1759,7 +1760,7 @@ def test_association_only_redetection_keeps_field_channel_config(
     res.applied_config = field_cfg
     sess = SessionData(root_dir=str(tmp_path), config=field_cfg, results=[res])
     window._load_session_object(sess, dirty=False)
-    window.editor.config = DetectionConfig(
+    window.editor.config = make_config(
         nuclei_min_area=999,
         parasite_core_min_intensity=75.0,
         max_cytoplasm_distance_px=10.0,

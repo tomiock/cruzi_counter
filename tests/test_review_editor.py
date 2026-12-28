@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 import biocounter.review_editor as review_editor_module
 from biocounter import palette
 from biocounter.associate import compute_stats
-from biocounter.config import DetectionConfig
+from _config_helpers import make_config
 from biocounter.nuclei import NucleusDetection, rasterize_nuclei_labels
 from biocounter.parasites import ParasiteDetection
 from biocounter.pipeline import ImageAnalysisResult, SessionData, StageDetections
@@ -143,7 +143,7 @@ def _make_field(tmp_path: Path, sample_id: str, background: int = 30) -> ImageAn
 def _make_session(tmp_path: Path) -> SessionData:
     return SessionData(
         root_dir=str(tmp_path),
-        config=DetectionConfig(),
+        config=make_config(),
         results=[
             _make_field(tmp_path, "field-A", 30),
             _make_field(tmp_path, "field-B", 45),
@@ -2673,7 +2673,7 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
     original_labels[172:175, 253:257] = 0
     session = SessionData(
         root_dir=str(tmp_path),
-        config=DetectionConfig(),
+        config=make_config(),
         results=[field],
     )
     win = _make_window(tmp_path, qapp, session=session)
@@ -2830,7 +2830,7 @@ def test_territory_draw_starts_at_click_and_shared_edit_helpers(tmp_path: Path, 
         canvas = _canvas(win)
         state = _review_state(win)
         nucleus1 = next(n for n in result.nuclei if n.id == 1)
-        original_labels = result.ensure_nuclei_labels(DetectionConfig()).copy()
+        original_labels = result.ensure_nuclei_labels(make_config()).copy()
         original_shape = _nucleus_shape_snapshot(nucleus1)
 
         # With no territory, radial Territory starts a draft from the user's
@@ -2855,7 +2855,7 @@ def test_territory_draw_starts_at_click_and_shared_edit_helpers(tmp_path: Path, 
             next(n for n in result.nuclei if n.id == 1)
         ) == original_shape
         np.testing.assert_array_equal(
-            result.ensure_nuclei_labels(DetectionConfig()), original_labels
+            result.ensure_nuclei_labels(make_config()), original_labels
         )
         pending_after_draw = state.pending_edits
 
@@ -3010,7 +3010,7 @@ def test_territory_illegal_shrink_and_owner_move_rejected_without_undo(tmp_path:
         result = win.current_result()
         canvas = _canvas(win)
         state = _review_state(win)
-        cfg = DetectionConfig()
+        cfg = make_config()
 
         _select_nucleus(win, 1, qapp)
         _draw_territory_region(
@@ -3592,8 +3592,8 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         win.sp_par_split.setValue(13)
         win.sp_cyto_dist.setValue(150.0)
         qapp.processEvents()
-        assert result.applied_config == DetectionConfig()
-        assert win.session.config == DetectionConfig()
+        assert result.applied_config == make_config()
+        assert win.session.config == make_config()
 
         area = ((300, 200), (410, 200), (410, 295), (300, 295))
         _lasso_scene(canvas, qapp, area)
@@ -3612,14 +3612,14 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         assert call["expected_shape"] == (HEIGHT, WIDTH)
         assert call["img_set"].ch1_path == result.ch1_path
         assert call["img_set"].ch2_path == result.ch2_path
-        assert call["config"] == DetectionConfig(
+        assert call["config"] == make_config(
             parasite_split_min_distance=13, max_cytoplasm_distance_px=150.0
         )
-        assert result.applied_config == DetectionConfig(
+        assert result.applied_config == make_config(
             max_cytoplasm_distance_px=150.0
         )
         assert state.config == result.applied_config
-        assert win.session.config == DetectionConfig()
+        assert win.session.config == make_config()
         assert win.sp_par_split.value() == 13
         assert win.sp_cyto_dist.value() == 150.0
         # New marks were added only inside the lasso polygon.
@@ -3649,7 +3649,7 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         assert {n.id for n in result.nuclei} == base_nuc_ids
         assert result.stats.to_dict() == base_stats
         assert _review_state(win).locked_parasites == {4}
-        assert result.applied_config == DetectionConfig()
+        assert result.applied_config == make_config()
 
         # CH2-only scope runs only the parasite stage and adds only inside.
         _combo(win, "review_channel").setCurrentText("CH2")
@@ -3664,15 +3664,15 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         assert len(calls) == 2
         assert not calls[1]["run_ch1"] and calls[1]["run_ch2"]
         assert calls[1]["expected_shape"] == (HEIGHT, WIDTH)
-        assert calls[1]["config"] == DetectionConfig(
+        assert calls[1]["config"] == make_config(
             parasite_split_min_distance=13,
             parasite_core_min_intensity=40.0,
             max_cytoplasm_distance_px=150.0,
         )
-        assert result.applied_config == DetectionConfig(
+        assert result.applied_config == make_config(
             max_cytoplasm_distance_px=150.0
         )
-        assert win.session.config == DetectionConfig()
+        assert win.session.config == make_config()
         assert win.sp_par_split.value() == 13
         assert win.sp_par_core.value() == 40.0
         added_ch2 = [p for p in result.parasites if p.id not in base_ids]
@@ -3770,8 +3770,8 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
         # from 57 px to 150 px, reaching nucleus #2 at ~128 px from parasite #3.
         win.sp_cyto_dist.setValue(250.0)
         qapp.processEvents()
-        assert result.applied_config == DetectionConfig()
-        assert win.session.config == DetectionConfig()
+        assert result.applied_config == make_config()
+        assert win.session.config == make_config()
         assert win.sp_cyto_dist.value() == 250.0
 
         area = ((170, 220), (190, 220), (190, 240), (170, 240))
@@ -3797,11 +3797,11 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
         assert by_id[4].kind == "extracellular"
         assert result.stats.to_dict() != base_stats
         assert result.stats.per_cell_ama_counts[2] >= 1
-        assert result.applied_config == DetectionConfig(
+        assert result.applied_config == make_config(
             max_cytoplasm_distance_px=250.0
         )
         assert result.review_state.config == result.applied_config
-        assert win.session.config == DetectionConfig()
+        assert win.session.config == make_config()
         assert win.sp_cyto_dist.value() == 250.0
         # A later whole-field recalculation uses the recorded association
         # baseline and keeps the selected link instead of reverting it.
@@ -3815,8 +3815,8 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
         restored = {p.id: p for p in result.parasites}
         assert restored[1].kind == "amastigote" and restored[1].manual is False
         assert restored[3].kind == "amastigote" and restored[3].manual is False
-        assert result.applied_config == DetectionConfig()
-        assert result.review_state.config == DetectionConfig()
-        assert win.session.config == DetectionConfig()
+        assert result.applied_config == make_config()
+        assert result.review_state.config == make_config()
+        assert win.session.config == make_config()
     finally:
         _close_window(win, qapp)

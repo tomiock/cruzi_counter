@@ -37,7 +37,8 @@ import openpyxl
 from openpyxl.utils import get_column_letter
 from PIL import Image
 
-from biocounter.config import DetectionConfig
+from biocounter.core.config import ConfigValues
+from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.export_excel import export_to_excel
 from biocounter.io_utils import ImageSet
 from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
@@ -89,7 +90,7 @@ def _canon_dataclass(obj: Any) -> dict:
 
 
 def _labels_digest(result: ImageAnalysisResult) -> dict | None:
-    cfg = result.applied_config if result.applied_config is not None else DetectionConfig()
+    cfg = result.applied_config if result.applied_config is not None else DEFAULT_CONFIG
     labels = result.ensure_nuclei_labels(cfg)
     if labels is None:
         return None
@@ -289,7 +290,7 @@ _REVIEW_EDITS = (
 )
 
 
-def _apply_review_edits(result: ImageAnalysisResult, config: DetectionConfig) -> None:
+def _apply_review_edits(result: ImageAnalysisResult, config: ConfigValues) -> None:
     state = ReviewState(config=config)
     result.review_state = state
     for command, selection, payload in _REVIEW_EDITS:
@@ -598,9 +599,9 @@ def _excel_payload(results: list[ImageAnalysisResult], descriptor: dict) -> dict
 # ---------------------------------------------------------------------------
 
 
-def _cfg(overrides: dict) -> DetectionConfig:
+def _cfg(overrides: dict) -> ConfigValues:
     try:
-        return DetectionConfig(**overrides)
+        return DEFAULT_CONFIG.with_values(overrides)
     except (TypeError, ValueError) as exc:
         raise ParityError(f"Invalid synthetic fixture config: {exc}") from exc
 
@@ -665,7 +666,7 @@ def build_controlled_suite() -> dict:
             timepoint="24hpi",
         )
 
-        default_cfg = DetectionConfig()
+        default_cfg = DEFAULT_CONFIG
         sparse_default = analyze_image_set(sparse_set, default_cfg)
         sparse_ch1_cfg = _cfg({"nuclei_min_area": 1500})
         sparse_ch1 = analyze_image_set(sparse_set, sparse_ch1_cfg)
@@ -919,7 +920,7 @@ def _real_image_set(root: Path, rel: str) -> ImageSet:
 
 
 def build_real_suite(root: Path) -> dict:
-    cfg = DetectionConfig()
+    cfg = DEFAULT_CONFIG
     results: list[ImageAnalysisResult] = []
     cases: list[dict] = []
     for rel in _REAL_FIELDS:

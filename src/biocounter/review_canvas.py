@@ -36,7 +36,12 @@ from PySide6.QtWidgets import (
 )
 
 from . import palette
-from .nuclear_review import compact_polygon
+from .core.geometry import (
+    compact_polygon,
+    point_in_polygon,
+    segments_intersect,
+    signed_polygon_area,
+)
 from .radial_menu import RadialMenu, _make_icon
 
 _DRAG_THRESHOLD_PX = 4.0
@@ -311,78 +316,6 @@ def _normalize_territories(territories) -> dict[int, list[tuple[float, float]]]:
         if len(pts) >= 3:
             out[nid] = pts
     return out
-
-
-def _polygon_area(pts: list[tuple[float, float]]) -> float:
-    n = len(pts)
-    total = 0.0
-    for i in range(n):
-        x1, y1 = pts[i]
-        x2, y2 = pts[(i + 1) % n]
-        total += x1 * y2 - x2 * y1
-    return 0.5 * total
-
-
-def _orient(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> float:
-    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
-
-def _on_segment(a: tuple[float, float], b: tuple[float, float], p: tuple[float, float]) -> bool:
-    eps = 1e-9
-    return (
-        min(a[0], b[0]) - eps <= p[0] <= max(a[0], b[0]) + eps
-        and min(a[1], b[1]) - eps <= p[1] <= max(a[1], b[1]) + eps
-    )
-
-
-def _segments_intersect(
-    a: tuple[float, float],
-    b: tuple[float, float],
-    c: tuple[float, float],
-    d: tuple[float, float],
-) -> bool:
-    eps = 1e-9
-    o1 = _orient(a, b, c)
-    o2 = _orient(a, b, d)
-    o3 = _orient(c, d, a)
-    o4 = _orient(c, d, b)
-    if ((o1 > eps and o2 < -eps) or (o1 < -eps and o2 > eps)) and (
-        (o3 > eps and o4 < -eps) or (o3 < -eps and o4 > eps)
-    ):
-        return True
-    if abs(o1) <= eps and _on_segment(a, b, c):
-        return True
-    if abs(o2) <= eps and _on_segment(a, b, d):
-        return True
-    if abs(o3) <= eps and _on_segment(c, d, a):
-        return True
-    if abs(o4) <= eps and _on_segment(c, d, b):
-        return True
-    return False
-
-
-def _point_in_polygon(x: float, y: float, pts: list[tuple[float, float]]) -> bool:
-    n = len(pts)
-    if n < 3:
-        return False
-    # Treat a pointer on the outline as inside.
-    for i in range(n):
-        ax, ay = pts[i]
-        bx, by = pts[(i + 1) % n]
-        if abs(_orient((ax, ay), (bx, by), (x, y))) <= 1e-9:
-            if min(ax, bx) - 1e-9 <= x <= max(ax, bx) + 1e-9 and min(ay, by) - 1e-9 <= y <= max(ay, by) + 1e-9:
-                return True
-    inside = False
-    j = n - 1
-    for i in range(n):
-        xi, yi = pts[i]
-        xj, yj = pts[j]
-        if (yi > y) != (yj > y):
-            x_cross = (xj - xi) * (y - yi) / (yj - yi) + xi
-            if x < x_cross:
-                inside = not inside
-        j = i
-    return inside
 
 
 @dataclass
@@ -1634,7 +1567,7 @@ class ContourCanvas(QGraphicsView):
             x2, y2 = pts[(i + 1) % n]
             if math.hypot(x2 - x1, y2 - y1) < 1e-6:
                 return False
-        if abs(_polygon_area(pts)) < 1e-3:
+        if abs(signed_polygon_area(pts)) < 1e-3:
             return False
         for i in range(n):
             a = pts[i]
@@ -1644,7 +1577,7 @@ class ContourCanvas(QGraphicsView):
                     continue
                 c = pts[j]
                 d = pts[(j + 1) % n]
-                if _segments_intersect(a, b, c, d):
+                if segments_intersect(a, b, c, d):
                     return False
         return True
 
@@ -1662,9 +1595,9 @@ class ContourCanvas(QGraphicsView):
         best_area = float("inf")
         for nid in sorted(self._ghost_nuclei):
             pts = self._contours.get(nid)
-            if pts is None or not _point_in_polygon(x, y, pts):
+            if pts is None or not point_in_polygon(x, y, pts):
                 continue
-            area = abs(_polygon_area(pts))
+            area = abs(signed_polygon_area(pts))
             if area < best_area:
                 best_area = area
                 best_id = nid
@@ -1699,8 +1632,8 @@ class ContourCanvas(QGraphicsView):
         best_key: Optional[tuple[bool, float, int]] = None
         for nid in sorted(self._contours):
             pts = self._contours[nid]
-            if _point_in_polygon(x, y, pts):
-                key = (nid in self._ghost_nuclei, abs(_polygon_area(pts)), nid)
+            if point_in_polygon(x, y, pts):
+                key = (nid in self._ghost_nuclei, abs(signed_polygon_area(pts)), nid)
                 if best_key is None or key < best_key:
                     best_key = key
                     best_id = nid
@@ -1748,7 +1681,7 @@ class ContourCanvas(QGraphicsView):
             d = self._distance_to_contour(pos, pts)
             if d <= _CONTOUR_HALO_IMAGE_PX:
                 halo.append(
-                    (nid in self._ghost_nuclei, d, abs(_polygon_area(pts)), nid)
+                    (nid in self._ghost_nuclei, d, abs(signed_polygon_area(pts)), nid)
                 )
         halo.sort()
         ordered.extend(item[3] for item in halo)
@@ -2218,11 +2151,11 @@ class ContourCanvas(QGraphicsView):
                         continue
                     cx = sum(float(x) for x, _ in contour) / len(contour)
                     cy = sum(float(y) for _, y in contour) / len(contour)
-                if _point_in_polygon(cx, cy, points):
+                if point_in_polygon(cx, cy, points):
                     found.add(("nucleus", nid))
         if self._scope_allows("parasite"):
             for parasite in self._result.parasites:
-                if _point_in_polygon(float(parasite.x), float(parasite.y), points):
+                if point_in_polygon(float(parasite.x), float(parasite.y), points):
                     found.add(("parasite", int(parasite.id)))
         return tuple(sorted(found))
 
@@ -2257,7 +2190,7 @@ class ContourCanvas(QGraphicsView):
         pts: list[tuple[float, float]] = []
         if valid_polygon:
             pts = [(float(point.x()), float(point.y())) for point in points]
-            valid_polygon = abs(_polygon_area(pts)) >= 1e-3
+            valid_polygon = abs(signed_polygon_area(pts)) >= 1e-3
         if not valid_polygon:
             self._remove_lasso_path()
             self._update_cursor(view_pos)

@@ -13,7 +13,8 @@ from skimage.feature import peak_local_max
 from skimage.measure import regionprops
 from skimage.segmentation import watershed
 
-from .config import DetectionConfig
+from .core.config import ConfigValues
+from .profiles.tcruzi.config import DEFAULT_CONFIG
 from .io_utils import extract_dominant_channel
 
 
@@ -126,7 +127,7 @@ class ParasiteDiagnostics:
 
 def detect_parasites(
     ch2_rgb: np.ndarray,
-    config: DetectionConfig | None = None,
+    config: ConfigValues | None = None,
     return_diagnostics: bool = False,
 ) -> list[ParasiteDetection] | tuple[list[ParasiteDetection], ParasiteDiagnostics]:
     """Detect T. cruzi bodies in CH2, split dense clusters, and classify flagella.
@@ -142,7 +143,7 @@ def detect_parasites(
          and solidity—conservatively tuned to avoid false-positive infections.
     """
     t0 = perf_counter()
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     gray = extract_dominant_channel(ch2_rgb)
     h, w = gray.shape
 

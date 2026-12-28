@@ -42,7 +42,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .config import DetectionConfig, changed_stages
+from .core.config import ConfigValues, load_config_file, save_config_file
+from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .export_excel import export_to_excel
 from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages, run_batch
 from .review_editor import ReviewEditor
@@ -55,7 +56,7 @@ class BatchWorker(QThread):
     finished_session = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, root_dir: Path, config: DetectionConfig):
+    def __init__(self, root_dir: Path, config: ConfigValues):
         super().__init__()
         self.root_dir = root_dir
         self.config = copy.deepcopy(config)
@@ -96,7 +97,7 @@ class ExcelExportWorker(QThread):
         results: list[ImageAnalysisResult],
         output_path: Path,
         embed_images: bool,
-        config: Optional[DetectionConfig] = None,
+        config: Optional[ConfigValues] = None,
     ):
         super().__init__()
         self.results = results
@@ -131,7 +132,7 @@ class BiocounterMainWindow(QMainWindow):
         self.setWindowTitle("Biocounter — T. cruzi Infection Analyzer")
         self.resize(1460, 900)
 
-        self.config = DetectionConfig()
+        self.config = DEFAULT_CONFIG
         self.session: Optional[SessionData] = None
         self._worker: Optional[QThread] = None
         self._progress_dialog: Optional[QProgressDialog] = None
@@ -442,7 +443,7 @@ class BiocounterMainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ configuration
 
-    def _active_config(self) -> DetectionConfig:
+    def _active_config(self) -> ConfigValues:
         return self.session.config if self.session else self.config
 
     def _sync_config_to_widgets(self) -> None:
@@ -459,22 +460,27 @@ class BiocounterMainWindow(QMainWindow):
         self.sp_cyto_dist.setValue(c.max_cytoplasm_distance_px)
         self.chk_near_nuc.setChecked(c.require_near_nucleus_for_infection)
 
-    def _widgets_to_config(self) -> DetectionConfig:
-        c = copy.deepcopy(self._active_config())
-        c.nuclei_snr_threshold = float(self.sp_nuc_snr.value())
-        c.nuclei_min_area = int(self.sp_nuc_min_area.value())
-        c.nuclei_split_min_distance = int(self.sp_nuc_split_dist.value())
-        c.exclude_border_nuclei = bool(self.chk_border.isChecked())
-        c.parasite_core_min_intensity = float(self.sp_par_core.value())
-        c.parasite_min_peak_intensity = float(self.sp_par_peak.value())
-        c.parasite_split_min_distance = int(self.sp_par_split.value())
-        c.flagellum_max_tail_length = float(self.sp_flag_tail.value())
-        c.flagellum_max_aspect_ratio = float(self.sp_flag_aspect.value())
-        c.max_cytoplasm_distance_px = float(self.sp_cyto_dist.value())
-        c.require_near_nucleus_for_infection = bool(self.chk_near_nuc.isChecked())
-        return c
+    def _widgets_to_config(self) -> ConfigValues:
+        base = self._active_config()
+        return base.with_values(
+            {
+                "nuclei_snr_threshold": float(self.sp_nuc_snr.value()),
+                "nuclei_min_area": int(self.sp_nuc_min_area.value()),
+                "nuclei_split_min_distance": int(self.sp_nuc_split_dist.value()),
+                "exclude_border_nuclei": bool(self.chk_border.isChecked()),
+                "parasite_core_min_intensity": float(self.sp_par_core.value()),
+                "parasite_min_peak_intensity": float(self.sp_par_peak.value()),
+                "parasite_split_min_distance": int(self.sp_par_split.value()),
+                "flagellum_max_tail_length": float(self.sp_flag_tail.value()),
+                "flagellum_max_aspect_ratio": float(self.sp_flag_aspect.value()),
+                "max_cytoplasm_distance_px": float(self.sp_cyto_dist.value()),
+                "require_near_nucleus_for_infection": bool(
+                    self.chk_near_nuc.isChecked()
+                ),
+            }
+        )
 
-    def _apply_widget_config(self) -> DetectionConfig:
+    def _apply_widget_config(self) -> ConfigValues:
         c = self._widgets_to_config()
         self.config = c
         if self.session:
@@ -827,7 +833,13 @@ class BiocounterMainWindow(QMainWindow):
             )
         )
         new_cfg = self._widgets_to_config()
-        ch1_changed, ch2_changed, assoc_changed = changed_stages(old_cfg, new_cfg)
+        stage_changes = CONFIG_SCHEMA.changed_stages(old_cfg, new_cfg)
+        ch1_changed = stage_changes["host_detection"]
+        ch2_changed = (
+            stage_changes["target_detection"]
+            or stage_changes["target_classification"]
+        )
+        assoc_changed = stage_changes["association"]
         run_ch1 = force_ch1 or ch1_changed
         run_ch2 = force_ch2 or ch2_changed
 
@@ -1016,7 +1028,7 @@ class BiocounterMainWindow(QMainWindow):
         if not path:
             return
         try:
-            self._widgets_to_config().save(path)
+            save_config_file(self._widgets_to_config(), path)
         except Exception as exc:
             QMessageBox.critical(self, "Save Config Error", str(exc))
             return
@@ -1028,7 +1040,7 @@ class BiocounterMainWindow(QMainWindow):
         )
         if path:
             try:
-                self.config = DetectionConfig.load(path)
+                self.config = load_config_file(path, CONFIG_SCHEMA)
                 self._sync_config_to_widgets()
                 if self.session is None:
                     self.editor.config = self.config

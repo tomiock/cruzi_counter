@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import copy
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from typing import Callable, Optional
-import zlib
 
 import numpy as np
 from PIL import Image
 
 from .associate import ImageStats, associate_parasites_to_cells, compute_stats
-from .config import DetectionConfig
+from .core.config import ConfigValues, load_config_file
+from .core.storage import pack_label_map, unpack_label_map
+from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .export_excel import export_to_excel
 from .io_utils import (
     ImageSet,
@@ -34,102 +34,6 @@ from .nuclei import (
 from .overlay import render_overlay
 from .parasites import ParasiteDetection, detect_parasites
 from .review_state import ReviewState
-
-
-def _put_varint(value: int, out: bytearray) -> None:
-    while True:
-        byte = value & 0x7F
-        value >>= 7
-        if value:
-            out.append(byte | 0x80)
-        else:
-            out.append(byte)
-            return
-
-
-def _read_varint(raw: bytes, pos: int) -> tuple[int, int]:
-    value = 0
-    shift = 0
-    while True:
-        if pos >= len(raw):
-            raise ValueError("Truncated label_map RLE payload")
-        byte = raw[pos]
-        pos += 1
-        value |= (byte & 0x7F) << shift
-        if not (byte & 0x80):
-            return value, pos
-        shift += 7
-
-
-def _zigzag_encode(value: int) -> int:
-    return (value << 1) if value >= 0 else ((-value << 1) - 1)
-
-
-def _zigzag_decode(value: int) -> int:
-    return (value >> 1) if not (value & 1) else -((value + 1) >> 1)
-
-
-def pack_label_map(labels: np.ndarray) -> dict:
-    """Encode a 2D integer label map as deterministic RLE + zlib + base64."""
-    arr = np.asarray(labels, dtype=np.int32)
-    if arr.ndim != 2:
-        raise ValueError(f"labels must be 2D, got shape {arr.shape}")
-    h, w = int(arr.shape[0]), int(arr.shape[1])
-    flat = arr.ravel()
-    if flat.size == 0:
-        values = np.zeros(0, dtype=np.int32)
-        lengths = np.zeros(0, dtype=np.int64)
-    else:
-        changes = np.flatnonzero(flat[1:] != flat[:-1]) + 1
-        starts = np.concatenate(([0], changes))
-        ends = np.concatenate((changes, [flat.size]))
-        values = flat[starts]
-        lengths = ends - starts
-    out = bytearray()
-    _put_varint(len(values), out)
-    for value in values.tolist():
-        _put_varint(_zigzag_encode(int(value)), out)
-    for length in lengths.tolist():
-        _put_varint(int(length), out)
-    data = base64.b64encode(zlib.compress(bytes(out), 9)).decode("ascii")
-    return {"shape": [h, w], "encoding": "rle-zlib-b64", "data": data}
-
-
-def unpack_label_map(payload: dict) -> np.ndarray:
-    """Decode a label_map produced by :func:`pack_label_map`."""
-    if not isinstance(payload, dict):
-        raise ValueError("label_map must be a JSON object")
-    shape = payload.get("shape")
-    if not isinstance(shape, (list, tuple)) or len(shape) != 2:
-        raise ValueError("label_map.shape must be [height, width]")
-    h, w = int(shape[0]), int(shape[1])
-    if h < 0 or w < 0:
-        raise ValueError("label_map.shape cannot be negative")
-    try:
-        raw = zlib.decompress(base64.b64decode(str(payload.get("data", ""))))
-        pos = 0
-        n_runs, pos = _read_varint(raw, pos)
-        values = np.empty(n_runs, dtype=np.int32)
-        lengths = np.empty(n_runs, dtype=np.int64)
-        for idx in range(n_runs):
-            encoded, pos = _read_varint(raw, pos)
-            values[idx] = _zigzag_decode(encoded)
-        for idx in range(n_runs):
-            length, pos = _read_varint(raw, pos)
-            lengths[idx] = length
-        if pos != len(raw):
-            raise ValueError("Trailing bytes in label_map RLE payload")
-        total = int(lengths.sum()) if n_runs else 0
-        if total != h * w:
-            raise ValueError(
-                f"label_map RLE total {total} does not match shape ({h}, {w})"
-            )
-        flat = np.repeat(values, lengths) if n_runs else np.zeros(0, dtype=np.int32)
-        return flat.reshape((h, w)).astype(np.int32, copy=False)
-    except ValueError:
-        raise
-    except Exception as exc:
-        raise ValueError(f"Invalid label_map payload: {exc}") from exc
 
 
 @dataclass
@@ -163,7 +67,7 @@ class ImageAnalysisResult:
     # the authoritative decisions and derived counts for this field.
     review_state: Optional[ReviewState] = None
     # Runtime-only baseline config last applied to this field (not serialized).
-    applied_config: Optional[DetectionConfig] = field(
+    applied_config: Optional[ConfigValues] = field(
         default=None, repr=False, compare=False
     )
 
@@ -220,7 +124,7 @@ class ImageAnalysisResult:
         self.nuclei_labels = None
 
     def ensure_nuclei_labels(
-        self, config: DetectionConfig | None = None
+        self, config: ConfigValues | None = None
     ) -> Optional[np.ndarray]:
         """Return geometry-conforming labels, re-rasterizing a stale/missing cache."""
         if self.nuclei_labels is not None and self.labels_conform_to_geometry():
@@ -264,7 +168,7 @@ class ImageAnalysisResult:
         self.membrane_unknown = bool(diag.membrane_unknown)
         self.border_warning = diag.border_warning
 
-    def recompute_association(self, config: DetectionConfig) -> ImageStats:
+    def recompute_association(self, config: ConfigValues) -> ImageStats:
         """Re-assign amastigotes while preserving any active review state."""
         if self.review_state is not None:
             return self.review_state.recalculate(self, config)
@@ -284,7 +188,7 @@ class ImageAnalysisResult:
         return self.stats
 
     def recompute_stats_only(
-        self, config: DetectionConfig | None = None
+        self, config: ConfigValues | None = None
     ) -> ImageStats:
         """Recompute stats without altering assignments, syncing label geometry."""
         self.ensure_nuclei_labels(config)
@@ -295,7 +199,7 @@ class ImageAnalysisResult:
         )
         return self.stats
 
-    def to_dict(self, config: DetectionConfig | None = None) -> dict:
+    def to_dict(self, config: ConfigValues | None = None) -> dict:
         self.ensure_nuclei_labels(
             self.applied_config if self.applied_config is not None else config
         )
@@ -332,7 +236,7 @@ class ImageAnalysisResult:
 
     @classmethod
     def from_dict(
-        cls, d: dict, config: DetectionConfig | None = None
+        cls, d: dict, config: ConfigValues | None = None
     ) -> "ImageAnalysisResult":
         if not isinstance(d, dict):
             raise ValueError(
@@ -363,7 +267,7 @@ class ImageAnalysisResult:
                 raise ValueError(
                     f"Image result 'applied_config' must be a JSON object, got {type(applied_raw).__name__}"
                 )
-            applied_config = DetectionConfig.from_dict(applied_raw)
+            applied_config = ConfigValues.from_partial(CONFIG_SCHEMA, applied_raw)
         # Legacy sessions omit applied_config; the session config is then the
         # field's effective baseline.  Otherwise the field's own config governs
         # label rasterization, review rebuild, and later stage-diff baselines.
@@ -418,7 +322,7 @@ class SessionData:
     """A full batch analysis session that can be saved/reloaded in the desktop GUI."""
 
     root_dir: str
-    config: DetectionConfig
+    config: ConfigValues
     results: list[ImageAnalysisResult] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)
     cancelled: bool = False
@@ -477,7 +381,7 @@ class SessionData:
                 f"Session 'results' must be a list, got {type(results_raw).__name__}"
             )
 
-        cfg = DetectionConfig.from_dict(cfg_raw)
+        cfg = ConfigValues.from_partial(CONFIG_SCHEMA, cfg_raw)
         results: list[ImageAnalysisResult] = []
         for idx, raw_result in enumerate(results_raw):
             try:
@@ -511,14 +415,14 @@ class StageDetections:
 
 def detect_image_stages(
     img_set: ImageSet,
-    config: DetectionConfig | None = None,
+    config: ConfigValues | None = None,
     *,
     run_ch1: bool = True,
     run_ch2: bool = True,
     expected_shape: tuple[int, int] | None = None,
 ) -> StageDetections:
     """Load only the required channels and run the requested CV stages."""
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     ch1 = load_rgb_image(img_set.ch1_path) if run_ch1 else None
     ch2 = load_rgb_image(img_set.ch2_path) if run_ch2 else None
 
@@ -575,10 +479,10 @@ def detect_image_stages(
 
 def analyze_image_set(
     img_set: ImageSet,
-    config: DetectionConfig | None = None,
+    config: ConfigValues | None = None,
 ) -> ImageAnalysisResult:
     """Run Phase 1 + Phase 2 CV pipeline on a single CH1/CH2 image set."""
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     stages = detect_image_stages(img_set, cfg, run_ch1=True, run_ch2=True)
     assert stages.nuclei is not None
     assert stages.border_nuclei is not None
@@ -622,7 +526,7 @@ def analyze_image_set(
 
 def run_batch(
     root_dir: str | Path,
-    config: DetectionConfig | None = None,
+    config: ConfigValues | None = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     on_error: Optional[Callable[[str, Exception], None]] = None,
@@ -634,7 +538,7 @@ def run_batch(
     each image; when it returns True the partial session is returned with
     `cancelled=True`.
     """
-    cfg = config or DetectionConfig()
+    cfg = config or DEFAULT_CONFIG
     sets = discover_image_sets(root_dir)
     results: list[ImageAnalysisResult] = []
     errors: list[tuple[str, str]] = []
@@ -693,7 +597,7 @@ def cli_main() -> None:
     )
     args = parser.parse_args()
 
-    cfg = DetectionConfig.load(args.config) if args.config else DetectionConfig()
+    cfg = load_config_file(args.config, CONFIG_SCHEMA) if args.config else DEFAULT_CONFIG
 
     def _cb(i: int, n: int, sid: str) -> None:
         print(f"[{i}/{n}] {sid}")

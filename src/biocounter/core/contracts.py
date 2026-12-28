@@ -1,0 +1,155 @@
+"""Generic contracts and strategy protocols for Biocounter profiles."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol, Sequence
+
+from .models import (
+    AssociationResult,
+    FieldStats,
+    HostDetectionResult,
+    HostObject,
+    LoadedField,
+    TargetClassificationResult,
+    TargetDetectionResult,
+    TargetObject,
+)
+
+if TYPE_CHECKING:
+    from .config import ConfigSchema, ConfigValues
+
+
+StageStrategyKind = Literal[
+    "host_detector",
+    "target_detector",
+    "target_classifier",
+    "associator",
+]
+
+
+@dataclass(frozen=True)
+class ChannelSpec:
+    id: str
+    label: str
+    order: int
+    required: bool = True
+
+
+@dataclass(frozen=True)
+class MetadataFieldSpec:
+    key: str
+    label: str
+    kind: Literal["str", "int"]
+    order: int = 0
+
+
+@dataclass(frozen=True)
+class ClassSpec:
+    id: str
+    label: str
+    short_label: str
+    assignable_to_host: bool = False
+    allow_unassign: bool = False
+    counted: bool = True
+
+
+@dataclass(frozen=True)
+class CountSpec:
+    id: str
+    label: str
+    kind: Literal["count", "ratio", "average"] = "count"
+    decimals: int = 0
+    number_format: str = "0"
+    group: str = "field"
+    summary: bool = True
+
+
+@dataclass(frozen=True)
+class DiagnosticSpec:
+    id: str
+    label: str
+    stage_id: str
+    format: str = "{}"
+
+
+@dataclass(frozen=True)
+class StageSpec:
+    id: str
+    label: str
+    strategy_kind: StageStrategyKind
+    depends_on: tuple[str, ...] = ()
+    input_channels: tuple[str, ...] = ()
+    order: int = 0
+
+
+class HostDetector(Protocol):
+    strategy_id: str
+
+    def detect(self, field: LoadedField, config: "ConfigValues") -> HostDetectionResult:
+        ...
+
+
+class TargetDetector(Protocol):
+    strategy_id: str
+
+    def detect(
+        self, field: LoadedField, hosts: Sequence[HostObject], config: "ConfigValues"
+    ) -> TargetDetectionResult:
+        ...
+
+
+class TargetClassifier(Protocol):
+    strategy_id: str
+
+    def classify(
+        self,
+        field: LoadedField,
+        hosts: Sequence[HostObject],
+        targets: Sequence[TargetObject],
+        config: "ConfigValues",
+    ) -> TargetClassificationResult:
+        ...
+
+
+class HostTargetAssociator(Protocol):
+    strategy_id: str
+
+    def associate(
+        self,
+        field: LoadedField,
+        hosts: Sequence[HostObject],
+        border_hosts: Sequence[HostObject],
+        targets: Sequence[TargetObject],
+        config: "ConfigValues",
+    ) -> AssociationResult:
+        ...
+
+
+class CountPolicy(Protocol):
+    strategy_id: str
+
+    def compute(self, result: Any, config: "ConfigValues") -> FieldStats:
+        ...
+
+
+@dataclass(frozen=True)
+class Strategies:
+    host_detector: HostDetector
+    target_detector: TargetDetector
+    target_classifier: TargetClassifier
+    associator: HostTargetAssociator
+    count_policy: CountPolicy
+
+
+class Profile(Protocol):
+    profile_id: str
+    profile_version: int
+    config_schema: "ConfigSchema"
+    metadata_fields: tuple[MetadataFieldSpec, ...]
+    channels: tuple[ChannelSpec, ...]
+    classes: tuple[ClassSpec, ...]
+    counts: tuple[CountSpec, ...]
+    diagnostics: tuple[DiagnosticSpec, ...]
+    stages: tuple[StageSpec, ...]
+    strategies: Strategies

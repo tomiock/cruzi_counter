@@ -13,7 +13,7 @@ from biocounter.associate import (
     BORDER_FALLBACK_WARNING,
     associate_parasites_to_cells,
 )
-from biocounter.config import DetectionConfig
+from _config_helpers import make_config
 from biocounter.nuclei import NucleusDetection, extract_border_nuclei
 from biocounter.parasites import ParasiteDetection
 from biocounter.pipeline import ImageAnalysisResult, SessionData
@@ -39,7 +39,7 @@ def _parasite(pid: int, x: float, y: float, **kwargs) -> ParasiteDetection:
 
 
 def _primary_scene():
-    cfg = DetectionConfig()
+    cfg = make_config()
     labels = np.zeros((500, 500), dtype=np.int32)
     _disk_label(labels, 250, 250, 40, 1)  # accepted reference nucleus (radius == ref scale)
     _disk_label(labels, 15, 250, 25, -1)  # clipped border nucleus
@@ -160,7 +160,7 @@ def test_m_far_primary_excludes_out_border_cell_without_extracellular():
 
 
 def test_m_far_fallback_all_infected_when_no_edge80_candidate():
-    cfg = DetectionConfig()
+    cfg = make_config()
     labels = np.zeros((500, 500), dtype=np.int32)
     _disk_label(labels, 60, 250, 25, 1)
     nucleus = NucleusDetection(1, 60.0, 250.0, 1963, 25.0, 1.0, 50.0)
@@ -188,7 +188,7 @@ def test_m_far_fallback_all_infected_when_no_edge80_candidate():
 
 
 def test_geometric_2px_fallback_marks_uncertain_and_excludes_sliver():
-    cfg = DetectionConfig()
+    cfg = make_config()
     labels = np.zeros((700, 300), dtype=np.int32)
     _disk_label(labels, 150, 350, 25, 1)
     labels[50:650, 0:2] = -1  # 2x600 solid rectangle: area 1200, solidity 1, edge 0.5
@@ -235,7 +235,7 @@ def test_geometric_2px_fallback_marks_uncertain_and_excludes_sliver():
 
 
 def test_geometric_2px_fallback_revives_qualifying_border_blocker():
-    cfg = DetectionConfig()
+    cfg = make_config()
     labels = np.zeros((400, 400), dtype=np.int32)
     labels[0:60, 0:30] = -1  # 30x60 solid corner component: area 1800, edge 14.5
     blockers, assoc_labels = extract_border_nuclei(
@@ -305,7 +305,7 @@ def test_geometric_2px_fallback_revives_qualifying_border_blocker():
 
 
 def test_scale_aware_cytoplasm_radius_small_and_large_cells():
-    cfg = DetectionConfig()
+    cfg = make_config()
     small = NucleusDetection(1, 100.0, 100.0, 1256, 20.0, 1.0, 50.0)
     p_small = _parasite(1, 180.0, 100.0)  # boundary distance 80 > 95*0.5
     small_stats, small_diag = associate_parasites_to_cells(
@@ -402,7 +402,7 @@ def test_legacy_session_without_new_fields_loads_with_defaults():
         result.parasites[0].assigned_cell_id,
         result.stats.n_amas,
     )
-    result.recompute_association(DetectionConfig())
+    result.recompute_association(make_config())
     assert (
         result.parasites[0].kind,
         result.parasites[0].assigned_cell_id,
@@ -411,7 +411,7 @@ def test_legacy_session_without_new_fields_loads_with_defaults():
 
 
 def test_large_border_blocker_influence_radius_is_bounded():
-    cfg = DetectionConfig()
+    cfg = make_config()
     labels = np.zeros((300, 300), dtype=np.int32)
     labels[0:80, 0:180] = -1  # 14,400 px solid corner component, equiv radius 67.7
     _disk_label(labels, 215, 75, 25, 1)
@@ -442,7 +442,7 @@ def test_large_border_blocker_influence_radius_is_bounded():
 
 
 def test_blocker_fragment_under_min_area_does_not_block_or_get_label():
-    cfg = DetectionConfig()
+    cfg = make_config()
     labels = np.zeros((400, 400), dtype=np.int32)
     labels[10:40, 0:20] = -1  # 30x20 = 600 px < 1000 px
     blockers, assoc_labels = extract_border_nuclei(

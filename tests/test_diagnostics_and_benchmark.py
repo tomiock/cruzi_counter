@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 from biocounter.associate import ImageStats, associate_parasites_to_cells
-from biocounter.config import DetectionConfig
+from _config_helpers import make_config
 from biocounter.nuclei import (
     NucleusDetection,
     extract_border_nuclei,
@@ -43,7 +43,7 @@ def _disk(image: np.ndarray, cx: float, cy: float, radius: float, channel: int, 
 
 
 def test_stage_diagnostics_are_optional_and_populated():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1 = _blank()
     _disk(ch1, 120, 150, 25, 2, 180)
     _disk(ch1, 280, 150, 25, 2, 180)
@@ -89,7 +89,7 @@ def test_stage_diagnostics_are_optional_and_populated():
 
 
 def test_association_diagnostics_report_border_and_range_reasons():
-    cfg = DetectionConfig()
+    cfg = make_config()
     nucleus = NucleusDetection(
         id=1,
         x=200.0,

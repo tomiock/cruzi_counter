@@ -17,18 +17,19 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QGraphicsPixmapItem, QPushButton
 
 from biocounter.associate import associate_parasites_to_cells
-from biocounter.config import DetectionConfig, changed_stages
+from _config_helpers import make_config
+from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.export_excel import export_to_excel
 from biocounter.gui import BiocounterMainWindow
 from biocounter.io_utils import discover_image_sets
 from biocounter.nuclei import NucleusDetection, segment_nuclei
 from biocounter.parasites import detect_parasites
+from biocounter.core.storage import unpack_label_map
 from biocounter.pipeline import (
     ImageAnalysisResult,
     SessionData,
     analyze_image_set,
     detect_image_stages,
-    unpack_label_map,
 )
 from biocounter.review_state import ReviewState
 
@@ -152,7 +153,7 @@ def test_synthetic_nuclei_and_parasite_classification():
     ch2[(xx - 280) ** 2 + (yy - 210) ** 2 <= 5**2, 1] = 200
     ch2[209:212, 280:322, 1] = 90
 
-    cfg = DetectionConfig()
+    cfg = make_config()
     nuclei, labels = segment_nuclei(ch1, cfg)
     assert len(nuclei) == 2  # border nucleus excluded
 
@@ -198,7 +199,7 @@ def test_session_roundtrip_and_excel_export(tmp_path: Path):
         sample = _make_synthetic_image_set(tmp_path / "synth")
         root_str = str(tmp_path / "synth")
 
-    cfg = DetectionConfig()
+    cfg = make_config()
     res = analyze_image_set(sample, cfg)
     session = SessionData(root_dir=root_str, config=cfg, results=[res])
 
@@ -231,7 +232,7 @@ def test_single_stage_detect_rejects_mismatched_ch4(
 
     with pytest.raises(ValueError, match="CH4") as exc:
         detect_image_stages(
-            img_set, DetectionConfig(), run_ch1=run_ch1, run_ch2=run_ch2
+            img_set, make_config(), run_ch1=run_ch1, run_ch2=run_ch2
         )
 
     message = str(exc.value)
@@ -243,9 +244,14 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
     tmp_path: Path,
 ):
     img_set = _make_synthetic_image_set(tmp_path / "synth")
-    field_cfg = DetectionConfig()
-    session_cfg = DetectionConfig(max_cytoplasm_distance_px=1.0)
-    assert changed_stages(field_cfg, session_cfg) == (False, False, True)
+    field_cfg = make_config()
+    session_cfg = make_config(max_cytoplasm_distance_px=1.0)
+    assert CONFIG_SCHEMA.changed_stages(field_cfg, session_cfg) == {
+        "host_detection": False,
+        "target_detection": False,
+        "target_classification": False,
+        "association": True,
+    }
 
     res = analyze_image_set(img_set, field_cfg)
     plain = analyze_image_set(img_set, field_cfg)
@@ -274,16 +280,19 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
     loaded_reviewed, loaded_plain = loaded.results
     for loaded_result in (loaded_reviewed, loaded_plain):
         assert loaded_result.applied_config == field_cfg
-        assert changed_stages(loaded_result.applied_config, field_cfg) == (
-            False,
-            False,
-            False,
+        assert not any(
+            CONFIG_SCHEMA.changed_stages(
+                loaded_result.applied_config, field_cfg
+            ).values()
         )
-        assert changed_stages(loaded_result.applied_config, session_cfg) == (
-            False,
-            False,
-            True,
-        )
+        assert CONFIG_SCHEMA.changed_stages(
+            loaded_result.applied_config, session_cfg
+        ) == {
+            "host_detection": False,
+            "target_detection": False,
+            "target_classification": False,
+            "association": True,
+        }
 
     assert loaded_reviewed.stats.to_dict() == expected_reviewed
     assert loaded_reviewed.review_state is not None
@@ -307,8 +316,8 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
 def test_session_save_uses_field_applied_config_for_invalidated_labels(
     tmp_path: Path,
 ):
-    field_cfg = DetectionConfig(border_blocker_min_area=1000)
-    session_cfg = DetectionConfig(border_blocker_min_area=5000)
+    field_cfg = make_config(border_blocker_min_area=1000)
+    session_cfg = make_config(border_blocker_min_area=5000)
     result = ImageAnalysisResult(
         sample_id="MOI10/New/4hpi_1",
         condition="MOI10-New-4hpi",
@@ -363,8 +372,8 @@ def test_session_load_legacy_result_without_applied_config_uses_session_config(
     tmp_path: Path,
 ):
     img_set = _make_synthetic_image_set(tmp_path / "legacy")
-    session_cfg = DetectionConfig(max_cytoplasm_distance_px=1.0)
-    res = analyze_image_set(img_set, DetectionConfig())
+    session_cfg = make_config(max_cytoplasm_distance_px=1.0)
+    res = analyze_image_set(img_set, make_config())
     session_path = tmp_path / "legacy.json"
     SessionData(
         root_dir=str(tmp_path), config=session_cfg, results=[res]
@@ -378,10 +387,10 @@ def test_session_load_legacy_result_without_applied_config_uses_session_config(
     loaded = loaded_session.results[0]
     assert loaded.applied_config == session_cfg
     assert loaded.applied_config is not loaded_session.config
-    assert changed_stages(loaded.applied_config, session_cfg) == (
-        False,
-        False,
-        False,
+    assert not any(
+        CONFIG_SCHEMA.changed_stages(
+            loaded.applied_config, session_cfg
+        ).values()
     )
 
     loaded.recompute_association(loaded.applied_config)
@@ -402,8 +411,8 @@ def test_gui_offscreen_smoke(tmp_path: Path):
         sample = _make_synthetic_image_set(tmp_path / "synth_gui")
         root_str = str(tmp_path / "synth_gui")
 
-    res = analyze_image_set(sample, DetectionConfig())
-    sess = SessionData(root_dir=root_str, config=DetectionConfig(), results=[res])
+    res = analyze_image_set(sample, make_config())
+    sess = SessionData(root_dir=root_str, config=make_config(), results=[res])
 
     temp_settings = QSettings(str(tmp_path / "gui_settings.ini"), QSettings.IniFormat)
     win = BiocounterMainWindow(settings=temp_settings, autosave_dir=tmp_path / "autosave")

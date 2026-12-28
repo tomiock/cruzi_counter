@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 from biocounter.associate import associate_parasites_to_cells
-from biocounter.config import DetectionConfig
+from _config_helpers import make_config
 from biocounter.nuclei import extract_border_nuclei, segment_nuclei
 from biocounter.parasites import detect_parasites
 from biocounter.pipeline import ImageAnalysisResult
@@ -104,7 +104,7 @@ def _perturb(image: np.ndarray, mode: str) -> np.ndarray:
 
 @pytest.mark.parametrize("mode", ["x0.5", "x1.5", "gamma", "noise"])
 def test_noise_exposure_keeps_counts_invariant(mode: str):
-    cfg = DetectionConfig()
+    cfg = make_config()
     base_ch1, base_ch2 = _noise_exposure_scene()
     base_nuclei, _ = segment_nuclei(base_ch1, cfg)
     base_parasites = detect_parasites(base_ch2, cfg)
@@ -124,7 +124,7 @@ def test_noise_exposure_keeps_counts_invariant(mode: str):
     reason="Ticket 05: CH2 sigma_noise is clamped to 0.5 and thresholds stay fixed at 22/6",
 )
 def test_noise_exposure_thresholds_are_live():
-    cfg = DetectionConfig()
+    cfg = make_config()
     base_ch1, base_ch2 = _noise_exposure_scene()
     _, base_diag = detect_parasites(base_ch2, cfg, return_diagnostics=True)
     assert base_diag.sigma_noise > 0.0
@@ -149,7 +149,7 @@ def test_noise_exposure_thresholds_are_live():
 
 
 def test_halo_attached_to_body_is_amastigote():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch2 = _blank()
     _paint_disk(ch2, 200, 160, 15, channel=1, value=45)
     _paint_disk(ch2, 200, 160, 6, channel=1, value=230)
@@ -160,7 +160,7 @@ def test_halo_attached_to_body_is_amastigote():
 
 
 def test_round_body_with_straight_thin_filament_is_trypomastigote():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch2 = _blank()
     _paint_disk(ch2, 200, 160, 5, channel=1, value=230)
     _paint_polyline(ch2, [(205, 160), (240, 160)], thickness=2, channel=1, value=140)
@@ -171,7 +171,7 @@ def test_round_body_with_straight_thin_filament_is_trypomastigote():
 
 
 def test_two_touching_amastigotes_are_not_collapsed():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch2 = _blank()
     _paint_disk(ch2, 190, 160, 5, channel=1, value=230)
     _paint_disk(ch2, 201, 160, 5, channel=1, value=230)
@@ -186,7 +186,7 @@ def test_two_touching_amastigotes_are_not_collapsed():
     reason="Ticket 06: elongated oval without a thin protrusion is classified as trypomastigote",
 )
 def test_elongated_oval_without_filament_is_not_trypomastigote():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch2 = _blank()
     _paint_ellipse(ch2, 200, 160, semi_x=30, semi_y=9, channel=1, value=200)
 
@@ -200,7 +200,7 @@ def test_elongated_oval_without_filament_is_not_trypomastigote():
     reason="Ticket 06: curved 2-3 px filament is split into a round body plus an extra amastigote",
 )
 def test_round_body_with_curved_thin_filament_is_trypomastigote():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch2 = _blank()
     _paint_disk(ch2, 200, 160, 5, channel=1, value=230)
     points = []
@@ -229,7 +229,7 @@ def _border_nucleus_scene() -> tuple[np.ndarray, np.ndarray]:
 
 
 def test_border_owned_amastigote_is_not_assigned_to_interior_cell():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1, ch2 = _border_nucleus_scene()
     nuclei, labels = segment_nuclei(ch1, cfg)
     parasites = detect_parasites(ch2, cfg)
@@ -255,7 +255,7 @@ def test_border_owned_amastigote_is_not_assigned_to_interior_cell():
 
 
 def test_border_owned_amastigote_is_not_classified_as_extracellular():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1, ch2 = _border_nucleus_scene()
     nuclei, labels = segment_nuclei(ch1, cfg)
     parasites = detect_parasites(ch2, cfg)
@@ -276,7 +276,7 @@ def test_border_owned_amastigote_is_not_classified_as_extracellular():
 
 
 def _object_at_111px_scene() -> tuple[np.ndarray, np.ndarray]:
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1 = _blank(400, 520)
     _paint_disk(ch1, 160, 200, 25, channel=2, value=180)
     nuclei, labels = segment_nuclei(ch1, cfg)
@@ -291,7 +291,7 @@ def _object_at_111px_scene() -> tuple[np.ndarray, np.ndarray]:
 
 
 def test_object_at_111px_is_out_of_range_and_extracellular():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1, ch2 = _object_at_111px_scene()
     nuclei, labels = segment_nuclei(ch1, cfg)
     parasites = detect_parasites(ch2, cfg)
@@ -312,7 +312,7 @@ def test_object_at_111px_is_out_of_range_and_extracellular():
 
 
 def test_recompute_association_matches_initial_assignment():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1 = _blank(400, 520)
     ch2 = _blank(400, 520)
     _paint_ellipse(ch1, 260, 200, semi_x=55, semi_y=22, channel=2, value=180)
@@ -357,7 +357,7 @@ def test_recompute_association_matches_initial_assignment():
 
 
 def test_repeated_recompute_after_first_pass_is_stable():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1 = _blank(400, 520)
     ch2 = _blank(400, 520)
     _paint_ellipse(ch1, 260, 200, semi_x=55, semi_y=22, channel=2, value=180)
@@ -397,7 +397,7 @@ def test_repeated_recompute_after_first_pass_is_stable():
 
 
 def test_touching_pair_with_controlled_neck_splits_into_two_nuclei():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1 = _blank(400, 480)
     _paint_disk(ch1, 190, 200, 25, channel=2, value=180)
     _paint_disk(ch1, 250, 200, 25, channel=2, value=180)
@@ -414,7 +414,7 @@ def test_touching_pair_with_controlled_neck_splits_into_two_nuclei():
     reason="Ticket 08: peak_local_max(min_distance=17) over-splits a single lobulated nucleus",
 )
 def test_single_lobulated_nucleus_is_not_split():
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch1 = _blank(400, 480)
     _paint_disk(ch1, 220, 200, 22, channel=2, value=180)
     _paint_disk(ch1, 248, 200, 22, channel=2, value=180)
@@ -438,7 +438,7 @@ def _cluster_scene(body_count: int, spacing: int) -> np.ndarray:
 
 @pytest.mark.parametrize("body_count", range(2, 9))
 def test_sparse_cluster_series_counts_every_body(body_count: int):
-    cfg = DetectionConfig()
+    cfg = make_config()
     ch2 = _cluster_scene(body_count, spacing=11)
     detections = detect_parasites(ch2, cfg)
     assert len(detections) == body_count
@@ -450,7 +450,7 @@ def test_sparse_cluster_series_counts_every_body(body_count: int):
     reason="Ticket 09: dense cluster series collapses multiple bodies into one trypomastigote",
 )
 def test_dense_cluster_series_keeps_body_counts():
-    cfg = DetectionConfig()
+    cfg = make_config()
     for body_count in range(2, 9):
         ch2 = _cluster_scene(body_count, spacing=9)
         detections = detect_parasites(ch2, cfg)
