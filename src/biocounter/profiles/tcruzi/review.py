@@ -140,7 +140,18 @@ class TcruziReviewPolicy:
         self, host: HostObject, field: Any, config: ConfigValues
     ) -> tuple[bool, Optional[str]]:
         diag_unknown = bool(getattr(field, "membrane_unknown", False))
-        reason = BORDER_UNCERTAIN_REASON if diag_unknown else None
+        if not diag_unknown:
+            diagnostics = getattr(field, "diagnostics", None)
+            if isinstance(diagnostics, dict):
+                association = diagnostics.get("association")
+                metrics = getattr(association, "metrics", None)
+                if isinstance(metrics, dict):
+                    diag_unknown = bool(metrics.get("membrane_unknown", False))
+        reason = (
+            BORDER_UNCERTAIN_REASON
+            if diag_unknown and effective_border_state(host) == "out"
+            else None
+        )
         return diag_unknown, reason
 
     def merge_host_params(self, config: ConfigValues) -> dict[str, float]:

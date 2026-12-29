@@ -25,13 +25,16 @@ from biocounter.profiles.tcruzi.detection.nuclei import (
 )
 from biocounter.core.models import TargetObject
 from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
-from biocounter.pipeline import (
-    ImageAnalysisResult,
-    SessionData,
-    analyze_image_set,
-    cli_main,
-    run_batch,
+from biocounter.pipeline import analyze_image_set, cli_main, run_batch
+from biocounter.core.storage import result_to_dict
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review.session import SessionData
+from biocounter.review.storage import (
+    load_session,
+    save_session,
+    session_from_dict,
 )
+from tests._field_helpers import legacy_field_payload, legacy_session_payload
 from biocounter.overlay import render_overlay
 from biocounter import palette
 from biocounter.palette import (
@@ -241,17 +244,21 @@ def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: 
     assert res.parasites[0].assigned_cell_id == res.border_nuclei[0].id
 
     # Serialized form persists compact label geometry instead of a full JSON mask.
-    payload = res.to_dict()
-    assert "border_nuclei" in payload and len(payload["border_nuclei"]) == 1
+    payload = result_to_dict(res.result)
+    assert "border_hosts" in payload and len(payload["border_hosts"]) == 1
     assert "nuclei_labels" not in payload
-    assert "label_map" in payload
+    assert "host_labels" in payload
     serialized = json.dumps(payload)
     assert len(serialized) < 20_000
 
     # Session save/load preserves border protection through subsequent recompute.
     session_path = tmp_path / "session.json"
-    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
-    loaded = SessionData.load(session_path)
+    save_session(
+        SessionData(root_dir=str(tmp_path), config=cfg, results=[res]),
+        session_path,
+        TCRUZI_PROFILE,
+    )
+    loaded = load_session(session_path, TCRUZI_PROFILE)
     loaded_res = loaded.results[0]
     assert len(loaded_res.border_nuclei) == 1
     assert abs(loaded_res.border_nuclei[0].x - res.border_nuclei[0].x) < 0.1
@@ -260,10 +267,11 @@ def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: 
     assert loaded_res.parasites[0].assigned_cell_id == loaded_res.border_nuclei[0].id
     assert loaded_res.stats.n_amas == 1
 
-    # from_dict works without border_nuclei key (older sessions) and defaults to [].
-    legacy = payload.copy()
+    # Legacy v1-v3 payload without border_nuclei defaults to [].
+    legacy = legacy_field_payload(res)
     legacy.pop("border_nuclei")
-    legacy_res = ImageAnalysisResult.from_dict(legacy)
+    legacy_session = legacy_session_payload([legacy], version=1, config=cfg)
+    legacy_res = session_from_dict(legacy_session, TCRUZI_PROFILE).results[0]
     assert legacy_res.border_nuclei == []
 
 
@@ -741,8 +749,8 @@ def test_run_batch_isolates_per_image_errors(tmp_path: Path):
     assert len(seen) == 1 and seen[0][0] == "cond/4hpi_2"
 
     sess_path = tmp_path / "session.json"
-    session.save(sess_path)
-    loaded = SessionData.load(sess_path)
+    save_session(session, sess_path, TCRUZI_PROFILE)
+    loaded = load_session(sess_path, TCRUZI_PROFILE)
     assert loaded.errors == session.errors
     assert loaded.cancelled is False
 
@@ -770,8 +778,8 @@ def test_run_batch_cancel_preserves_partial_results(tmp_path: Path):
     assert session.errors == []
 
     sess_path = tmp_path / "cancelled.json"
-    session.save(sess_path)
-    loaded = SessionData.load(sess_path)
+    save_session(session, sess_path, TCRUZI_PROFILE)
+    loaded = load_session(sess_path, TCRUZI_PROFILE)
     assert loaded.cancelled is True
     assert loaded.errors == []
 
@@ -786,18 +794,18 @@ def test_session_load_rejects_invalid_payloads(tmp_path: Path):
 
     p.write_text("[1, 2, 3]", encoding="utf-8")
     with pytest.raises(ValueError, match="object"):
-        SessionData.load(p)
+        load_session(p, TCRUZI_PROFILE)
 
     p.write_text(json.dumps({"root_dir": ".", "config": {}, "results": []}), encoding="utf-8")
     with pytest.raises(ValueError, match="version"):
-        SessionData.load(p)
+        load_session(p, TCRUZI_PROFILE)
 
     p.write_text(
         json.dumps({"version": 99, "root_dir": ".", "config": {}, "results": []}),
         encoding="utf-8",
     )
     with pytest.raises(ValueError) as ei_ver:
-        SessionData.load(p)
+        load_session(p, TCRUZI_PROFILE)
     assert "99" in str(ei_ver.value) and "1" in str(ei_ver.value)
 
     bad_result = {
@@ -810,7 +818,7 @@ def test_session_load_rejects_invalid_payloads(tmp_path: Path):
     }
     p.write_text(json.dumps(bad_result), encoding="utf-8")
     with pytest.raises(ValueError) as ei_res:
-        SessionData.load(p)
+        load_session(p, TCRUZI_PROFILE)
     res_msg = str(ei_res.value)
     assert "sample_id" in res_msg and "0" in res_msg
 
@@ -822,16 +830,16 @@ def test_session_load_rejects_invalid_payloads(tmp_path: Path):
     }
     p.write_text(json.dumps(bad_cfg), encoding="utf-8")
     with pytest.raises(ValueError, match="nuclei_snr_treshold"):
-        SessionData.load(p)
+        load_session(p, TCRUZI_PROFILE)
 
     good = {"version": 1, "root_dir": ".", "config": {}, "results": []}
     p.write_text(json.dumps(good), encoding="utf-8")
-    loaded = SessionData.load(p)
+    loaded = load_session(p, TCRUZI_PROFILE)
     assert loaded.results == []
     assert loaded.config == make_config()
 
 
-def test_image_analysis_result_from_dict_names_missing_required_keys():
+def test_legacy_result_payload_names_missing_required_keys():
     base = {
         "sample_id": "x",
         "condition": "c",
@@ -839,12 +847,16 @@ def test_image_analysis_result_from_dict_names_missing_required_keys():
         "ch1_path": "a.tif",
         "ch2_path": "b.tif",
     }
-    res = ImageAnalysisResult.from_dict(base)
+    res = session_from_dict(
+        legacy_session_payload([base], version=1), TCRUZI_PROFILE
+    ).results[0]
     assert res.sample_id == "x"
 
     missing = {k: v for k, v in base.items() if k not in ("sample_id", "ch2_path")}
     with pytest.raises(ValueError) as ei:
-        ImageAnalysisResult.from_dict(missing)
+        session_from_dict(
+            legacy_session_payload([missing], version=1), TCRUZI_PROFILE
+        )
     msg = str(ei.value)
     assert "sample_id" in msg and "ch2_path" in msg
 

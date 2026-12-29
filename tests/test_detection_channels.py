@@ -8,8 +8,9 @@ import numpy as np
 from PIL import Image
 
 from _config_helpers import make_config
+from biocounter.core.storage import result_to_dict
 from biocounter.profiles.tcruzi.io import discover_image_sets
-from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
+from biocounter.pipeline import analyze_image_set
 
 
 HEIGHT, WIDTH = 300, 400
@@ -52,11 +53,11 @@ def _write(path: Path, img: np.ndarray) -> None:
     Image.fromarray(img).save(path)
 
 
-def _nuclei(res: ImageAnalysisResult) -> list[tuple[float, float]]:
+def _nuclei(res) -> list[tuple[float, float]]:
     return [(round(float(n.x), 6), round(float(n.y), 6)) for n in res.nuclei]
 
 
-def _parasites(res: ImageAnalysisResult) -> list[tuple[str, float, float]]:
+def _parasites(res) -> list[tuple[str, float, float]]:
     return [(p.kind, round(float(p.x), 6), round(float(p.y), 6)) for p in res.parasites]
 
 
@@ -120,4 +121,8 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
         assert _nuclei(result) == base_nuclei
         assert _parasites(result) == base_parasites
         assert result.stats.to_dict() == base.stats.to_dict()
-    assert blank_ch4.to_dict(cfg) == composite_ch4.to_dict(cfg)
+    blank_payload = result_to_dict(blank_ch4.result)
+    composite_payload = result_to_dict(composite_ch4.result)
+    for result_payload in (blank_payload, composite_payload):
+        result_payload.pop("diagnostics")
+    assert blank_payload == composite_payload

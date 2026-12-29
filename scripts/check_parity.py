@@ -41,9 +41,9 @@ from biocounter.core.config import ConfigValues
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.export_excel import export_to_excel
 from biocounter.core.models import FieldStats, HostObject, ImageSet, TargetObject
-from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
+from biocounter.pipeline import analyze_image_set
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
-from biocounter.review.api import ReviewState
+from biocounter.review.api import ReviewedField
 
 
 SCHEMA_VERSION = 1
@@ -148,7 +148,7 @@ def _canon_target(obj: Any) -> dict:
     )
 
 
-def _labels_digest(result: ImageAnalysisResult) -> dict | None:
+def _labels_digest(result: ReviewedField) -> dict | None:
     cfg = result.applied_config if result.applied_config is not None else DEFAULT_CONFIG
     labels = result.ensure_nuclei_labels(cfg)
     if labels is None:
@@ -161,7 +161,7 @@ def _labels_digest(result: ImageAnalysisResult) -> dict | None:
     }
 
 
-def _canonical_result(result: ImageAnalysisResult) -> dict:
+def _canonical_result(result: ReviewedField) -> dict:
     payload = {
         "metadata": {
             "sample_id": result.sample_id,
@@ -187,7 +187,7 @@ def _canonical_result(result: ImageAnalysisResult) -> dict:
         else None,
         "nuclei_labels": _labels_digest(result),
     }
-    if result.review_state is not None:
+    if result.review_state is not None and not result.review_state.is_empty():
         policy = TCRUZI_PROFILE.review_policy
         payload["review_state"] = _json_safe(
             policy.to_legacy_review_payload(result.review_state.to_dict())
@@ -355,13 +355,14 @@ _REVIEW_EDITS = (
 )
 
 
-def _apply_review_edits(result: ImageAnalysisResult, config: ConfigValues) -> None:
-    state = ReviewState(TCRUZI_PROFILE, config=config)
-    result.review_state = state
+def _apply_review_edits(field: ReviewedField, config: ConfigValues) -> None:
+    state = field.review_state
+    if state is None:
+        raise ParityError("Reviewed field has no review state")
     for command, selection, payload in _REVIEW_EDITS:
-        state.apply(result, command, selection, payload)
-    state.recalculate(result, config)
-    result.reviewed = True
+        state.apply(field, command, selection, payload)
+    state.recalculate(field, config)
+    field.reviewed = True
 
 
 # ---------------------------------------------------------------------------
@@ -647,7 +648,7 @@ def _verify_workbook_snapshot(snapshot: dict) -> None:
                 )
 
 
-def _excel_payload(results: list[ImageAnalysisResult], descriptor: dict) -> dict:
+def _excel_payload(results: list[ReviewedField], descriptor: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="biocounter_parity_xlsx_") as tmp_dir:
         out = export_to_excel(
             results,
@@ -674,7 +675,7 @@ def _cfg(overrides: dict) -> ConfigValues:
 def _controlled_case(
     case_id: str,
     descriptor: dict,
-    result: ImageAnalysisResult,
+    result: ReviewedField,
 ) -> dict:
     return {
         "id": case_id,
@@ -992,7 +993,7 @@ def _real_image_set(root: Path, rel: str) -> ImageSet:
 
 def build_real_suite(root: Path) -> dict:
     cfg = DEFAULT_CONFIG
-    results: list[ImageAnalysisResult] = []
+    results: list[ReviewedField] = []
     cases: list[dict] = []
     for rel in _REAL_FIELDS:
         image_set = _real_image_set(root, rel)

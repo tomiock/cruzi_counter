@@ -17,7 +17,19 @@ from _config_helpers import make_config
 from _model_helpers import make_host, make_target
 from biocounter.profiles.tcruzi.detection.nuclei import extract_border_nuclei
 from biocounter.core.models import TargetObject
-from biocounter.pipeline import ImageAnalysisResult, SessionData
+from biocounter.core.storage import result_from_dict, result_to_dict
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review.session import SessionData
+from biocounter.review.storage import (
+    load_session,
+    save_session,
+    session_from_dict,
+)
+from tests._field_helpers import (
+    legacy_session_payload,
+    make_field,
+    wrap_result,
+)
 
 
 def _disk_label(labels: np.ndarray, cx: int, cy: int, radius: int, value: int) -> None:
@@ -54,7 +66,7 @@ def _primary_scene():
         _parasite(1, 310.0, 250.0),  # 60 px from reference centroid, in range
         _parasite(2, 30.0, 250.0),  # inside/next to the border blocker
     ]
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="synthetic/border-primary",
         condition="synthetic",
         field_label="N1",
@@ -62,11 +74,10 @@ def _primary_scene():
         timepoint="4hpi",
         ch1_path=Path("ch1.tif"),
         ch2_path=Path("ch2.tif"),
-        ch4_path=None,
-        nuclei=[reference],
-        border_nuclei=[blocker],
-        parasites=parasites,
-        nuclei_labels=assoc_labels,
+        hosts=[reference],
+        border_hosts=[blocker],
+        targets=parasites,
+        host_labels=assoc_labels,
         image_width=500,
         image_height=500,
     )
@@ -80,11 +91,11 @@ def _primary_scene():
         image_shape=(500, 500),
     )
     result.stats = stats
-    result._apply_association_diagnostics(diag)
+    result.diagnostics["association"] = diag
     return result, cfg, reference, blocker
 
 
-def _snapshot(result: ImageAnalysisResult) -> dict:
+def _snapshot(result) -> dict:
     return {
         "stats": result.stats.to_dict(),
         "r_mem_px": result.r_mem_px,
@@ -282,7 +293,7 @@ def test_geometric_2px_fallback_revives_qualifying_border_blocker():
     assert stats.per_host_counts == {-1: 1}
     assert sum(stats.per_host_counts.values()) == stats.n_amas
 
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="synthetic/geometric-revived",
         condition="synthetic",
         field_label="N1",
@@ -290,16 +301,14 @@ def test_geometric_2px_fallback_revives_qualifying_border_blocker():
         timepoint="4hpi",
         ch1_path=Path("ch1.tif"),
         ch2_path=Path("ch2.tif"),
-        ch4_path=None,
-        nuclei=[],
-        border_nuclei=[blocker],
-        parasites=[p],
-        nuclei_labels=assoc_labels,
+        border_hosts=[blocker],
+        targets=[p],
+        host_labels=assoc_labels,
         image_width=400,
         image_height=400,
         stats=stats,
     )
-    result._apply_association_diagnostics(diag)
+    result.diagnostics["association"] = diag
     before = _snapshot(result)
     result.recompute_association(cfg)
     assert _snapshot(result) == before
@@ -331,12 +340,16 @@ def test_scale_aware_cytoplasm_radius_small_and_large_cells():
 
 def test_session_roundtrip_preserves_geometry_and_recompute_is_drift_free(tmp_path: Path):
     result, cfg, _, _ = _primary_scene()
-    payload = result.to_dict()
+    payload = result_to_dict(result.result)
     assert "nuclei_labels" not in payload
-    assert payload["label_map"]["encoding"] == "rle-zlib-b64"
+    assert payload["host_labels"]["encoding"] == "rle-zlib-b64"
     assert len(json.dumps(payload)) < 20_000
 
-    restored = ImageAnalysisResult.from_dict(json.loads(json.dumps(payload)))
+    restored = wrap_result(
+        result_from_dict(
+            json.loads(json.dumps(payload)), TCRUZI_PROFILE, fallback_config=cfg
+        )
+    )
     np.testing.assert_array_equal(restored.nuclei_labels, result.nuclei_labels)
     before = _snapshot(result)
     result.recompute_association(cfg)
@@ -346,8 +359,8 @@ def test_session_roundtrip_preserves_geometry_and_recompute_is_drift_free(tmp_pa
 
     session = SessionData(root_dir=".", config=cfg, results=[result])
     session_path = tmp_path / "session.json"
-    session.save(session_path)
-    loaded = SessionData.load(session_path)
+    save_session(session, session_path, TCRUZI_PROFILE)
+    loaded = load_session(session_path, TCRUZI_PROFILE)
     assert len(loaded.results) == 1
     loaded_result = loaded.results[0]
     np.testing.assert_array_equal(loaded_result.nuclei_labels, result.nuclei_labels)
@@ -386,7 +399,9 @@ def test_legacy_session_without_new_fields_loads_with_defaults():
             }
         ],
     }
-    result = ImageAnalysisResult.from_dict(legacy_payload)
+    result = session_from_dict(
+        legacy_session_payload([legacy_payload], version=1), TCRUZI_PROFILE
+    ).results[0]
     assert result.nuclei_labels is None
     assert result.image_width == 0 and result.image_height == 0
     assert result.r_mem_px == 0.0

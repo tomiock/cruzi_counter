@@ -45,7 +45,10 @@ from PySide6.QtWidgets import (
 from .core.config import ConfigValues, load_config_file, save_config_file
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .export_excel import export_to_excel
-from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages, run_batch
+from .pipeline import detect_image_stages, run_batch
+from .profiles.tcruzi.profile import TCRUZI_PROFILE
+from .review.api import ReviewedField, SessionData
+from .review.storage import load_session, save_session
 from .review_editor import ReviewEditor
 
 
@@ -94,7 +97,7 @@ class ExcelExportWorker(QThread):
 
     def __init__(
         self,
-        results: list[ImageAnalysisResult],
+        results: list[ReviewedField],
         output_path: Path,
         embed_images: bool,
         config: Optional[ConfigValues] = None,
@@ -111,7 +114,7 @@ class ExcelExportWorker(QThread):
                 state = result.review_state
                 if state is not None and state.pending_edits:
                     state.recalculate(
-                        result, result.applied_config or state.config or self.config
+                        result.result, result.applied_config or self.config
                     )
             out = export_to_excel(self.results, self.output_path, embed_images=self.embed_images)
             self.finished_export.emit(str(out))
@@ -166,7 +169,7 @@ class BiocounterMainWindow(QMainWindow):
     def current_index(self) -> int:
         return self.editor.current_index
 
-    def current_result(self) -> Optional[ImageAnalysisResult]:
+    def current_result(self) -> Optional[ReviewedField]:
         return self.editor.current_result()
 
     # ------------------------------------------------------------------ ui
@@ -613,8 +616,8 @@ class BiocounterMainWindow(QMainWindow):
         self._autosaved_revision = -1
         self.config = session.config
         for res in session.results:
-            if res.applied_config is None:
-                res.applied_config = copy.deepcopy(session.config)
+            if res.result.applied_config is None:
+                res.result.applied_config = copy.deepcopy(session.config)
         self.editor.config = session.config
         self.editor.load_session(session)
         self._sync_config_to_widgets()
@@ -623,7 +626,7 @@ class BiocounterMainWindow(QMainWindow):
         if session.results:
             self.list_images.setCurrentRow(0)
 
-    def _format_list_row(self, result: ImageAnalysisResult) -> str:
+    def _format_list_row(self, result: ReviewedField) -> str:
         mark = "✓" if result.reviewed else "○"
         return (
             f"{mark} {result.condition} / {result.field_label}  "
@@ -631,7 +634,7 @@ class BiocounterMainWindow(QMainWindow):
             f"T:{result.stats.n_tripos} {result.stats.pct_infected:.0f}%]"
         )
 
-    def _format_list_tooltip(self, result: ImageAnalysisResult) -> str:
+    def _format_list_tooltip(self, result: ReviewedField) -> str:
         lines = [
             f"{result.sample_id} ({result.condition} / {result.field_label})",
             (
@@ -824,14 +827,7 @@ class BiocounterMainWindow(QMainWindow):
                 "Finish or cancel the current canvas gesture/menu before re-detecting"
             )
             return
-        old_cfg = (
-            result.applied_config
-            or (
-                result.review_state.config
-                if result.review_state is not None
-                else self._active_config()
-            )
-        )
+        old_cfg = result.applied_config or self._active_config()
         new_cfg = self._widgets_to_config()
         stage_changes = CONFIG_SCHEMA.changed_stages(old_cfg, new_cfg)
         ch1_changed = stage_changes["host_detection"]
@@ -847,7 +843,7 @@ class BiocounterMainWindow(QMainWindow):
         if run_ch1 or run_ch2:
             try:
                 stages = detect_image_stages(
-                    result.image_set(),
+                    result.image_set,
                     new_cfg,
                     run_ch1=run_ch1,
                     run_ch2=run_ch2,
@@ -921,7 +917,7 @@ class BiocounterMainWindow(QMainWindow):
         try:
             self.session.config = self._active_config()
             target.parent.mkdir(parents=True, exist_ok=True)
-            self.session.save(target)
+            save_session(self.session, target, TCRUZI_PROFILE)
             self._autosaved_revision = self._revision
             ts = datetime.now().strftime("%H:%M")
             self.status_bar.showMessage(f"Auto-saved at {ts} → {target.name}")
@@ -942,7 +938,7 @@ class BiocounterMainWindow(QMainWindow):
         candidate = Path(path)
         try:
             self.session.config = self._active_config()
-            self.session.save(candidate)
+            save_session(self.session, candidate, TCRUZI_PROFILE)
         except Exception as exc:
             QMessageBox.critical(self, "Save Session Error", str(exc))
             return False
@@ -988,7 +984,7 @@ class BiocounterMainWindow(QMainWindow):
         if path:
             try:
                 p = Path(path)
-                sess = SessionData.load(p)
+                sess = load_session(p, TCRUZI_PROFILE)
                 self._load_session_object(sess, session_path=p, dirty=False)
                 self.status_bar.showMessage(f"Loaded session ({len(sess.results)} images) from {p}")
             except Exception as exc:

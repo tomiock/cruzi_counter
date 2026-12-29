@@ -16,13 +16,20 @@ from biocounter.export_excel import _overlay_inputs
 from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
 from biocounter.core.models import TargetObject
-from biocounter.pipeline import (
-    SESSION_VERSION,
-    ImageAnalysisResult,
-    SessionData,
-)
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
-from biocounter.review.api import ReviewState
+from biocounter.review.api import ReviewedField, ReviewState
+from biocounter.review.session import SessionData
+from biocounter.review.storage import (
+    SESSION_VERSION,
+    load_session,
+    save_session,
+    session_from_dict,
+)
+from tests._field_helpers import (
+    legacy_field_payload,
+    legacy_session_payload,
+    make_field,
+)
 
 
 def _nucleus(nucleus_id: int, x: float, y: float, radius: float = 24.0, **kwargs):
@@ -62,13 +69,13 @@ def _parasite(
     )
 
 
-def _make_result(tmp_path: Path, *, reviewed: bool = False) -> ImageAnalysisResult:
+def _make_result(tmp_path: Path, *, reviewed: bool = False) -> ReviewedField:
     ch1 = tmp_path / "field_CH1.png"
     ch2 = tmp_path / "field_CH2.png"
     if not ch1.exists():
         Image.new("RGB", (120, 80), (20, 20, 20)).save(ch1)
         Image.new("RGB", (120, 80), (30, 30, 30)).save(ch2)
-    return ImageAnalysisResult(
+    return make_field(
         sample_id="field",
         condition="cond",
         field_label="F1",
@@ -76,16 +83,15 @@ def _make_result(tmp_path: Path, *, reviewed: bool = False) -> ImageAnalysisResu
         timepoint="24hpi",
         ch1_path=ch1,
         ch2_path=ch2,
-        ch4_path=None,
-        nuclei=[
+        hosts=[
             _nucleus(1, 90, 90),
             _nucleus(2, 240, 90),
             _nucleus(3, 420, 260, 20),
         ],
-        border_nuclei=[
+        border_hosts=[
             _nucleus(-1, 10, 10, 8, border_state="out"),
         ],
-        parasites=[
+        targets=[
             _parasite(1, 100, 94, owner=1),
             _parasite(2, 250, 94, owner=2),
             _parasite(3, 180, 230, kind="trypomastigote"),
@@ -98,9 +104,9 @@ def _make_result(tmp_path: Path, *, reviewed: bool = False) -> ImageAnalysisResu
     )
 
 
-def _apply_combined_decisions(result: ImageAnalysisResult) -> ReviewState:
+def _apply_combined_decisions(result: ReviewedField) -> ReviewState:
     cfg = make_config()
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
     state.apply(
         result,
@@ -152,23 +158,25 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
         errors=[],
         cancelled=False,
     )
-    session.save(session_path)
+    save_session(session, session_path, TCRUZI_PROFILE)
 
     raw = json.loads(session_path.read_text(encoding="utf-8"))
-    assert raw["version"] == SESSION_VERSION == 3
-    review_payload = raw["results"][0]["review"]
+    assert raw["version"] == SESSION_VERSION == 4
+    assert raw["profile_id"] == "tcruzi"
+    assert raw["profile_version"] == 1
+    review_payload = raw["results"][0]["review_state"]
     assert review_payload["pending_edits"] == 4
     assert "config" not in review_payload
     assert "stats" not in review_payload
     assert "undo" not in review_payload
 
-    loaded = SessionData.load(session_path)
+    loaded = load_session(session_path, TCRUZI_PROFILE)
     loaded_result = loaded.results[0]
     loaded_state = loaded_result.review_state
     assert loaded_state is not None
     assert loaded_state.pending_edits == 4
     assert loaded_state.to_dict() == state.to_dict()
-    assert loaded_state.config == cfg
+    assert loaded_result.result.applied_config == cfg
     assert loaded_state.territories == state.territories
     assert loaded_state.excluded_hosts == {2}
     assert loaded_state.discarded_hosts == {3}
@@ -205,14 +213,18 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
     assert state.to_dict()["next_target_id"] == 8
 
     recalc_path = tmp_path / "recalculated_session.json"
-    SessionData(
-        root_dir=str(tmp_path),
-        config=cfg,
-        results=[result],
-        errors=[],
-        cancelled=False,
-    ).save(recalc_path)
-    recalc_loaded = SessionData.load(recalc_path)
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path),
+            config=cfg,
+            results=[result],
+            errors=[],
+            cancelled=False,
+        ),
+        recalc_path,
+        TCRUZI_PROFILE,
+    )
+    recalc_loaded = load_session(recalc_path, TCRUZI_PROFILE)
     recalc_result = recalc_loaded.results[0]
     recalc_state = recalc_result.review_state
     assert recalc_state is not None
@@ -230,13 +242,18 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
 def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    payload = result.to_dict(config=cfg)
-    payload["review"] = ReviewState(TCRUZI_PROFILE, config=cfg).to_dict()
+    payload = legacy_field_payload(result, cfg)
+    payload["review"] = ReviewState(TCRUZI_PROFILE).to_dict()
     del payload["review"]["pending_edits"]
 
     path = tmp_path / "old-review.json"
-    path.write_text(json.dumps({"version": 2, "results": [payload]}), encoding="utf-8")
-    loaded = SessionData.load(path).results[0]
+    path.write_text(
+        json.dumps(
+            legacy_session_payload([payload], version=2, config=cfg, root_dir=str(tmp_path))
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_session(path, TCRUZI_PROFILE).results[0]
     assert loaded.review_state is not None
     assert loaded.review_state.pending_edits == 0
 
@@ -280,8 +297,8 @@ def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
 def test_bad_review_payload_fails_load(tmp_path, label):
     cfg = make_config()
     result = _make_result(tmp_path)
-    payload = result.to_dict(config=cfg)
-    payload["review"] = ReviewState(TCRUZI_PROFILE, config=cfg).to_dict()
+    payload = legacy_field_payload(result, cfg)
+    payload["review"] = ReviewState(TCRUZI_PROFILE).to_dict()
     review = payload["review"]
     valid_lock_state = {
         "border_state": "in",
@@ -376,27 +393,26 @@ def test_bad_review_payload_fails_load(tmp_path, label):
         review["moved_target_origins"] = {"1": [100.0, 94.0]}
 
     with pytest.raises(ValueError, match="Review"):
-        ImageAnalysisResult.from_dict(payload, cfg)
+        session_from_dict(
+            legacy_session_payload([payload], version=2, config=cfg), TCRUZI_PROFILE
+        )
 
 
 def test_session_load_wraps_bad_review_error(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    payload = result.to_dict(config=cfg)
-    payload["review"] = ReviewState(TCRUZI_PROFILE, config=cfg).to_dict()
+    payload = legacy_field_payload(result, cfg)
+    payload["review"] = ReviewState(TCRUZI_PROFILE).to_dict()
     payload["review"]["locked_targets"] = [99]
-    session_payload = {
-        "version": 2,
-        "root_dir": str(tmp_path),
-        "config": cfg.to_dict(),
-        "results": [payload],
-        "errors": [],
-        "cancelled": False,
-    }
     path = tmp_path / "bad_review.json"
-    path.write_text(json.dumps(session_payload), encoding="utf-8")
+    path.write_text(
+        json.dumps(
+            legacy_session_payload([payload], version=2, config=cfg, root_dir=str(tmp_path))
+        ),
+        encoding="utf-8",
+    )
     with pytest.raises(ValueError, match=r"Session result #0: Review"):
-        SessionData.load(path)
+        load_session(path, TCRUZI_PROFILE)
 
 
 def test_legacy_session_without_review_keeps_existing_stats_and_pins(tmp_path):
@@ -408,39 +424,34 @@ def test_legacy_session_without_review_keeps_existing_stats_and_pins(tmp_path):
         _parasite(3, 180, 230, kind="trypomastigote"),
     ]
     result.recompute_stats_only(cfg)
-    assert result.review_state is None
 
-    payload = result.to_dict(config=cfg)
+    payload = legacy_field_payload(result, cfg, include_review=False)
     assert "review" not in payload
-    session_payload = {
-        "version": 1,
-        "root_dir": str(tmp_path),
-        "config": cfg.to_dict(),
-        "results": [payload],
-        "errors": [],
-        "cancelled": False,
-    }
     path = tmp_path / "legacy_v1.json"
-    path.write_text(json.dumps(session_payload), encoding="utf-8")
+    path.write_text(
+        json.dumps(
+            legacy_session_payload([payload], version=1, config=cfg, root_dir=str(tmp_path))
+        ),
+        encoding="utf-8",
+    )
 
-    loaded = SessionData.load(path)
+    loaded = load_session(path, TCRUZI_PROFILE)
     legacy = loaded.results[0]
-    assert legacy.review_state is None
+    assert legacy.review_state is not None
     assert legacy.stats == result.stats
     assert legacy.stats.n_amas == 2
     assert legacy.parasites[0].manual is True
     assert legacy.parasites[0].assigned_cell_id == 1
 
     overlay_nuclei, overlay_parasites = _overlay_inputs(legacy)
-    assert overlay_nuclei is legacy.nuclei
-    assert overlay_parasites is legacy.parasites
+    assert overlay_nuclei == legacy.nuclei
+    assert overlay_parasites == legacy.parasites
 
     # An explicit owner pin already present in legacy data is recognized.
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
-    legacy.review_state = state
+    state = legacy.review_state
+    assert state.explicit_owner_targets == {1}
     assert state.created_targets == set()
-    assert state.explicit_owner_targets == set()
-    state.update_stats(legacy)
+    state.update_stats(legacy, cfg)
     assert legacy.parasites[0].assigned_cell_id == 1
     assert state.created_targets == set()
     state.recalculate(legacy, cfg)
@@ -452,7 +463,7 @@ def test_legacy_session_without_review_keeps_existing_stats_and_pins(tmp_path):
 def test_excel_overlay_hides_discarded_and_unlinks_non_counted(tmp_path, monkeypatch):
     cfg = make_config()
     result = _make_result(tmp_path, reviewed=True)
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
     # Fixture parasite 3 starts as a trypomastigote; reclassify before pinning.
     state.apply(result, "reclassify_amastigote", ("parasite", 3))
@@ -508,7 +519,7 @@ def test_excel_overlay_hides_discarded_and_unlinks_non_counted(tmp_path, monkeyp
 def test_draw_territory_validates_whole_owner_and_no_other_active_labels(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
     original_labels = result.ensure_nuclei_labels(cfg).copy()
     original_ids = [int(n.id) for n in result.nuclei]
@@ -585,7 +596,7 @@ def test_territory_blocks_new_nucleus_inside_and_conflicting_restore(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
     territory = [(50, 50), (200, 50), (200, 190), (50, 190)]
     territory_points = [(float(x), float(y)) for x, y in territory]
@@ -635,7 +646,7 @@ def test_valid_territory_reassigns_parasite_and_owner_delete_removes_territory(t
     cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
     territory = [(50, 50), (200, 50), (200, 190), (50, 190)]
     territory_points = [(float(x), float(y)) for x, y in territory]
@@ -677,28 +688,33 @@ def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_associa
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
     invalid_owner = [(150.0, 150.0), (195.0, 150.0), (195.0, 195.0), (150.0, 195.0)]
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     state.territories = {1: invalid_owner}
     result.review_state = state
 
     session_path = tmp_path / "legacy_invalid_territories.json"
-    SessionData(
-        root_dir=str(tmp_path),
-        config=cfg,
-        results=[result],
-        errors=[],
-        cancelled=False,
-    ).save(session_path)
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path),
+            config=cfg,
+            results=[result],
+            errors=[],
+            cancelled=False,
+        ),
+        session_path,
+        TCRUZI_PROFILE,
+    )
     raw = json.loads(session_path.read_text(encoding="utf-8"))
-    assert "territories_needing_repair" not in raw["results"][0]["review"]
-    assert raw["results"][0]["review"]["territories"]["1"] == [
+    assert raw["version"] == 4
+    assert "territories_needing_repair" not in raw["results"][0]["review_state"]
+    assert raw["results"][0]["review_state"]["territories"]["1"] == [
         [150.0, 150.0],
         [195.0, 150.0],
         [195.0, 195.0],
         [150.0, 195.0],
     ]
 
-    loaded = SessionData.load(session_path)
+    loaded = load_session(session_path, TCRUZI_PROFILE)
     loaded_result = loaded.results[0]
     loaded_state = loaded_result.review_state
     assert loaded_state is not None
@@ -714,14 +730,18 @@ def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_associa
 
     # Saving the loaded legacy invalid state is lossless; flags re-derive on load.
     resaved_path = tmp_path / "legacy_invalid_resaved.json"
-    SessionData(
-        root_dir=str(tmp_path),
-        config=cfg,
-        results=[loaded_result],
-        errors=[],
-        cancelled=False,
-    ).save(resaved_path)
-    reloaded_result = SessionData.load(resaved_path).results[0]
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path),
+            config=cfg,
+            results=[loaded_result],
+            errors=[],
+            cancelled=False,
+        ),
+        resaved_path,
+        TCRUZI_PROFILE,
+    )
+    reloaded_result = load_session(resaved_path, TCRUZI_PROFILE).results[0]
     reloaded_state = reloaded_result.review_state
     assert reloaded_state is not None
     assert reloaded_state.territories == {1: invalid_owner}
@@ -803,14 +823,18 @@ def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
     assert state.apply(result, "move_parasite", ("parasite", 1), (112.0, 108.0))
 
     session_path = tmp_path / "moved_roundtrip.json"
-    SessionData(
-        root_dir=str(tmp_path),
-        config=cfg,
-        results=[result],
-        errors=[],
-        cancelled=False,
-    ).save(session_path)
-    loaded = SessionData.load(session_path).results[0]
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path),
+            config=cfg,
+            results=[result],
+            errors=[],
+            cancelled=False,
+        ),
+        session_path,
+        TCRUZI_PROFILE,
+    )
+    loaded = load_session(session_path, TCRUZI_PROFILE).results[0]
     loaded_state = loaded.review_state
     assert loaded_state is not None
     assert loaded_state.to_dict()["moved_targets"] == [1]
@@ -841,14 +865,18 @@ def test_multiple_moves_roundtrip_suppress_source_and_current_not_distant(tmp_pa
     result.review_state = state
     assert state.apply(result, "move_parasite", ("parasite", 1), (112.0, 108.0))
     first_path = tmp_path / "moved_once.json"
-    SessionData(
-        root_dir=str(tmp_path),
-        config=cfg,
-        results=[result],
-        errors=[],
-        cancelled=False,
-    ).save(first_path)
-    first_loaded = SessionData.load(first_path).results[0]
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path),
+            config=cfg,
+            results=[result],
+            errors=[],
+            cancelled=False,
+        ),
+        first_path,
+        TCRUZI_PROFILE,
+    )
+    first_loaded = load_session(first_path, TCRUZI_PROFILE).results[0]
     first_state = first_loaded.review_state
     assert first_state is not None
     assert first_state.moved_target_origins == {1: (100.0, 94.0)}
@@ -858,14 +886,18 @@ def test_multiple_moves_roundtrip_suppress_source_and_current_not_distant(tmp_pa
     assert first_state.moved_target_origins == {1: (100.0, 94.0)}
 
     second_path = tmp_path / "moved_twice.json"
-    SessionData(
-        root_dir=str(tmp_path),
-        config=cfg,
-        results=[first_loaded],
-        errors=[],
-        cancelled=False,
-    ).save(second_path)
-    loaded = SessionData.load(second_path).results[0]
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path),
+            config=cfg,
+            results=[first_loaded],
+            errors=[],
+            cancelled=False,
+        ),
+        second_path,
+        TCRUZI_PROFILE,
+    )
+    loaded = load_session(second_path, TCRUZI_PROFILE).results[0]
     loaded_state = loaded.review_state
     assert loaded_state is not None
     assert loaded_state.to_dict()["moved_targets"] == [1]
@@ -895,15 +927,18 @@ def test_legacy_moved_id_without_origin_loads_and_dedups_only_current(tmp_path):
     result = _make_result(tmp_path)
     result.parasites[0].x = 112.0
     result.parasites[0].y = 108.0
-    payload = result.to_dict(config=cfg)
-    review = ReviewState(TCRUZI_PROFILE, config=cfg).to_dict()
+    payload = legacy_field_payload(result, cfg)
+    review = ReviewState(TCRUZI_PROFILE).to_dict()
     review["moved_targets"] = [1]
     payload["review"] = review
     path = tmp_path / "legacy_moved.json"
     path.write_text(
-        json.dumps({"version": 2, "results": [payload]}), encoding="utf-8"
+        json.dumps(
+            legacy_session_payload([payload], version=2, config=cfg, root_dir=str(tmp_path))
+        ),
+        encoding="utf-8",
     )
-    loaded = SessionData.load(path).results[0]
+    loaded = load_session(path, TCRUZI_PROFILE).results[0]
     loaded_state = loaded.review_state
     assert loaded_state is not None
     assert loaded_state.moved_targets == {1}
@@ -931,7 +966,7 @@ def test_legacy_moved_id_without_origin_loads_and_dedups_only_current(tmp_path):
 def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
     assert state.apply(result, "add_extracellular", None, (200.0, 200.0))
     created_id = next(iter(state.created_targets))
@@ -942,14 +977,18 @@ def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
     assert state.moved_target_origins == {}
 
     path = tmp_path / "manual_moved.json"
-    SessionData(
-        root_dir=str(tmp_path),
-        config=cfg,
-        results=[result],
-        errors=[],
-        cancelled=False,
-    ).save(path)
-    loaded = SessionData.load(path).results[0]
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path),
+            config=cfg,
+            results=[result],
+            errors=[],
+            cancelled=False,
+        ),
+        path,
+        TCRUZI_PROFILE,
+    )
+    loaded = load_session(path, TCRUZI_PROFILE).results[0]
     loaded_state = loaded.review_state
     assert loaded_state is not None
     payload = loaded_state.to_dict()
@@ -977,7 +1016,7 @@ def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
 def test_delete_created_parasite_clears_move_provenance_and_roundtrips(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
     assert state.apply(result, "add_amastigote", None, (160.0, 170.0))
     parasite_id = next(iter(state.created_targets))
@@ -1064,7 +1103,7 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
     p5 = _parasite(5, 130, 200, owner=None, kind="extracellular")  # discarded
     p6 = _parasite(6, 395, 200, owner=6)  # explicitly pinned to n6
     p7 = _parasite(7, 235, 235, owner=5)  # unprotected auto parasite
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="merge_full",
         condition="MOI10-New",
         field_label="merge",
@@ -1073,13 +1112,13 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
         ch1_path=tmp_path / "m_CH1.tif",
         ch2_path=tmp_path / "m_CH2.tif",
         ch4_path=None,
-        nuclei=[n1, n2, n3, n4, n5, n6],
-        border_nuclei=[],
-        parasites=[p1, p2, p3, p4, p5, p6, p7],
+        hosts=[n1, n2, n3, n4, n5, n6],
+        border_hosts=[],
+        targets=[p1, p2, p3, p4, p5, p6, p7],
         image_width=shape[1],
         image_height=shape[0],
     )
-    result.nuclei_labels = rasterize_nuclei_labels(result.nuclei, [], shape, cfg)
+    result.host_labels = rasterize_nuclei_labels(result.hosts, [], shape, cfg)
     state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     state.recalculate(result, cfg)
@@ -1213,7 +1252,7 @@ def test_merge_ch1_rasterizes_kept_nuclei_when_old_labels_missing_and_enforces_d
     shape = (300, 300)
     # Legacy result: no cached nuclei_labels and missing image dimensions.
     kept = _nucleus(1, 100, 100, radius=20.0)
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="legacy_no_labels",
         condition="MOI10-New",
         field_label="legacy",
@@ -1222,14 +1261,14 @@ def test_merge_ch1_rasterizes_kept_nuclei_when_old_labels_missing_and_enforces_d
         ch1_path=tmp_path / "l_CH1.tif",
         ch2_path=tmp_path / "l_CH2.tif",
         ch4_path=None,
-        nuclei=[kept],
-        border_nuclei=[],
-        parasites=[],
-        nuclei_labels=None,
+        hosts=[kept],
+        border_hosts=[],
+        targets=[],
+        host_labels=None,
         image_width=0,
         image_height=0,
     )
-    state = ReviewState(TCRUZI_PROFILE, config=cfg)
+    state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
     assert state.apply(result, "lock_geometry", ("nucleus", 1))
 
@@ -1287,7 +1326,7 @@ def test_regional_merge_ch1_preserves_outside_labels_and_rebinds_outside_links(
         _parasite(3, 150, 205, owner=3),
         _parasite(4, 85, 285, owner=4),
     ]
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="regional_ch1",
         condition="MOI10-New",
         field_label="regional",
@@ -1296,13 +1335,13 @@ def test_regional_merge_ch1_preserves_outside_labels_and_rebinds_outside_links(
         ch1_path=tmp_path / "r_CH1.tif",
         ch2_path=tmp_path / "r_CH2.tif",
         ch4_path=None,
-        nuclei=nuclei,
-        border_nuclei=[],
-        parasites=parasites,
+        hosts=nuclei,
+        border_hosts=[],
+        targets=parasites,
         image_width=shape[1],
         image_height=shape[0],
     )
-    result.nuclei_labels = rasterize_nuclei_labels(nuclei, [], shape, cfg)
+    result.host_labels = rasterize_nuclei_labels(nuclei, [], shape, cfg)
     state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     state.recalculate(result, cfg)
@@ -1363,7 +1402,7 @@ def test_regional_merge_ch1_preserves_outside_labels_and_rebinds_outside_links(
     assert by_id[1].kind == "amastigote"
     # Regional merge keeps pending edits and the stored config untouched.
     assert state.pending_edits == 3
-    assert state.config.parasite_min_peak_intensity == 28.0
+    assert result.applied_config.parasite_min_peak_intensity == 28.0
     state.validate_against(result)
 
 
@@ -1377,7 +1416,7 @@ def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
         _parasite(2, 255, 100, owner=2),
         _parasite(3, 120, 130, owner=1, manual=True),
     ]
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="regional_ch2",
         condition="MOI10-New",
         field_label="regional",
@@ -1386,10 +1425,10 @@ def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
         ch1_path=tmp_path / "rc_CH1.tif",
         ch2_path=tmp_path / "rc_CH2.tif",
         ch4_path=None,
-        nuclei=nuclei,
-        border_nuclei=[],
-        parasites=parasites,
-        nuclei_labels=rasterize_nuclei_labels(nuclei, [], shape, cfg),
+        hosts=nuclei,
+        border_hosts=[],
+        targets=parasites,
+        host_labels=rasterize_nuclei_labels(nuclei, [], shape, cfg),
         image_width=shape[1],
         image_height=shape[0],
     )
@@ -1442,7 +1481,7 @@ def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
     assert by_id[4].assigned_cell_id == 1
     # Regional merge keeps pending edits and the stored association config.
     assert state.pending_edits == 2
-    assert state.config.max_cytoplasm_distance_px == 95.0
+    assert result.applied_config.max_cytoplasm_distance_px == 95.0
     state.validate_against(result)
 
     before_ids = {int(p.id) for p in result.parasites}
@@ -1466,7 +1505,7 @@ def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
 
 def _single_nucleus_result(tmp_path, shape, nucleus):
     cfg = make_config()
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="tight_lasso",
         condition="MOI10-New",
         field_label="tight",
@@ -1475,10 +1514,10 @@ def _single_nucleus_result(tmp_path, shape, nucleus):
         ch1_path=tmp_path / "t_CH1.tif",
         ch2_path=tmp_path / "t_CH2.tif",
         ch4_path=None,
-        nuclei=[nucleus],
-        border_nuclei=[],
-        parasites=[],
-        nuclei_labels=rasterize_nuclei_labels([nucleus], [], shape, cfg),
+        hosts=[nucleus],
+        border_hosts=[],
+        targets=[],
+        host_labels=rasterize_nuclei_labels([nucleus], [], shape, cfg),
         image_width=shape[1],
         image_height=shape[0],
     )

@@ -29,15 +29,22 @@ from biocounter.gui import (
     ExcelExportWorker,
 )
 from biocounter.core.models import ImageSet
+from biocounter.profiles.tcruzi.association import compute_stats
 from biocounter.profiles.tcruzi.io import discover_image_sets
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
 from biocounter.core.models import HostObject, TargetObject
-from biocounter.pipeline import (
-    ImageAnalysisResult,
-    SessionData,
-    analyze_image_set,
+from biocounter.pipeline import analyze_image_set
+from biocounter.review.api import ReviewedField
+from biocounter.review.session import SessionData
+from biocounter.review.storage import (
+    SESSION_VERSION,
+    load_session,
+    save_session,
+    session_to_dict,
 )
+from tests._field_helpers import make_field
 from biocounter import gui as gui_module
 from biocounter import palette
 import biocounter.pipeline as pipeline_module
@@ -145,12 +152,14 @@ def _make_result(
     border_nuclei: list[HostObject] | None = None,
     reviewed: bool = False,
     image_shape: tuple[int, int] | None = None,
-) -> ImageAnalysisResult:
+) -> ReviewedField:
     candidate = tmp_path / f"{name}_CH1.tif"
     if not candidate.exists():
         height, width = image_shape or (80, 80)
         Image.fromarray(np.zeros((height, width, 3), dtype=np.uint8)).save(candidate)
-    res = ImageAnalysisResult(
+    hosts = list(nuclei or [])
+    targets = list(parasites or [])
+    return make_field(
         sample_id=name,
         condition="cond",
         field_label="4hpi_1",
@@ -159,15 +168,15 @@ def _make_result(
         ch1_path=candidate,
         ch2_path=candidate,
         ch4_path=None,
-        nuclei=list(nuclei or []),
-        parasites=list(parasites or []),
-        border_nuclei=list(border_nuclei or []),
+        hosts=hosts,
+        border_hosts=list(border_nuclei or []),
+        targets=targets,
+        stats=compute_stats(hosts, targets),
+        applied_config=make_config(),
         reviewed=reviewed,
         image_height=image_shape[0] if image_shape is not None else 0,
         image_width=image_shape[1] if image_shape is not None else 0,
     )
-    res.recompute_stats_only()
-    return res
 
 
 def _make_pair_folder(
@@ -233,7 +242,7 @@ def test_autosave_named_session_writes_sidecar_not_named_file(window, tmp_path: 
     assert saved == target
     assert named.read_text(encoding="utf-8") == "SENTINEL-ORIGINAL"
     payload = json.loads(target.read_text(encoding="utf-8"))
-    assert payload["version"] == pipeline_module.SESSION_VERSION
+    assert payload["version"] == SESSION_VERSION
     assert len(payload["results"]) == 1
 
 
@@ -389,7 +398,11 @@ def test_load_session_dirty_cancel_aborts_and_keeps_current(
     sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=True)
     other_path = tmp_path / "other.json"
-    SessionData(root_dir=str(tmp_path), config=make_config(), results=[]).save(other_path)
+    save_session(
+        SessionData(root_dir=str(tmp_path), config=make_config(), results=[]),
+        other_path,
+        TCRUZI_PROFILE,
+    )
 
     monkeypatch.setattr(
         QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(other_path), "JSON Files (*.json)")
@@ -585,7 +598,7 @@ def test_select_image_partial_load_failure_preserves_previous_state(
     results = []
     for name in ("4hpi_1", "4hpi_2"):
         results.append(
-            ImageAnalysisResult(
+            make_field(
                 sample_id=name,
                 condition="cond",
                 field_label=name,
@@ -594,6 +607,8 @@ def test_select_image_partial_load_failure_preserves_previous_state(
                 ch1_path=folder / f"{name}_CH1.tif",
                 ch2_path=folder / f"{name}_CH2.tif",
                 ch4_path=folder / f"{name}_CH4.tif",
+                stats=compute_stats([], []),
+                applied_config=make_config(),
             )
         )
     sess = SessionData(root_dir=str(folder), config=make_config(), results=results)
@@ -646,8 +661,8 @@ def test_redetect_error_shows_dialog_and_changes_nothing(
     )
     sess = SessionData(root_dir=str(tmp_path), config=make_config(), results=[res])
     window._load_session_object(sess, dirty=False)
-    res.ch1_path = tmp_path / "missing_CH1.tif"
-    res.ch2_path = tmp_path / "missing_CH2.tif"
+    res.result.image_set.channels["ch1"] = tmp_path / "missing_CH1.tif"
+    res.result.image_set.channels["ch2"] = tmp_path / "missing_CH2.tif"
     original_min_area = sess.config.nuclei_min_area
     window.sp_nuc_min_area.setValue(350)
     errors: list[str] = []
@@ -675,7 +690,7 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
     ch2 = np.zeros((360, 360, 3), dtype=np.uint8)
     folder, img_set = _make_pair_folder(tmp_path, name="4hpi", ch1=ch1, ch2=ch2)
     old_nuc = _nuc(99, 20, 20, radius=10)
-    res = ImageAnalysisResult(
+    res = make_field(
         sample_id=img_set.sample_id,
         condition=img_set.condition,
         field_label=img_set.field_label,
@@ -684,12 +699,13 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
         ch1_path=img_set.ch1_path,
         ch2_path=img_set.ch2_path,
         ch4_path=img_set.ch4_path,
-        nuclei=[old_nuc],
-        parasites=[],
-        border_nuclei=[],
+        hosts=[old_nuc],
+        targets=[],
+        border_hosts=[],
+        stats=compute_stats([old_nuc], []),
+        applied_config=make_config(),
         reviewed=True,
     )
-    res.recompute_stats_only()
     sess = SessionData(
         root_dir=str(folder), config=make_config(), results=[res]
     )
@@ -931,7 +947,7 @@ def test_export_uses_deep_snapshot_and_cleans_up_worker(
 ):
     started = threading.Event()
     release = threading.Event()
-    captured: list[list[ImageAnalysisResult]] = []
+    captured: list[list[ReviewedField]] = []
 
     def fake_export(results, output_path, embed_images=True):
         assert embed_images is False
@@ -1073,7 +1089,8 @@ def test_gui_discard_imported_nucleus_suspends_legacy_manual_link_and_undo_resto
     assert res.stats.n_amas == 0
 
     assert window.editor.undo() is True
-    assert res.review_state is None or res.review_state.discarded_hosts == set()
+    assert res.review_state is not None
+    assert res.review_state.discarded_hosts == set()
     assert [n.id for n in res.nuclei] == [1]
     assert res.parasites[0].kind == "amastigote"
     assert res.parasites[0].assigned_cell_id == 1
@@ -1104,10 +1121,12 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     assert res.stats.n_extracellular == 1
 
     sess_path = tmp_path / "border_session.json"
-    SessionData(root_dir=str(tmp_path), config=make_config(), results=[res]).save(
-        sess_path
+    save_session(
+        SessionData(root_dir=str(tmp_path), config=make_config(), results=[res]),
+        sess_path,
+        TCRUZI_PROFILE,
     )
-    loaded = SessionData.load(sess_path)
+    loaded = load_session(sess_path, TCRUZI_PROFILE)
     lres = loaded.results[0]
     assert len(lres.border_nuclei) == 1
     assert lres.border_nuclei[0].id == -1
@@ -1132,7 +1151,8 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     assert lres.review_state is not None
     assert lres.review_state.discarded_hosts == {-1}
     assert window.editor.undo() is True
-    assert lres.review_state is None or lres.review_state.discarded_hosts == set()
+    assert lres.review_state is not None
+    assert lres.review_state.discarded_hosts == set()
     assert [b.id for b in lres.border_nuclei] == [-1]
     assert lres.border_nuclei[0].touches_border is True
     window._on_relink_current()
@@ -1254,7 +1274,7 @@ def test_start_batch_folder_preserves_existing_session_config(
 
 
 def _assert_labels_match_geometry(
-    res: ImageAnalysisResult, cfg: ConfigValues
+    res: ReviewedField, cfg: ConfigValues
 ) -> None:
     assert res.labels_conform_to_geometry()
     assert res.nuclei_labels is not None
@@ -1331,8 +1351,12 @@ def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
     assert res.stats.n_amas == 0 and res.stats.n_extracellular == 1
 
     session_path = tmp_path / "contour_roundtrip.json"
-    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
-    loaded = SessionData.load(session_path).results[0]
+    save_session(
+        SessionData(root_dir=str(tmp_path), config=cfg, results=[res]),
+        session_path,
+        TCRUZI_PROFILE,
+    )
+    loaded = load_session(session_path, TCRUZI_PROFILE).results[0]
     _assert_labels_match_geometry(loaded, cfg)
     assert loaded.nuclei_labels[150, 110] == 0
     assert loaded.nuclei_labels[150, 68] == 2
@@ -1382,15 +1406,26 @@ def test_ensure_labels_reuses_cached_shape_when_image_dims_missing(tmp_path: Pat
     assert repaired[100, 100] == 0
     _assert_labels_match_geometry(res, cfg)
 
-    payload = res.to_dict(cfg)
-    assert payload["label_map"]["shape"] == list(shape)
+    payload = session_to_dict(
+        SessionData(root_dir=str(tmp_path), config=cfg, results=[res]),
+        TCRUZI_PROFILE,
+    )
+    assert payload["version"] == SESSION_VERSION == 4
+    assert payload["results"][0]["result"]["host_labels"]["shape"] == list(shape)
     session_path = tmp_path / "zero_dims_roundtrip.json"
-    SessionData(root_dir=str(tmp_path), config=cfg, results=[res]).save(session_path)
-    loaded = SessionData.load(session_path).results[0]
+    save_session(
+        SessionData(root_dir=str(tmp_path), config=cfg, results=[res]),
+        session_path,
+        TCRUZI_PROFILE,
+    )
+    loaded = load_session(session_path, TCRUZI_PROFILE).results[0]
     assert loaded.image_height == shape[0]
     assert loaded.image_width == shape[1]
     assert loaded.nuclei_labels is not None
     assert loaded.nuclei_labels.shape == shape
+    repaired_loaded = loaded.ensure_nuclei_labels(cfg)
+    assert repaired_loaded is not None
+    assert repaired_loaded.shape == shape
     _assert_labels_match_geometry(loaded, cfg)
     assert loaded.nuclei_labels[100, 180] == 1
 
@@ -1447,7 +1482,6 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
     assert left_nuc.id in res.review_state.locked_hosts
     assert res.applied_config is not None
     assert res.applied_config.max_cytoplasm_distance_px == 10.0
-    assert res.review_state.config.max_cytoplasm_distance_px == 10.0
     by_id = {int(p.id): p for p in res.parasites}
     # Locked left cell kept its amastigote despite shrunken distance.
     assert by_id[left_par.id].assigned_cell_id == left_nuc.id
@@ -1461,7 +1495,6 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
     assert by_id_after[right_par.id].assigned_cell_id == right_nuc.id
     assert left_nuc.id in res.review_state.locked_hosts
     assert res.applied_config.max_cytoplasm_distance_px == 95.0
-    assert res.review_state.config.max_cytoplasm_distance_px == 95.0
 
 
 def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
@@ -1555,8 +1588,8 @@ def test_redetect_and_ch1_param_apply_preserve_locks_edits_and_undo(
 
     # Session save + reload passes full validation.
     session_path = tmp_path / "redetect_preserved.json"
-    sess.save(session_path)
-    reloaded = SessionData.load(session_path).results[0]
+    save_session(sess, session_path, TCRUZI_PROFILE)
+    reloaded = load_session(session_path, TCRUZI_PROFILE).results[0]
     assert reloaded.review_state is not None
     assert left_nuc.id in reloaded.review_state.locked_hosts
     assert reloaded.review_state.territories == {created_nid: created_territory}
@@ -1601,8 +1634,8 @@ def test_apply_params_across_two_images_uses_per_field_baseline(
 
     # Save/reload between applies: each field keeps its own applied config.
     mixed_path = tmp_path / "mixed_applied.json"
-    sess.save(mixed_path)
-    loaded = SessionData.load(mixed_path)
+    save_session(sess, mixed_path, TCRUZI_PROFILE)
+    loaded = load_session(mixed_path, TCRUZI_PROFILE)
     window._load_session_object(loaded, dirty=False)
     res1 = loaded.results[0]
     res2 = loaded.results[1]
@@ -1723,10 +1756,14 @@ def test_relink_and_recalculate_use_field_config_after_reload(
     assert all(p.assigned_cell_id is not None for p in res1.parasites)
 
     session_path = tmp_path / "mixed_assoc.json"
-    SessionData(
-        root_dir=str(tmp_path), config=global_cfg, results=[res1, res2]
-    ).save(session_path)
-    loaded = SessionData.load(session_path)
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path), config=global_cfg, results=[res1, res2]
+        ),
+        session_path,
+        TCRUZI_PROFILE,
+    )
+    loaded = load_session(session_path, TCRUZI_PROFILE)
     window._load_session_object(loaded, dirty=False)
     res1, res2 = loaded.results
     assert res1.applied_config is not None

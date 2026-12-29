@@ -20,7 +20,7 @@ from biocounter.profiles.tcruzi.detection.nuclei import (
     segment_nuclei,
 )
 from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
-from biocounter.pipeline import ImageAnalysisResult
+from tests._field_helpers import make_field
 
 
 # ---------------------------------------------------------------------------
@@ -333,7 +333,7 @@ def test_recompute_association_matches_initial_assignment():
     )
     initial = [(p.kind, p.assigned_cell_id, p.distance_to_nucleus) for p in parasites]
 
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="synthetic/elongated",
         condition="synthetic",
         field_label="N1",
@@ -341,12 +341,11 @@ def test_recompute_association_matches_initial_assignment():
         timepoint="4hpi",
         ch1_path=Path("ch1.tif"),
         ch2_path=Path("ch2.tif"),
-        ch4_path=None,
-        nuclei=nuclei,
-        border_nuclei=border_nuclei,
-        parasites=parasites,
+        hosts=nuclei,
+        border_hosts=border_nuclei,
+        targets=parasites,
         stats=stats,
-        nuclei_labels=labels,
+        host_labels=labels,
         image_width=520,
         image_height=400,
     )
@@ -371,7 +370,7 @@ def test_repeated_recompute_after_first_pass_is_stable():
     stats = associate_parasites_to_cells(
         nuclei, parasites, cfg, nuclei_labels=labels, border_nuclei=border_nuclei
     )
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="synthetic/repeat",
         condition="synthetic",
         field_label="N1",
@@ -379,12 +378,11 @@ def test_repeated_recompute_after_first_pass_is_stable():
         timepoint="4hpi",
         ch1_path=Path("ch1.tif"),
         ch2_path=Path("ch2.tif"),
-        ch4_path=None,
-        nuclei=nuclei,
-        border_nuclei=border_nuclei,
-        parasites=parasites,
+        hosts=nuclei,
+        border_hosts=border_nuclei,
+        targets=parasites,
         stats=stats,
-        nuclei_labels=labels,
+        host_labels=labels,
         image_width=520,
         image_height=400,
     )

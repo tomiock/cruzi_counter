@@ -68,7 +68,7 @@ _IMAGE_GAP_ROWS = 2
 def _overlay_inputs(item):
     """Filter reviewed detections so the exported overlay cannot overstate counts."""
     state = getattr(item, "review_state", None)
-    if state is None:
+    if state is None or (hasattr(state, "is_empty") and state.is_empty()):
         return item.nuclei, item.parasites
     discarded_nuclei = {int(v) for v in state.discarded_hosts}
     discarded_parasites = {int(v) for v in state.discarded_targets}

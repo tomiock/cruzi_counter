@@ -35,12 +35,16 @@ from skimage.measure import regionprops
 from .core.config import ConfigValues
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .core.io import load_rgb_image, make_merged_rgb
-from .review.api import review_nuclei
 from .core.models import HostObject
-from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages
+from .pipeline import detect_image_stages
+from .review.api import (
+    ReviewedField,
+    ReviewState,
+    SessionData,
+    review_nuclei,
+)
 from .review_canvas import ContourCanvas
 from .profiles.tcruzi.profile import TCRUZI_PROFILE
-from .review.api import ReviewState
 
 
 TOOLS = {
@@ -246,7 +250,7 @@ class ReviewEditor(QWidget):
         self.status = status
         self.config = DEFAULT_CONFIG
         self._parameter_config = parameter_config
-        self.results: list[ImageAnalysisResult] = []
+        self.results: list[ReviewedField] = []
         self._channels: dict[str, np.ndarray] = {}
         self._nucleus_review: dict[int, dict[int, str]] = {}
         self.current_index = -1
@@ -691,16 +695,13 @@ class ReviewEditor(QWidget):
 
     # -------------------------------------------------------------- loading
 
-    def _field_config(self, result: ImageAnalysisResult) -> ConfigValues:
+    def _field_config(self, result: ReviewedField) -> ConfigValues:
         """Return the config that currently governs one field."""
         if result.applied_config is not None:
             return result.applied_config
-        state = result.review_state
-        if state is not None:
-            return state.config
         return self.config
 
-    def _lasso_config(self, result: ImageAnalysisResult) -> ConfigValues:
+    def _lasso_config(self, result: ReviewedField) -> ConfigValues:
         """Return the live Parameters panel config for lasso actions."""
         if self._parameter_config is not None:
             return self._parameter_config()
@@ -708,7 +709,7 @@ class ReviewEditor(QWidget):
 
     def _record_lasso_config(
         self,
-        result: ImageAnalysisResult,
+        result: ReviewedField,
         state: ReviewState,
         requested: ConfigValues,
     ) -> None:
@@ -717,24 +718,22 @@ class ReviewEditor(QWidget):
         Channel parameters stay at the field baseline because a regional
         redetection did not apply them to the whole image.
         """
-        base = result.applied_config or state.config or self.config
+        base = result.applied_config or self.config
         recorded = _stage_merged_config(
             base, requested, update_ch1=False, update_ch2=False
         )
-        state.config = copy.deepcopy(recorded)
         result.applied_config = copy.deepcopy(recorded)
 
-    def _state_for(self, result: ImageAnalysisResult) -> ReviewState:
+    def _state_for(self, result: ReviewedField) -> ReviewState:
         """Return the field's review state, creating it only for a real edit."""
         state = result.review_state
         if state is None:
-            state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
-            state.config = copy.deepcopy(self._field_config(result))
+            state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.targets)
             result.review_state = state
         return state
 
     @staticmethod
-    def _pending(result: ImageAnalysisResult) -> int:
+    def _pending(result: ReviewedField) -> int:
         state = result.review_state
         return int(state.pending_edits) if state is not None else 0
 
@@ -757,8 +756,11 @@ class ReviewEditor(QWidget):
         self.results = session.results
         for result in self.results:
             state = result.review_state
-            if state is not None and bool(result.reviewed):
-                state.update_stats(result)
+            if state is None:
+                state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.targets)
+                result.review_state = state
+            if bool(result.reviewed):
+                state.update_stats(result, result.applied_config or session.config)
 
         self._channels.clear()
         self._nucleus_review.clear()
@@ -769,7 +771,7 @@ class ReviewEditor(QWidget):
         self.canvas.clear_overlays()
         self._update_inspector()
 
-    def current_result(self) -> Optional[ImageAnalysisResult]:
+    def current_result(self) -> Optional[ReviewedField]:
         if 0 <= self.current_index < len(self.results):
             return self.results[self.current_index]
         return None
@@ -1027,7 +1029,7 @@ class ReviewEditor(QWidget):
         command: str,
         target: tuple[str, int],
         state: Optional[ReviewState],
-        result: ImageAnalysisResult,
+        result: ReviewedField,
     ) -> bool:
         if state is None:
             return False
@@ -1062,7 +1064,7 @@ class ReviewEditor(QWidget):
         if command == "recalculate_selection":
             parasite_ids = {oid for kind, oid in targets if kind == "parasite"}
             if parasite_ids:
-                def recalc(res: ImageAnalysisResult, state: ReviewState) -> None:
+                def recalc(res: ReviewedField, state: ReviewState) -> None:
                     config = self._lasso_config(res)
                     state.recalculate(res, config, parasite_ids=parasite_ids)
                     self._record_lasso_config(res, state, config)
@@ -1105,14 +1107,13 @@ class ReviewEditor(QWidget):
 
     def _run_transaction(
         self,
-        result: ImageAnalysisResult,
+        result: ReviewedField,
         command: str,
         selections: tuple[tuple[str, int] | None, ...],
         payload: Any,
     ) -> None:
         index = self.current_index
         snapshot = self._snapshot(result, index)
-        created_state = result.review_state is None
         state = self._state_for(result)
         if command == "delete" and len(selections) > 1:
             # Deleting selected parasites can free a selected host for deletion.
@@ -1131,8 +1132,6 @@ class ReviewEditor(QWidget):
             self.status.showMessage(str(exc))
             return
         if not changed:
-            if created_state:
-                result.review_state = None
             if command == "delete_territory":
                 self._refresh_overlays()
                 self.status.showMessage("No estimated territory to delete.")
@@ -1141,7 +1140,7 @@ class ReviewEditor(QWidget):
 
     def _record_edit(
         self,
-        result: ImageAnalysisResult,
+        result: ReviewedField,
         snapshot: dict[str, Any],
         index: int,
     ) -> None:
@@ -1240,7 +1239,7 @@ class ReviewEditor(QWidget):
 
     def _apply_contour_geometry(
         self,
-        result: ImageAnalysisResult,
+        result: ReviewedField,
         nucleus: HostObject,
         points: list[tuple[float, float]],
     ) -> None:
@@ -1373,10 +1372,10 @@ class ReviewEditor(QWidget):
         )
 
     def _redetect_area(self, points: tuple[tuple[float, float], ...]) -> None:
-        def merge(res: ImageAnalysisResult, state: ReviewState) -> None:
+        def merge(res: ReviewedField, state: ReviewState) -> None:
             config = self._lasso_config(res)
             stages = detect_image_stages(
-                res.image_set(),
+                res.image_set,
                 config,
                 run_ch1=self._scope != "CH2",
                 run_ch2=self._scope != "CH1",
@@ -1416,15 +1415,14 @@ class ReviewEditor(QWidget):
         prefix: str = "Re-detected",
     ) -> bool:
         """Merge fresh CH1/CH2 detections and recalculate while preserving locks/edits."""
-        def _merge(res: ImageAnalysisResult, state: ReviewState) -> None:
-            base_cfg = res.applied_config or state.config or self.config
+        def _merge(res: ReviewedField, state: ReviewState) -> None:
+            base_cfg = res.applied_config or self.config
             merged_cfg = _stage_merged_config(
                 base_cfg,
                 self.config,
                 update_ch1=fresh_nuclei is not None,
                 update_ch2=fresh_parasites is not None,
             )
-            state.config = copy.deepcopy(base_cfg)
             state.merge_redetection(
                 res,
                 merged_cfg,
@@ -1448,7 +1446,7 @@ class ReviewEditor(QWidget):
 
     def _run_recompute(
         self,
-        operation: Callable[[ImageAnalysisResult, ReviewState], Any],
+        operation: Callable[[ReviewedField, ReviewState], Any],
         *,
         automatic: bool = False,
         from_canvas: bool = False,
@@ -1477,7 +1475,6 @@ class ReviewEditor(QWidget):
 
         self._auto_timer.stop()
         snapshot = self._snapshot(result, index)
-        created_state = snapshot["review_state"] is None
         state = self._state_for(result)
         try:
             operation(result, state)
@@ -1493,11 +1490,8 @@ class ReviewEditor(QWidget):
             return False
 
         state = result.review_state
-        if state is not None:
-            if not preserve_pending:
-                state.pending_edits = 0
-            if created_state and state.is_empty():
-                result.review_state = None
+        if state is not None and not preserve_pending:
+            state.pending_edits = 0
         changed = self._snapshot_differs(
             snapshot, result, result.review_state
         )
@@ -1565,7 +1559,7 @@ class ReviewEditor(QWidget):
     # ---------------------------------------------------------- snapshots
 
     def _snapshot(
-        self, result: ImageAnalysisResult, index: int
+        self, result: ReviewedField, index: int
     ) -> dict[str, Any]:
         return {
             "nuclei": copy.deepcopy(result.nuclei),
@@ -1586,7 +1580,7 @@ class ReviewEditor(QWidget):
         }
 
     def _restore_snapshot(
-        self, result: ImageAnalysisResult, snapshot: dict[str, Any]
+        self, result: ReviewedField, snapshot: dict[str, Any]
     ) -> None:
         result.nuclei = snapshot["nuclei"]
         result.border_nuclei = snapshot["border_nuclei"]
@@ -1608,7 +1602,7 @@ class ReviewEditor(QWidget):
     def _result_differs(
         self,
         snapshot: dict[str, Any],
-        result: ImageAnalysisResult,
+        result: ReviewedField,
     ) -> bool:
         if result.nuclei_labels is not snapshot["nuclei_labels"]:
             return True
@@ -1632,7 +1626,7 @@ class ReviewEditor(QWidget):
     def _snapshot_differs(
         self,
         snapshot: dict[str, Any],
-        result: ImageAnalysisResult,
+        result: ReviewedField,
         state: Optional[ReviewState],
     ) -> bool:
         previous_state = snapshot["review_state"]

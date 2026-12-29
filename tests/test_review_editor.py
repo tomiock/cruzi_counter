@@ -37,13 +37,17 @@ from _config_helpers import make_config
 from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
 from biocounter.core.models import HostObject, TargetObject
-from biocounter.pipeline import ImageAnalysisResult, SessionData, StageDetections
+from biocounter.core.storage import result_to_dict
+from biocounter.pipeline import StageDetections
 from biocounter.gui import BiocounterMainWindow
+from biocounter.review.api import ReviewedField, ReviewState
+from biocounter.review.session import SessionData
+from biocounter.review.storage import load_session, save_session
 from biocounter.review_canvas import ContourCanvas
 from biocounter.review_editor import ReviewEditor
 from biocounter.radial_menu import RadialMenu
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
-from biocounter.review.api import ReviewState
+from tests._field_helpers import make_field
 
 
 WIDTH = 520
@@ -101,7 +105,7 @@ def _write_image(path: Path, value: int) -> Path:
     return path
 
 
-def _make_field(tmp_path: Path, sample_id: str, background: int = 30) -> ImageAnalysisResult:
+def _make_field(tmp_path: Path, sample_id: str, background: int = 30) -> ReviewedField:
     """Two identical-geometry synthetic fields with known deterministic counts.
 
     Nuclei: #1 (90,90) r24, #2 (240,90) r24, #3 (420,260) r20.
@@ -121,7 +125,7 @@ def _make_field(tmp_path: Path, sample_id: str, background: int = 30) -> ImageAn
         _parasite(3, 180.0, 230.0, kind="trypomastigote"),
         _parasite(4, 470.0, 60.0, kind="extracellular"),
     ]
-    result = ImageAnalysisResult(
+    return make_field(
         sample_id=sample_id,
         condition="synthetic",
         field_label="synthetic",
@@ -130,16 +134,16 @@ def _make_field(tmp_path: Path, sample_id: str, background: int = 30) -> ImageAn
         ch1_path=ch1,
         ch2_path=ch2,
         ch4_path=None,
-        nuclei=nuclei,
-        parasites=parasites,
-        border_nuclei=[],
-        reviewed=False,
+        hosts=nuclei,
+        targets=parasites,
+        border_hosts=[],
+        stats=compute_stats(nuclei, parasites),
         image_width=WIDTH,
         image_height=HEIGHT,
+        applied_config=make_config(),
+        reviewed=False,
         review_state=ReviewState(TCRUZI_PROFILE),
     )
-    result.stats = compute_stats(result.nuclei, result.parasites)
-    return result
 
 
 def _make_session(tmp_path: Path) -> SessionData:
@@ -372,7 +376,7 @@ def test_field_isolation_discard_and_undo_are_per_field(tmp_path: Path, qapp):
         assert field_b.stats.n_tripos == 1
         assert field_b.stats.n_extracellular == 1
 
-        b_before = field_b.to_dict(win.config)
+        b_before = result_to_dict(field_b.result)
         b_stats = field_b.stats.to_dict()
 
         # Edit field A: discard its trypomastigote via the real host controls.
@@ -380,7 +384,7 @@ def test_field_isolation_discard_and_undo_are_per_field(tmp_path: Path, qapp):
         _apply_action(win, "discard", qapp)
         assert field_a.stats.n_tripos == 0
         # A's edit must not leak into field B at all.
-        assert field_b.to_dict(win.config) == b_before
+        assert result_to_dict(field_b.result) == b_before
         assert field_b.stats.to_dict() == b_stats
 
         # Switch to field B and discard its extracellular parasite.
@@ -2537,9 +2541,7 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
     monkeypatch.setattr(QMessageBox, "critical", fail_dialog)
     monkeypatch.setattr(QMessageBox, "warning", fail_dialog)
     session = _make_session(tmp_path)
-    # Legacy/unreviewed fields carry no per-field review state until edited.
-    for result in session.results:
-        result.review_state = None
+    # Unreviewed fields carry an empty per-field review state until edited.
     win = _make_window(tmp_path, qapp, session=session)
     try:
         _select_field(win, 0, qapp)
@@ -2547,8 +2549,8 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
         assert not auto.isChecked(), "auto-recalculate must be off for deterministic edits"
         assert win._dirty is False
         field_a, field_b = win.session.results
-        assert field_a.review_state is None
-        assert field_b.review_state is None
+        assert field_a.review_state is not None and field_a.review_state.is_empty()
+        assert field_b.review_state is not None and field_b.review_state.is_empty()
         b_stats_before = field_b.stats.to_dict()
         row_a_before = win.list_images.item(0)
         row_a_snapshot = (
@@ -2580,7 +2582,7 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
         pending_saved = state_a.pending_edits
         assert win._dirty is True
         # The untouched inactive field gains neither decisions nor dirty state.
-        assert field_b.review_state is None
+        assert field_b.review_state is not None and field_b.review_state.is_empty()
         assert field_b.stats.to_dict() == b_stats_before
         row_a_after = win.list_images.item(0)
         assert (
@@ -2631,7 +2633,7 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
         assert reloaded_a.stats.n_tripos == 0
         assert reloaded_a.stats.n_cells_total == 2
         # Per-field isolation survives the disk round-trip: B stays untouched.
-        assert reloaded_b.review_state is None
+        assert reloaded_b.review_state is not None and reloaded_b.review_state.is_empty()
         assert reloaded_b.stats.to_dict() == b_stats_before
 
         # Switching fields in the production queue keeps A's decisions intact.
@@ -2651,7 +2653,7 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
     ch1 = _write_image(tmp_path / "merged_ch1.png", 30)
     ch2 = _write_image(tmp_path / "merged_ch2.png", 50)
     merged = _nucleus(1, 260.0, 180.0, radius=80.0)
-    field = ImageAnalysisResult(
+    field = make_field(
         sample_id="merged",
         condition="synthetic",
         field_label="merged",
@@ -2660,15 +2662,16 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
         ch1_path=ch1,
         ch2_path=ch2,
         ch4_path=None,
-        nuclei=[merged],
-        parasites=[],
-        border_nuclei=[],
-        reviewed=False,
+        hosts=[merged],
+        targets=[],
+        border_hosts=[],
+        stats=compute_stats([merged], []),
+        applied_config=make_config(),
         image_width=WIDTH,
         image_height=HEIGHT,
         review_state=ReviewState(TCRUZI_PROFILE),
+        reviewed=False,
     )
-    field.stats = compute_stats(field.nuclei, field.parasites)
     original_labels = field.ensure_nuclei_labels()
     assert original_labels is not None
     # A hole distinguishes exact restoration from rebuilding the radius-80 disk.
@@ -2747,8 +2750,8 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
         np.testing.assert_array_equal(result.nuclei_labels, labels)
 
         path = tmp_path / "split.json"
-        session.save(path)
-        loaded_session = SessionData.load(path)
+        save_session(session, path, TCRUZI_PROFILE)
+        loaded_session = load_session(path, TCRUZI_PROFILE)
         loaded = loaded_session.results[0]
         np.testing.assert_array_equal(loaded.nuclei_labels, labels)
         assert loaded.stats.n_cells_total == 2
@@ -3620,7 +3623,7 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         assert result.applied_config == make_config(
             max_cytoplasm_distance_px=150.0
         )
-        assert state.config == result.applied_config
+        assert result.applied_config.max_cytoplasm_distance_px == 150.0
         assert win.session.config == make_config()
         assert win.sp_par_split.value() == 13
         assert win.sp_cyto_dist.value() == 150.0
@@ -3802,7 +3805,7 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
         assert result.applied_config == make_config(
             max_cytoplasm_distance_px=250.0
         )
-        assert result.review_state.config == result.applied_config
+        assert result.review_state is not None
         assert win.session.config == make_config()
         assert win.sp_cyto_dist.value() == 250.0
         # A later whole-field recalculation uses the recorded association
@@ -3818,7 +3821,6 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
         assert restored[1].kind == "amastigote" and restored[1].manual is False
         assert restored[3].kind == "amastigote" and restored[3].manual is False
         assert result.applied_config == make_config()
-        assert result.review_state.config == make_config()
         assert win.session.config == make_config()
     finally:
         _close_window(win, qapp)

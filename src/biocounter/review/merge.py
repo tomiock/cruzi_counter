@@ -19,6 +19,7 @@ from ..core.api import (
     rasterize_nuclei_labels,
     rasterize_polygon_crop,
 )
+from .session import ensure_result_host_labels
 
 
 class MergeMixin:
@@ -136,8 +137,7 @@ class MergeMixin:
         protected_ids = self._protected_host_ids(result)
         had_decisions = not self.is_empty()
         if image_shape is not None:
-            result.image_height = int(image_shape[0])
-            result.image_width = int(image_shape[1])
+            result.image_shape = (int(image_shape[0]), int(image_shape[1]))
 
         if not protected_ids and region is None:
             result.hosts = [copy.deepcopy(n) for n in fresh_hosts]
@@ -163,7 +163,7 @@ class MergeMixin:
                     parasite.host_id = None
             return
 
-        old_labels = result.ensure_host_labels(old_cfg)
+        old_labels = ensure_result_host_labels(result, old_cfg, self)
         if fresh_host_labels is not None:
             fresh_labels = np.asarray(fresh_host_labels, dtype=np.int32)
             shape = (int(fresh_labels.shape[0]), int(fresh_labels.shape[1]))
@@ -595,12 +595,8 @@ class MergeMixin:
                 } - before_nucleus_ids
         if fresh_targets is not None:
             self._merge_targets(result, new_cfg, fresh_targets, region)
-        if image_shape is not None and (
-            int(getattr(result, "image_height", 0) or 0) <= 0
-            or int(getattr(result, "image_width", 0) or 0) <= 0
-        ):
-            result.image_height = int(image_shape[0])
-            result.image_width = int(image_shape[1])
+        if image_shape is not None and field_shape(result) is None:
+            result.image_shape = (int(image_shape[0]), int(image_shape[1]))
         if region is not None:
             shape = field_shape(result)
             if shape is None:

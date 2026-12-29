@@ -11,7 +11,8 @@ import pytest
 from PIL import Image
 
 from biocounter.profiles.tcruzi.association import associate_parasites_to_cells
-from biocounter.core.models import FieldStats
+from biocounter.core.models import FieldStats, StageDiagnostics
+from biocounter.review.session import SessionData
 from _config_helpers import make_config
 from _model_helpers import make_host, make_target
 from biocounter.profiles.tcruzi.detection.nuclei import (
@@ -20,7 +21,9 @@ from biocounter.profiles.tcruzi.detection.nuclei import (
 )
 from biocounter.core.models import TargetObject
 from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
-from biocounter.pipeline import ImageAnalysisResult
+from tests._field_helpers import make_field
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review.storage import load_session, save_session, session_to_dict
 
 _BENCHMARK_PATH = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_gt.py"
 _spec = importlib.util.spec_from_file_location("benchmark_gt", _BENCHMARK_PATH)
@@ -144,8 +147,16 @@ def test_association_diagnostics_report_border_and_range_reasons():
     assert "n_candidates" in diag.to_dict()["counts"]
 
 
-def test_diagnostics_are_not_written_into_session_payload(tmp_path: Path):
-    result = ImageAnalysisResult(
+def test_diagnostics_are_persisted_generically_and_survive_roundtrip(tmp_path: Path):
+    diagnostics = {
+        "nuclei": StageDiagnostics(
+            stage_id="nuclei", duration_ms=1.5, counts={"n_hosts": 2}
+        ),
+        "parasites": StageDiagnostics(
+            stage_id="parasites", duration_ms=2.5, metrics={"threshold": 42}
+        ),
+    }
+    field = make_field(
         sample_id="MOI10/New/4hpi_1",
         condition="MOI10-New-4hpi",
         field_label="N1",
@@ -153,12 +164,25 @@ def test_diagnostics_are_not_written_into_session_payload(tmp_path: Path):
         timepoint="4hpi",
         ch1_path=Path("ch1.tif"),
         ch2_path=Path("ch2.tif"),
-        ch4_path=None,
+        diagnostics=diagnostics,
     )
-    payload = result.to_dict()
-    assert "diagnostics" not in payload
-    assert "nuclei_diagnostics" not in payload
-    assert "parasites_diagnostics" not in payload
+    payload = session_to_dict(
+        SessionData(root_dir=str(tmp_path), config=make_config(), results=[field]),
+        TCRUZI_PROFILE,
+    )
+    result_payload = payload["results"][0]["result"]
+    assert "diagnostics" in result_payload
+    assert "nuclei_diagnostics" not in result_payload
+    assert "parasites_diagnostics" not in result_payload
+    path = tmp_path / "session.json"
+    save_session(
+        SessionData(root_dir=str(tmp_path), config=make_config(), results=[field]),
+        path,
+        TCRUZI_PROFILE,
+    )
+    loaded = load_session(path, TCRUZI_PROFILE).results[0]
+    assert loaded.diagnostics["nuclei"].counts == {"n_hosts": 2}
+    assert loaded.diagnostics["parasites"].metrics == {"threshold": 42}
 
 
 # ---------------------------------------------------------------------------

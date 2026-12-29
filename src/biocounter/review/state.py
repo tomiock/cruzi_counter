@@ -37,6 +37,11 @@ from ..core.api import (
 )
 from .contracts import ReviewProfile, class_spec_for
 from .merge import MergeMixin
+from .session import (
+    apply_association_diagnostics,
+    association_value,
+    ensure_result_host_labels,
+)
 
 _SELECTION_KINDS = ("nucleus", "parasite")
 _MISSING = object()
@@ -297,21 +302,12 @@ class ReviewState(MergeMixin):
     def __post_init__(self) -> None:
         if getattr(self.profile, "review_policy", None) is None:
             raise ValueError("ReviewState requires a profile with a review_policy.")
-        if self.config is None:
-            hook = _policy_hook(self.profile, "resolve_config")
-            self.config = copy.deepcopy(
-                hook(None)
-                if hook is not None
-                else ConfigValues.defaults(self.profile.config_schema)
-            )
 
     def _resolve_config(
         self, config: Optional[ConfigValues], result: Any = None
     ) -> ConfigValues:
         if config is not None:
             return config
-        if self.config is not None:
-            return self.config
         applied = getattr(result, "applied_config", None) if result is not None else None
         if applied is not None:
             return applied  # type: ignore[return-value]
@@ -359,7 +355,7 @@ class ReviewState(MergeMixin):
         hook = _policy_hook(self.profile, "border_uncertainty")
         if hook is not None:
             return hook(host, result, config)
-        unknown = bool(getattr(result, "membrane_unknown", False))
+        unknown = bool(association_value(result, "membrane_unknown", False))
         return unknown, None
 
     def _class_spec(self, class_id: Optional[str]) -> Any:
@@ -427,9 +423,6 @@ class ReviewState(MergeMixin):
     # to the editor and export worker.  Timers, undo stacks, gestures and
     # camera state stay editor-only and are never serialized.
     pending_edits: int = 0
-    # Transitional: flat session/editor code still assigns the applied config
-    # to state.  Removed once ReviewedField/session v4 lands in 3B/3C.
-    config: Optional[ConfigValues] = field(default=None, compare=False, repr=False)
 
     # ------------------------------------------------------------ persistence
 
@@ -1028,7 +1021,9 @@ class ReviewState(MergeMixin):
         if not self.territories:
             self.territories_needing_repair.clear()
             return self.territories_needing_repair
-        labels = result.ensure_host_labels(self._resolve_config(None, result))
+        labels = ensure_result_host_labels(
+            result, self._resolve_config(None, result), self
+        )
         arr = np.asarray(labels) if labels is not None else None
         active_nuclei = {
             int(nucleus.id)
@@ -1164,7 +1159,9 @@ class ReviewState(MergeMixin):
             raise ValueError("No image is loaded to draw the nucleus.")
         height, width = shape
         previous_labels = result.host_labels
-        original = result.ensure_host_labels(self._resolve_config(None, result))
+        original = ensure_result_host_labels(
+            result, self._resolve_config(None, result), self
+        )
         if original is None:
             raise ValueError("No image is loaded to draw the nucleus.")
         labels = self.copy_active_nuclei_labels(original)
@@ -1256,7 +1253,9 @@ class ReviewState(MergeMixin):
         self._ensure_nucleus_geometry_editable(nucleus, "drawing its territory")
         points = _normalize_points(payload, "territory")
         previous_labels = result.host_labels
-        labels = result.ensure_host_labels(self._resolve_config(None, result))
+        labels = ensure_result_host_labels(
+            result, self._resolve_config(None, result), self
+        )
         if labels is None:
             raise ValueError("No image is loaded to draw the territory.")
         arr = np.asarray(labels)
@@ -1475,7 +1474,9 @@ class ReviewState(MergeMixin):
         if kind == "nucleus":
             if object_id in self.discarded_hosts:
                 archived = self.discarded_host_runs.get(object_id)
-                original = result.ensure_host_labels(self._resolve_config(None, result))
+                original = ensure_result_host_labels(
+                    result, self._resolve_config(None, result), self
+                )
                 candidate: Optional[np.ndarray] = None
                 if archived:
                     if original is not None:
@@ -1708,7 +1709,9 @@ class ReviewState(MergeMixin):
             return bool(frozen[3])
         return effective_border_state(nucleus) != "out"
 
-    def _refresh_count_states(self, result: Any) -> None:
+    def _refresh_count_states(
+        self, result: Any, config: Optional[ConfigValues] = None
+    ) -> None:
         nuclei_by_id = {int(n.id): n for n in result.hosts}
         blockers_by_id = {int(b.id): b for b in result.border_hosts}
 
@@ -1727,7 +1730,7 @@ class ReviewState(MergeMixin):
             parasite.membrane_unknown = False
             parasite.uncertainty_reason = None
 
-        cfg = self._resolve_config(None, result)
+        cfg = self._resolve_config(config, result)
         for parasite in result.targets:
             parasite_id = int(parasite.id)
             if parasite_id in self.discarded_targets:
@@ -1793,7 +1796,9 @@ class ReviewState(MergeMixin):
             else:
                 set_normal(parasite)
 
-    def _compute_authoritative_stats(self, result: Any):
+    def _compute_authoritative_stats(
+        self, result: Any, config: Optional[ConfigValues] = None
+    ):
         shadow_nuclei: list[HostObject] = []
         for nucleus in result.hosts:
             nucleus_id = int(nucleus.id)
@@ -1841,7 +1846,7 @@ class ReviewState(MergeMixin):
                     continue
             shadow_parasites.append(parasite)
 
-        cfg = self._resolve_config(None, result)
+        cfg = self._resolve_config(config, result)
         hook = _policy_hook(self.profile, "compute_stats")
         if hook is not None:
             stats = hook(
@@ -1869,14 +1874,16 @@ class ReviewState(MergeMixin):
         result.stats = stats
         return stats
 
-    def update_stats(self, result: Any):
+    def update_stats(
+        self, result: Any, config: Optional[ConfigValues] = None
+    ):
         """Refresh derived target count states and authoritative stats only.
 
         Border states and assignments are not recomputed here.  Excluded and
         discarded objects keep their class unchanged.
         """
-        self._refresh_count_states(result)
-        return self._compute_authoritative_stats(result)
+        self._refresh_count_states(result, config)
+        return self._compute_authoritative_stats(result, config)
 
     # -------------------------------------------------------------- association
 
@@ -1987,7 +1994,6 @@ class ReviewState(MergeMixin):
         writeback_ids = parasite_ids
         border_write_ids = border_ids if writeback_ids is not None else None
         if writeback_ids is None:
-            self.config = copy.deepcopy(cfg)
             result.applied_config = copy.deepcopy(cfg)
         shape = field_shape(result)
         discarded_hosts = set(self.discarded_hosts)
@@ -2233,11 +2239,7 @@ class ReviewState(MergeMixin):
                     blocker.uncertainty_reason = None
 
         if writeback_ids is None:
-            result.r_mem_px = float(diag.r_mem_px)
-            result.reference_info = dict(diag.reference_info)
-            result.border_eval_state = str(diag.border_eval_state)
-            result.membrane_unknown = bool(diag.membrane_unknown)
-            result.border_warning = diag.border_warning
+            apply_association_diagnostics(result, diag)
 
         work_by_id = {int(p.id): p for p in work_parasites}
         for parasite in result.targets:
@@ -2274,6 +2276,4 @@ class ReviewState(MergeMixin):
 
     def is_empty(self) -> bool:
         """Return True when this review state holds no decisions or watermarks."""
-        return self == ReviewState(
-            profile=self.profile, config=copy.deepcopy(self.config)
-        )
+        return self == ReviewState(profile=self.profile)

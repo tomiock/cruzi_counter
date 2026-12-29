@@ -26,14 +26,12 @@ from _model_helpers import make_host
 from biocounter.profiles.tcruzi.detection.nuclei import segment_nuclei
 from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
 from biocounter.core.storage import unpack_label_map
-from biocounter.pipeline import (
-    ImageAnalysisResult,
-    SessionData,
-    analyze_image_set,
-    detect_image_stages,
-)
+from biocounter.pipeline import analyze_image_set, detect_image_stages
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 from biocounter.review.api import ReviewState
+from biocounter.review.session import SessionData
+from biocounter.review.storage import load_session, save_session
+from tests._field_helpers import make_field
 
 
 def _has_tiff_images(directory: Path) -> bool:
@@ -206,8 +204,8 @@ def test_session_roundtrip_and_excel_export(tmp_path: Path):
     session = SessionData(root_dir=root_str, config=cfg, results=[res])
 
     sess_path = tmp_path / "session.json"
-    session.save(sess_path)
-    loaded = SessionData.load(sess_path)
+    save_session(session, sess_path, TCRUZI_PROFILE)
+    loaded = load_session(sess_path, TCRUZI_PROFILE)
     assert len(loaded.results) == 1
     assert loaded.results[0].stats.n_cells_total == res.stats.n_cells_total
     assert loaded.results[0].stats.n_amas == res.stats.n_amas
@@ -274,11 +272,15 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
     expected_reviewed = res.stats.to_dict()
     expected_plain = plain.stats.to_dict()
     session_path = tmp_path / "session.json"
-    SessionData(
-        root_dir=str(tmp_path), config=session_cfg, results=[res, plain]
-    ).save(session_path)
+    save_session(
+        SessionData(
+            root_dir=str(tmp_path), config=session_cfg, results=[res, plain]
+        ),
+        session_path,
+        TCRUZI_PROFILE,
+    )
 
-    loaded = SessionData.load(session_path)
+    loaded = load_session(session_path, TCRUZI_PROFILE)
     loaded_reviewed, loaded_plain = loaded.results
     for loaded_result in (loaded_reviewed, loaded_plain):
         assert loaded_result.applied_config == field_cfg
@@ -298,9 +300,10 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
 
     assert loaded_reviewed.stats.to_dict() == expected_reviewed
     assert loaded_reviewed.review_state is not None
-    assert loaded_reviewed.review_state.config == field_cfg
+    assert loaded_reviewed.result.applied_config == field_cfg
     assert other_id in loaded_reviewed.review_state.excluded_hosts
     loaded_reviewed.review_state.recalculate(loaded_reviewed)
+    assert loaded_reviewed.result.applied_config == field_cfg
     assert loaded_reviewed.stats.to_dict() == expected_reviewed
     amastigote = next(
         p
@@ -310,7 +313,8 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
     assert int(amastigote.assigned_cell_id) == host_id
 
     assert loaded_plain.stats.to_dict() == expected_plain
-    assert loaded_plain.review_state is None
+    assert loaded_plain.review_state is not None
+    assert loaded_plain.review_state.is_empty()
     loaded_plain.recompute_association(loaded_plain.applied_config)
     assert loaded_plain.stats.to_dict() == expected_plain
 
@@ -320,7 +324,7 @@ def test_session_save_uses_field_applied_config_for_invalidated_labels(
 ):
     field_cfg = make_config(border_blocker_min_area=1000)
     session_cfg = make_config(border_blocker_min_area=5000)
-    result = ImageAnalysisResult(
+    result = make_field(
         sample_id="MOI10/New/4hpi_1",
         condition="MOI10-New-4hpi",
         field_label="1",
@@ -328,8 +332,7 @@ def test_session_save_uses_field_applied_config_for_invalidated_labels(
         timepoint="4hpi",
         ch1_path=tmp_path / "ch1.tif",
         ch2_path=tmp_path / "ch2.tif",
-        ch4_path=None,
-        nuclei=[
+        hosts=[
             make_host(
                 id=1,
                 x=30.0,
@@ -340,7 +343,7 @@ def test_session_save_uses_field_applied_config_for_invalidated_labels(
                 mean_intensity=180.0,
             )
         ],
-        border_nuclei=[
+        border_hosts=[
             make_host(
                 id=-1,
                 x=5.0,
@@ -353,19 +356,20 @@ def test_session_save_uses_field_applied_config_for_invalidated_labels(
                 border_state="out",
             )
         ],
-        parasites=[],
         image_width=60,
         image_height=60,
         applied_config=field_cfg,
     )
     result.invalidate_nuclei_labels()
     session_path = tmp_path / "session.json"
-    SessionData(
-        root_dir=str(tmp_path), config=session_cfg, results=[result]
-    ).save(session_path)
+    save_session(
+        SessionData(root_dir=str(tmp_path), config=session_cfg, results=[result]),
+        session_path,
+        TCRUZI_PROFILE,
+    )
 
     payload = json.loads(session_path.read_text(encoding="utf-8"))
-    labels = unpack_label_map(payload["results"][0]["label_map"])
+    labels = unpack_label_map(payload["results"][0]["result"]["host_labels"])
     assert np.any(labels == -1)
     assert np.any(labels == 1)
 
@@ -377,15 +381,17 @@ def test_session_load_legacy_result_without_applied_config_uses_session_config(
     session_cfg = make_config(max_cytoplasm_distance_px=1.0)
     res = analyze_image_set(img_set, make_config())
     session_path = tmp_path / "legacy.json"
-    SessionData(
-        root_dir=str(tmp_path), config=session_cfg, results=[res]
-    ).save(session_path)
+    save_session(
+        SessionData(root_dir=str(tmp_path), config=session_cfg, results=[res]),
+        session_path,
+        TCRUZI_PROFILE,
+    )
     payload = json.loads(session_path.read_text(encoding="utf-8"))
-    assert "applied_config" in payload["results"][0]
-    payload["results"][0].pop("applied_config")
+    assert "applied_config" in payload["results"][0]["result"]
+    payload["results"][0]["result"].pop("applied_config")
     session_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    loaded_session = SessionData.load(session_path)
+    loaded_session = load_session(session_path, TCRUZI_PROFILE)
     loaded = loaded_session.results[0]
     assert loaded.applied_config == session_cfg
     assert loaded.applied_config is not loaded_session.config
@@ -556,7 +562,7 @@ def test_gui_offscreen_smoke(tmp_path: Path):
         assert saved == autosave_sidecar
         assert autosave_sidecar.exists()
         assert not autosave_target.exists()
-        loaded = SessionData.load(autosave_sidecar)
+        loaded = load_session(autosave_sidecar, TCRUZI_PROFILE)
         loaded_res = loaded.results[0]
         assert loaded_res.sample_id == res.sample_id
         assert loaded_res.condition == res.condition
