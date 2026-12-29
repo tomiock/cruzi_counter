@@ -17,7 +17,8 @@ from openpyxl.utils.cell import (
 from PIL import Image
 
 from biocounter.core.models import FieldStats
-from biocounter.export_excel import _safe_sheet_name, export_to_excel
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review.export import _safe_sheet_name, export_to_excel
 
 _BENCHMARK_PATH = Path(__file__).resolve().parent.parent / "scripts" / "benchmark_gt.py"
 _spec = importlib.util.spec_from_file_location("benchmark_gt", _BENCHMARK_PATH)
@@ -121,7 +122,12 @@ def test_export_long_shared_prefix_conditions_get_separate_sheets(tmp_path: Path
     res_b = _result(tmp_path, cond_b, "N2", 2)
     res_b.stats = _stats(n_cells_total=22)
 
-    out = export_to_excel([res_a, res_b], tmp_path / "long.xlsx", embed_images=False)
+    out = export_to_excel(
+        [res_a, res_b],
+        tmp_path / "long.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=False,
+    )
     wb = openpyxl.load_workbook(out, data_only=False)
 
     assert len(wb.sheetnames) == 3
@@ -138,7 +144,12 @@ def test_export_case_differing_conditions_get_distinct_sheets(tmp_path: Path):
     res_a = _result(tmp_path, "MOI10-New-4hpi", "N1", 1)
     res_b = _result(tmp_path, "moi10-new-4hpi", "N1", 1)
 
-    out = export_to_excel([res_a, res_b], tmp_path / "case.xlsx", embed_images=False)
+    out = export_to_excel(
+        [res_a, res_b],
+        tmp_path / "case.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=False,
+    )
     wb = openpyxl.load_workbook(out, data_only=False)
 
     assert len(wb.sheetnames) == 3
@@ -153,7 +164,12 @@ def test_export_escapes_apostrophes_in_formula_refs_and_strips_edge_apostrophes(
     cond = "'Ana's-4hpi'"
     res = _result(tmp_path, cond, "N1", 1)
 
-    out = export_to_excel([res], tmp_path / "apostrophe.xlsx", embed_images=False)
+    out = export_to_excel(
+        [res],
+        tmp_path / "apostrophe.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=False,
+    )
     wb = openpyxl.load_workbook(out, data_only=False)
 
     assert "Ana's-4hpi" in wb.sheetnames
@@ -166,7 +182,12 @@ def test_export_writes_equals_prefixed_condition_and_labels_as_literals(tmp_path
     label = "=cmd|' /C calc'!A0"
     res = _result(tmp_path, cond, label, 1)
 
-    out = export_to_excel([res], tmp_path / "literal.xlsx", embed_images=True)
+    out = export_to_excel(
+        [res],
+        tmp_path / "literal.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=True,
+    )
     wb = openpyxl.load_workbook(out, data_only=False)
 
     ws_sum = wb["Summary"]
@@ -270,7 +291,13 @@ def test_export_image_blocks_do_not_overlap_across_aspect_ratios(tmp_path: Path)
         for i, (label, size) in enumerate(sizes, start=1)
     ]
 
-    out = export_to_excel(results, tmp_path / "ratios.xlsx", embed_images=True, image_width_px=380)
+    out = export_to_excel(
+        results,
+        tmp_path / "ratios.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=True,
+        image_width_px=380,
+    )
     wb = openpyxl.load_workbook(out)
     ws = wb["Ratio-Test"]
     _assert_image_blocks_non_overlapping(ws, image_width_px=380)
@@ -284,7 +311,12 @@ def test_export_image_blocks_do_not_overlap_across_aspect_ratios(tmp_path: Path)
 
 def test_export_single_image_columns_cover_default_width(tmp_path: Path):
     res = _result(tmp_path / "one", "Single-Test", "N1", 1, image_size=(400, 300))
-    out = export_to_excel([res], tmp_path / "single.xlsx", embed_images=True)
+    out = export_to_excel(
+        [res],
+        tmp_path / "single.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=True,
+    )
     wb = openpyxl.load_workbook(out)
     ws = wb["Single-Test"]
     _assert_image_blocks_non_overlapping(ws, image_width_px=380)
@@ -295,7 +327,13 @@ def test_export_image_blocks_respect_custom_image_width(tmp_path: Path):
         _result(tmp_path / "w1", "Wide-Test", "N1", 1, image_size=(400, 400)),
         _result(tmp_path / "w2", "Wide-Test", "N2", 2, image_size=(200, 500)),
     ]
-    out = export_to_excel(results, tmp_path / "wide.xlsx", embed_images=True, image_width_px=500)
+    out = export_to_excel(
+        results,
+        tmp_path / "wide.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=True,
+        image_width_px=500,
+    )
     wb = openpyxl.load_workbook(out)
     ws = wb["Wide-Test"]
     _assert_image_blocks_non_overlapping(ws, image_width_px=500)

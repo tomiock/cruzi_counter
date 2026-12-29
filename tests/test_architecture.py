@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import inspect
 import re
 from pathlib import Path
 from types import MappingProxyType
@@ -21,10 +22,12 @@ from biocounter.core.errors import (
 )
 from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review import api as review_api
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src" / "biocounter"
 CORE_ROOT = SRC_ROOT / "core"
+REVIEW_ROOT = SRC_ROOT / "review"
 
 IGNORED_DIRS = {
     ".git",
@@ -46,7 +49,7 @@ QT_ALLOWED_MODULES = {
 QT_PREFIXES = ("PySide6", "PyQt5", "PyQt6")
 TC_RUZI_VOCABULARY = re.compile(
     r"(?i)(?:"
-    r"T\.\s*cruzi|"
+    r"T\.\s*cruzi|cruzi_counter|"
     r"\b(?:amastigote|trypomastigote|extracellular|cruzi|tcruzi|keyence|"
     r"n_amas|n_tripos|n_extracellular|n_total_parasites|"
     r"n_cells_[a-z0-9_]+|pct_infected|amas_per_infected_cell|"
@@ -113,6 +116,11 @@ LEGACY_FLAT_MODULES = (
     "biocounter.nuclei",
     "biocounter.parasites",
     "biocounter.associate",
+    "biocounter.export_excel",
+    "biocounter.overlay",
+    "biocounter.palette",
+    "biocounter.review_state",
+    "biocounter.nuclear_review",
 )
 LEGACY_PUBLIC_NAMES = (
     "DetectionConfig",
@@ -189,6 +197,24 @@ def _core_disallowed_imports(
     return violations
 
 
+def _review_disallowed_imports(
+    path: Path, src_root: Path = SRC_ROOT
+) -> list[str]:
+    violations: list[str] = []
+    for module in _resolved_imports(path, src_root):
+        if not module:
+            continue
+        if module.startswith(QT_PREFIXES):
+            violations.append(module)
+        elif module.startswith(
+            ("biocounter.ui", "biocounter.profiles", "biocounter.composition")
+        ):
+            violations.append(module)
+        elif module.startswith("biocounter.core") and module != "biocounter.core.api":
+            violations.append(module)
+    return violations
+
+
 def test_no_legacy_cruzi_counter_imports() -> None:
     violations: list[str] = []
     for path in _iter_python_files(REPO_ROOT):
@@ -243,6 +269,64 @@ def test_core_has_no_tcruzi_profile_vocabulary() -> None:
                 f"{match.group(0)!r}"
             )
     assert violations == []
+
+
+def test_review_does_not_import_qt_ui_profiles_composition_or_core_internals() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(REVIEW_ROOT):
+        for module in _review_disallowed_imports(path):
+            violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert violations == []
+
+
+def test_review_has_no_tcruzi_vocabulary() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(REVIEW_ROOT):
+        text = path.read_text(encoding="utf-8")
+        for match in TC_RUZI_VOCABULARY.finditer(text):
+            violations.append(
+                f"{path.relative_to(REPO_ROOT)} contains forbidden token "
+                f"{match.group(0)!r}"
+            )
+    assert violations == []
+
+
+def test_profiles_tcruzi_excel_does_not_import_openpyxl() -> None:
+    path = SRC_ROOT / "profiles" / "tcruzi" / "excel.py"
+    imports = _resolved_imports(path)
+    assert not any(
+        module == "openpyxl" or module.startswith("openpyxl.") for module in imports
+    )
+
+
+def test_core_overlay_requires_injected_style_and_labels() -> None:
+    parameters = inspect.signature(core_api.render_overlay).parameters
+    assert parameters["style"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["labels"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["style"].default is inspect.Parameter.empty
+    assert parameters["labels"].default is inspect.Parameter.empty
+
+
+def test_review_api_exports_public_contracts_and_service() -> None:
+    required = {
+        "ExcelSpec",
+        "OverlaySpec",
+        "ReviewedField",
+        "ReviewPolicy",
+        "ReviewProfile",
+        "ReviewService",
+        "ReviewState",
+        "SessionData",
+        "UiMetadata",
+        "export_to_excel",
+        "load_session",
+        "save_session",
+    }
+    missing = sorted(name for name in required if not hasattr(review_api, name))
+    assert missing == []
+    assert len(review_api.__all__) == len(set(review_api.__all__))
+    assert callable(review_api.ReviewService)
+    assert callable(review_api.export_to_excel)
 
 
 def test_legacy_flat_modules_and_public_aliases_are_removed() -> None:

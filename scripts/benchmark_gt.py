@@ -28,8 +28,9 @@ from biocounter.profiles.tcruzi.detection.nuclei import (
     extract_border_nuclei,
     segment_nuclei,
 )
-from biocounter.overlay import render_overlay
+from biocounter.core.api import render_overlay
 from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 
 
 _GT_FIELDS = ("cells", "amas", "tripos", "infected_cells")
@@ -311,7 +312,15 @@ def _analyze_field(
 
     if need_vis:
         assert ch4 is not None
-        overlay = render_overlay(ch4, nuclei, parasites, stats)
+        overlay_meta = TCRUZI_PROFILE.ui.overlay
+        overlay = render_overlay(
+            ch4,
+            nuclei,
+            parasites,
+            stats,
+            style=overlay_meta.style,
+            labels=overlay_meta.labels,
+        )
         safe_name = safe_overlay_filename(img_set.sample_id)
         _save_png(overlays_dir / safe_name, overlay)
 

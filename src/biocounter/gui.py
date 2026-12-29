@@ -44,10 +44,9 @@ from PySide6.QtWidgets import (
 
 from .core.config import ConfigValues, load_config_file, save_config_file
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
-from .export_excel import export_to_excel
 from .pipeline import detect_image_stages, run_batch
 from .profiles.tcruzi.profile import TCRUZI_PROFILE
-from .review.api import ReviewedField, SessionData
+from .review.api import ReviewedField, SessionData, export_to_excel
 from .review.storage import load_session, save_session
 from .review_editor import ReviewEditor
 
@@ -116,7 +115,12 @@ class ExcelExportWorker(QThread):
                     state.recalculate(
                         result.result, result.applied_config or self.config
                     )
-            out = export_to_excel(self.results, self.output_path, embed_images=self.embed_images)
+            out = export_to_excel(
+                self.results,
+                self.output_path,
+                embed_images=self.embed_images,
+                profile=TCRUZI_PROFILE,
+            )
             self.finished_export.emit(str(out))
         except Exception as exc:
             self.failed.emit(str(exc))

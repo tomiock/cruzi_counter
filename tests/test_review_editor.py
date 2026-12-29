@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 import biocounter.review_editor as review_editor_module
-from biocounter import palette
+from biocounter.profiles.tcruzi import ui as palette
 from biocounter.profiles.tcruzi.association import compute_stats
 from _config_helpers import make_config
 from _model_helpers import make_host, make_target

@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import palette
+from .profiles.tcruzi import ui as palette
 from .core.geometry import (
     compact_polygon,
     point_in_polygon,

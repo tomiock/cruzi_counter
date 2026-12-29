@@ -9,10 +9,10 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from biocounter import export_excel
 from _config_helpers import make_config
 from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
-from biocounter.export_excel import _overlay_inputs
+from biocounter.review import export as review_export
+from biocounter.review.export import _overlay_inputs
 from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
 from biocounter.core.models import TargetObject
@@ -498,15 +498,19 @@ def test_excel_overlay_hides_discarded_and_unlinks_non_counted(tmp_path, monkeyp
 
     captured = {}
 
-    def fake_render_overlay(base, nuclei, parasites, stats):
+    def fake_render_overlay(base, nuclei, parasites, stats, **kwargs):
         captured["nuclei_ids"] = {int(n.id) for n in nuclei}
         captured["parasites"] = {int(p.id): p for p in parasites}
         return np.zeros_like(base)
 
-    monkeypatch.setattr(export_excel, "render_overlay", fake_render_overlay)
+    monkeypatch.setattr(review_export, "render_overlay", fake_render_overlay)
     out = tmp_path / "reviewed.xlsx"
-    export_excel.export_to_excel(
-        [result], out, embed_images=True, image_width_px=120
+    review_export.export_to_excel(
+        [result],
+        out,
+        profile=TCRUZI_PROFILE,
+        embed_images=True,
+        image_width_px=120,
     )
     assert out.exists()
     assert captured["nuclei_ids"] == {1, 2}

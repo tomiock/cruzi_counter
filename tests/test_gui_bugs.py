@@ -46,7 +46,7 @@ from biocounter.review.storage import (
 )
 from tests._field_helpers import make_field
 from biocounter import gui as gui_module
-from biocounter import palette
+from biocounter.profiles.tcruzi import ui as palette
 import biocounter.pipeline as pipeline_module
 
 
@@ -949,7 +949,7 @@ def test_export_uses_deep_snapshot_and_cleans_up_worker(
     release = threading.Event()
     captured: list[list[ReviewedField]] = []
 
-    def fake_export(results, output_path, embed_images=True):
+    def fake_export(results, output_path, embed_images=True, **kwargs):
         assert embed_images is False
         captured.append(results)
         started.set()

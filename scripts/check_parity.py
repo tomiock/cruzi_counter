@@ -39,7 +39,7 @@ from PIL import Image
 
 from biocounter.core.config import ConfigValues
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
-from biocounter.export_excel import export_to_excel
+from biocounter.review.export import export_to_excel
 from biocounter.core.models import FieldStats, HostObject, ImageSet, TargetObject
 from biocounter.pipeline import analyze_image_set
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
@@ -653,6 +653,7 @@ def _excel_payload(results: list[ReviewedField], descriptor: dict) -> dict:
         out = export_to_excel(
             results,
             Path(tmp_dir) / "parity_workbook.xlsx",
+            profile=TCRUZI_PROFILE,
             embed_images=True,
         )
         workbook = _workbook_snapshot(out)

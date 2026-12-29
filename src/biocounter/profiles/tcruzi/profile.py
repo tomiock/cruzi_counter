@@ -18,9 +18,11 @@ from .association import ASSOCIATOR, COUNT_POLICY
 from .config import CONFIG_SCHEMA
 from .detection.nuclei import HOST_DETECTOR
 from .detection.parasites import TARGET_CLASSIFIER, TARGET_DETECTOR
+from .excel import TCRUZI_EXCEL_SPEC
 from .io import CHANNELS, METADATA_FIELDS
 from .legacy import LEGACY_ADAPTER
 from .review import TCRUZI_REVIEW_POLICY
+from .ui import UI_METADATA
 
 CLASSES: tuple[ClassSpec, ...] = (
     ClassSpec(
@@ -131,8 +133,8 @@ class TcruziProfile:
     stages: tuple[StageSpec, ...] = STAGES
     strategies: Strategies = STRATEGIES
     review_policy: object = TCRUZI_REVIEW_POLICY
-    excel_spec: object = None
-    ui: object = None
+    excel_spec: object = TCRUZI_EXCEL_SPEC
+    ui: object = UI_METADATA
     legacy_sessions: tuple[object, ...] = (LEGACY_ADAPTER,)
 
 

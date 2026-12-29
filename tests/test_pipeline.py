@@ -19,7 +19,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsPixmapItem, QPushButton
 from biocounter.profiles.tcruzi.association import associate_parasites_to_cells
 from _config_helpers import make_config
 from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
-from biocounter.export_excel import export_to_excel
+from biocounter.review.export import export_to_excel
 from biocounter.gui import BiocounterMainWindow
 from biocounter.profiles.tcruzi.io import discover_image_sets
 from _model_helpers import make_host
@@ -211,7 +211,12 @@ def test_session_roundtrip_and_excel_export(tmp_path: Path):
     assert loaded.results[0].stats.n_amas == res.stats.n_amas
 
     xlsx_path = tmp_path / "out.xlsx"
-    export_to_excel(loaded.results, xlsx_path, embed_images=True)
+    export_to_excel(
+        loaded.results,
+        xlsx_path,
+        profile=TCRUZI_PROFILE,
+        embed_images=True,
+    )
     assert xlsx_path.exists() and xlsx_path.stat().st_size > 5_000
 
 

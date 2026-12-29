@@ -21,8 +21,8 @@ from ...core.api import (
     ImageSet,
     StageDiagnostics,
     TargetObject,
+    unpack_label_map,
 )
-from ...core.storage import unpack_label_map
 from ...review.api import ReviewedField, ReviewState, SessionData, ensure_result_host_labels
 
 

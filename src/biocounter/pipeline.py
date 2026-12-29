@@ -17,17 +17,16 @@ from .core.api import (
     TargetObject,
     load_config_file,
 )
+from .core.api import render_overlay
 from .core.io import load_rgb_image, make_merged_rgb
 from .core.pipeline import (
     analyze_image_set as _analyze_image_set_core,
     detect_image_stages as _detect_image_stages_core,
 )
-from .export_excel import export_to_excel
-from .overlay import render_overlay
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
 from .profiles.tcruzi.profile import TCRUZI_PROFILE
-from .review.api import ReviewedField, ReviewState, SessionData
+from .review.api import ReviewedField, ReviewState, SessionData, export_to_excel
 from .review.storage import save_session
 
 
@@ -243,7 +242,15 @@ def cli_main() -> None:
                 if field.ch4_path
                 else make_merged_rgb(ch1, ch2)
             )
-            ov = render_overlay(ch4, field.hosts, field.targets, field.stats)
+            overlay_meta = TCRUZI_PROFILE.ui.overlay
+            ov = render_overlay(
+                ch4,
+                field.hosts,
+                field.targets,
+                field.stats,
+                style=overlay_meta.style,
+                labels=overlay_meta.labels,
+            )
             filename = safe_overlay_filename(field.sample_id)
             if filename in used_names:
                 stem = Path(filename).stem
@@ -255,5 +262,10 @@ def cli_main() -> None:
             Image.fromarray(ov).save(args.overlays_dir / filename)
         print(f"Saved {len(session.results)} overlay PNGs to: {args.overlays_dir}")
 
-    out = export_to_excel(session.results, args.output, embed_images=not args.no_images)
+    out = export_to_excel(
+        session.results,
+        args.output,
+        profile=TCRUZI_PROFILE,
+        embed_images=not args.no_images,
+    )
     print(f"Exported Excel workbook: {out} ({len(session.results)} images)")

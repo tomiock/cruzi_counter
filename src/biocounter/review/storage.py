@@ -2,8 +2,8 @@
 
 Version 4 stores one pure core ``ImageAnalysisResult`` plus its generic
 ``ReviewState`` per field, together with the profile identifier/version.
-Older v1-v3 T. cruzi session files are delegated to the profile-declared
-legacy session adapters (``profile.legacy_sessions``).
+Older v1-v3 profile-specific session files are delegated to the
+profile-declared legacy session adapters (``profile.legacy_sessions``).
 """
 
 from __future__ import annotations
@@ -12,8 +12,12 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-from ..core.api import ConfigValues, ImageAnalysisResult
-from ..core.storage import result_from_dict, result_to_dict
+from ..core.api import (
+    ConfigValues,
+    ImageAnalysisResult,
+    result_from_dict,
+    result_to_dict,
+)
 from .session import ReviewedField, SessionData
 from .state import ReviewState
 
@@ -232,11 +236,10 @@ def session_from_dict(payload: Any, profile: Any) -> SessionData:
     if version == SESSION_VERSION:
         return _session_v4_from_dict(payload, profile)
     for adapter in _legacy_adapters(profile):
-        adapter_format = getattr(adapter, "legacy_format", None)
         adapter_versions = getattr(
             adapter, "supported_versions", getattr(adapter, "versions", ())
         )
-        if adapter_format == "cruzi_counter" and version in adapter_versions:
+        if version in adapter_versions:
             session = adapter.convert(payload, profile)
             if not isinstance(session, SessionData):
                 raise ValueError(

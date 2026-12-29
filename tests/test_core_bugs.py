@@ -35,11 +35,13 @@ from biocounter.review.storage import (
     session_from_dict,
 )
 from tests._field_helpers import legacy_field_payload, legacy_session_payload
-from biocounter.overlay import render_overlay
-from biocounter import palette
-from biocounter.palette import (
+from biocounter.core.api import render_overlay
+from biocounter.profiles.tcruzi import ui as palette
+from biocounter.profiles.tcruzi.ui import (
     LABEL_INFECTED_COLOR,
     LABEL_UNINFECTED_COLOR,
+    TCRUZI_OVERLAY_LABELS,
+    TCRUZI_OVERLAY_STYLE,
     format_nucleus_label,
     should_show_uncertain_ring,
 )
@@ -495,7 +497,15 @@ def test_overlay_uncertain_ring_is_dashed_and_skips_manual():
     p = make_target(1, 30.0, 30.0, "extracellular", 40, 200.0, 5.0, 1.0, 0.95, uncertain=True)
     stats = compute_stats([], [p])
     canvas = render_overlay(
-        base, [], [p], stats, show_links=False, show_numbers=False, show_hud=False
+        base,
+        [],
+        [p],
+        stats,
+        style=TCRUZI_OVERLAY_STYLE,
+        labels=TCRUZI_OVERLAY_LABELS,
+        show_links=False,
+        show_numbers=False,
+        show_hud=False,
     )
     hits = _sample_white_ring(canvas, 30, 30)
     coverage = sum(hits) / len(hits)
@@ -503,7 +513,15 @@ def test_overlay_uncertain_ring_is_dashed_and_skips_manual():
 
     p.manual = True
     canvas_manual = render_overlay(
-        base, [], [p], stats, show_links=False, show_numbers=False, show_hud=False
+        base,
+        [],
+        [p],
+        stats,
+        style=TCRUZI_OVERLAY_STYLE,
+        labels=TCRUZI_OVERLAY_LABELS,
+        show_links=False,
+        show_numbers=False,
+        show_hud=False,
     )
     hits_manual = _sample_white_ring(canvas_manual, 30, 30)
     assert not any(hits_manual), "manual parasites must not get an uncertain ring"
@@ -516,7 +534,15 @@ def test_overlay_nucleus_labels_use_palette_colors_and_format():
     stats = compute_stats([n_uninf, n_inf], [])
     stats.per_host_counts[2] = 2
     canvas = render_overlay(
-        base, [n_uninf, n_inf], [], stats, show_links=False, show_numbers=True, show_hud=False
+        base,
+        [n_uninf, n_inf],
+        [],
+        stats,
+        style=TCRUZI_OVERLAY_STYLE,
+        labels=TCRUZI_OVERLAY_LABELS,
+        show_links=False,
+        show_numbers=True,
+        show_hud=False,
     )
     assert np.any(np.all(canvas == LABEL_UNINFECTED_COLOR, axis=-1))
     assert np.any(np.all(canvas == LABEL_INFECTED_COLOR, axis=-1))

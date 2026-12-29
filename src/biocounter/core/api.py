@@ -62,6 +62,12 @@ from .models import (
     TargetDetectionResult,
     TargetObject,
 )
+from .overlay import (
+    OverlayClassVisual,
+    OverlayLabels,
+    OverlayStyle,
+    render_overlay,
+)
 from .pipeline import (
     BatchProgress,
     BatchResult,
@@ -71,6 +77,12 @@ from .pipeline import (
     analyze_image_set,
     detect_image_stages,
     run_batch,
+)
+from .storage import (
+    pack_label_map,
+    result_from_dict,
+    result_to_dict,
+    unpack_label_map,
 )
 
 __all__ = [
@@ -100,6 +112,9 @@ __all__ = [
     "InputError",
     "LoadedField",
     "MetadataFieldSpec",
+    "OverlayClassVisual",
+    "OverlayLabels",
+    "OverlayStyle",
     "Profile",
     "ProfileContractError",
     "Provenance",
@@ -125,11 +140,16 @@ __all__ = [
     "load_config_file",
     "load_rgb_image",
     "make_merged_rgb",
+    "pack_label_map",
     "rasterize_host_labels",
     "rasterize_nuclei_labels",
     "rasterize_polygon_crop",
     "read_microscope_metadata",
+    "render_overlay",
+    "result_from_dict",
+    "result_to_dict",
     "run_batch",
     "save_config_file",
+    "unpack_label_map",
     "validate_image_shapes",
 ]
