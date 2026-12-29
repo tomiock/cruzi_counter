@@ -19,6 +19,14 @@ class ProfileContractError(BiocounterError, ValueError):
     """A profile or strategy violated a declared contract."""
 
 
+class DatasetError(BiocounterError):
+    """Invalid, missing or unsupported dataset content."""
+
+
+class EvaluationError(BiocounterError):
+    """Invalid evaluation inputs, options or matching."""
+
+
 class StageError(BiocounterError):
     """A pipeline stage failed while processing a field."""
 

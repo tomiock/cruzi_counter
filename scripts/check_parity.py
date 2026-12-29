@@ -37,13 +37,28 @@ import openpyxl
 from openpyxl.utils import get_column_letter
 from PIL import Image
 
-from biocounter.core.config import ConfigValues
-from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
-from biocounter.review.export import export_to_excel
-from biocounter.core.models import FieldStats, HostObject, ImageSet, TargetObject
-from biocounter.pipeline import analyze_image_set
-from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
-from biocounter.review.api import ReviewedField
+from biocounter.composition.registry import get_profile
+from biocounter.core.api import (
+    ConfigValues,
+    FieldStats,
+    HostObject,
+    ImageSet,
+    TargetObject,
+    analyze_image_set,
+)
+from biocounter.review.api import ReviewedField, ReviewState, export_to_excel
+
+TCRUZI_PROFILE = get_profile()
+DEFAULT_CONFIG = ConfigValues.defaults(TCRUZI_PROFILE.config_schema)
+
+
+def _analyze_field(image_set: ImageSet, config: ConfigValues) -> ReviewedField:
+    result = analyze_image_set(image_set, TCRUZI_PROFILE, config)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.targets)
+    field = ReviewedField(result, state, reviewed=False)
+    if result.host_labels is None:
+        field.ensure_host_labels(config)
+    return field
 
 
 SCHEMA_VERSION = 1
@@ -734,16 +749,16 @@ def build_controlled_suite() -> dict:
         )
 
         default_cfg = DEFAULT_CONFIG
-        sparse_default = analyze_image_set(sparse_set, default_cfg)
+        sparse_default = _analyze_field(sparse_set, default_cfg)
         sparse_ch1_cfg = _cfg({"nuclei_min_area": 1500})
-        sparse_ch1 = analyze_image_set(sparse_set, sparse_ch1_cfg)
+        sparse_ch1 = _analyze_field(sparse_set, sparse_ch1_cfg)
         sparse_ch2_cfg = _cfg(CH2_DISABLE_FLAGELLUM)
-        sparse_ch2 = analyze_image_set(sparse_set, sparse_ch2_cfg)
-        dense_default = analyze_image_set(dense_set, default_cfg)
+        sparse_ch2 = _analyze_field(sparse_set, sparse_ch2_cfg)
+        dense_default = _analyze_field(dense_set, default_cfg)
         dense_policy_cfg = _cfg({"exclude_border_nuclei": False})
-        dense_policy = analyze_image_set(dense_set, dense_policy_cfg)
-        empty_result = analyze_image_set(empty_set, default_cfg)
-        review_result = analyze_image_set(review_set, default_cfg)
+        dense_policy = _analyze_field(dense_set, dense_policy_cfg)
+        empty_result = _analyze_field(empty_set, default_cfg)
+        review_result = _analyze_field(review_set, default_cfg)
         _apply_review_edits(review_result, default_cfg)
 
         cases = [
@@ -998,7 +1013,7 @@ def build_real_suite(root: Path) -> dict:
     cases: list[dict] = []
     for rel in _REAL_FIELDS:
         image_set = _real_image_set(root, rel)
-        result = analyze_image_set(image_set, cfg)
+        result = _analyze_field(image_set, cfg)
         results.append(result)
         cases.append(
             {

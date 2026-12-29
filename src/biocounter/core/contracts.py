@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, Protocol
 
 from .models import (
     AssociationResult,
@@ -142,6 +142,35 @@ class Strategies:
     count_policy: CountPolicy
 
 
+@dataclass(frozen=True)
+class EvaluationCountSpec:
+    """Mapping from a profile count to its evaluation/report key."""
+
+    count_id: str
+    report_key: str
+    label: str
+    aliases: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class EvaluationGroupSpec:
+    """Dimension used to aggregate evaluation results."""
+
+    key: str
+    label: str
+    order: tuple[str, ...] = ()
+    resolver: Optional[Callable[[Mapping[str, Any]], str]] = None
+
+
+@dataclass(frozen=True)
+class EvaluationSpec:
+    """Generic evaluation declaration attached to a profile."""
+
+    counts: tuple[EvaluationCountSpec, ...] = ()
+    groups: tuple[EvaluationGroupSpec, ...] = ()
+    legacy_gt_keys: Mapping[str, str] = field(default_factory=dict)
+
+
 class Profile(Protocol):
     profile_id: str
     profile_version: int
@@ -153,3 +182,4 @@ class Profile(Protocol):
     diagnostics: tuple[DiagnosticSpec, ...]
     stages: tuple[StageSpec, ...]
     strategies: Strategies
+    evaluation: EvaluationSpec

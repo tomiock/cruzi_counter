@@ -291,12 +291,41 @@ def test_review_has_no_tcruzi_vocabulary() -> None:
     assert violations == []
 
 
+def test_core_does_not_import_openpyxl() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(CORE_ROOT):
+        for module in _imported_modules(path):
+            if module == "openpyxl" or module.startswith("openpyxl."):
+                violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert violations == []
+
+
 def test_profiles_tcruzi_excel_does_not_import_openpyxl() -> None:
     path = SRC_ROOT / "profiles" / "tcruzi" / "excel.py"
     imports = _resolved_imports(path)
     assert not any(
         module == "openpyxl" or module.startswith("openpyxl.") for module in imports
     )
+
+
+def test_wrappers_import_only_public_apis() -> None:
+    allowed_biocounter_modules = {
+        "biocounter.core.api",
+        "biocounter.core.data",
+        "biocounter.core.evaluation",
+        "biocounter.review.api",
+        "biocounter.composition.registry",
+    }
+    wrappers = sorted((REPO_ROOT / "scripts").glob("*.py"))
+    data_tool = REPO_ROOT / "data" / "tools" / "standardize_data.py"
+    if data_tool.exists():
+        wrappers.append(data_tool)
+    violations: list[str] = []
+    for path in wrappers:
+        for module in _imported_modules(path):
+            if module.startswith("biocounter") and module not in allowed_biocounter_modules:
+                violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert violations == []
 
 
 def test_core_overlay_requires_injected_style_and_labels() -> None:

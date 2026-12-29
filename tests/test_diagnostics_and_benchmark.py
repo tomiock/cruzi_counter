@@ -300,7 +300,7 @@ def test_benchmark_json_exports_groups_timings_and_missing_gt(tmp_path: Path, ca
 def test_benchmark_fail_over_exits_nonzero_for_sabotaged_detector(tmp_path: Path, capsys):
     data_dir, gt_path = _make_benchmark_dataset(tmp_path)
     json_path = tmp_path / "sabotaged.json"
-    real_detect = benchmark_gt.detect_parasites
+    from biocounter.profiles.tcruzi.detection.parasites import detect_parasites as real_detect
 
     def sabotaged_detect(ch2, cfg):
         detections = real_detect(ch2, cfg)

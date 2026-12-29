@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import numbers
+import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional, Sequence
@@ -48,6 +49,7 @@ class StageDetections:
     diagnostics: dict[str, StageDiagnostics] = field(default_factory=dict)
     applied_config: Optional[ConfigValues] = None
     provenance: Optional[Provenance] = None
+    timings_ms: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -64,6 +66,7 @@ class ImageAnalysisResult:
     diagnostics: dict[str, StageDiagnostics] = field(default_factory=dict)
     applied_config: Optional[ConfigValues] = None
     provenance: Optional[Provenance] = None
+    timings_ms: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -239,7 +242,11 @@ def detect_image_stages(
         for channel_id in getattr(spec, "input_channels", ()):
             if channel_id not in channel_ids:
                 channel_ids.append(channel_id)
+    load_started = time.perf_counter()
     loaded, image_shape = _load_channels(image_set, channel_ids, expected_shape)
+    timings_ms: dict[str, float] = {
+        "load": (time.perf_counter() - load_started) * 1000.0
+    }
     if image_shape is None and expected_shape is not None:
         image_shape = expected_shape
     field = LoadedField(image_set=image_set, channels=loaded)
@@ -257,6 +264,7 @@ def detect_image_stages(
     for spec in stage_specs:
         strategy = _strategy_for(profile, spec)
         stage_id = spec.id
+        stage_started = time.perf_counter()
         try:
             if spec.strategy_kind == "host_detector":
                 result = strategy.detect(field, cfg)
@@ -328,6 +336,17 @@ def detect_image_stages(
         except Exception as exc:
             raise StageError(stage_id, str(exc)) from exc
         stage_strategy_ids[stage_id] = str(strategy.strategy_id)
+        timings_ms[stage_id] = (time.perf_counter() - stage_started) * 1000.0
+
+    nuclei_ms = timings_ms.get("host_detection", 0.0)
+    parasites_ms = timings_ms.get("target_detection", 0.0) + timings_ms.get(
+        "target_classification", 0.0
+    )
+    association_ms = timings_ms.get("association", 0.0)
+    timings_ms["nuclei"] = nuclei_ms
+    timings_ms["parasites"] = parasites_ms
+    timings_ms["association"] = association_ms
+    timings_ms["total"] = timings_ms["load"] + nuclei_ms + parasites_ms + association_ms
 
     provenance = Provenance(
         profile_id=str(profile.profile_id),
@@ -343,6 +362,7 @@ def detect_image_stages(
         diagnostics=diagnostics,
         applied_config=cfg,
         provenance=provenance,
+        timings_ms=timings_ms,
     )
 
 
@@ -445,6 +465,7 @@ def analyze_image_set(
         diagnostics=detections.diagnostics,
         applied_config=detections.applied_config,
         provenance=detections.provenance,
+        timings_ms=dict(detections.timings_ms),
     )
 
 

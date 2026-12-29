@@ -10,6 +10,7 @@ from ...core.contracts import (
     ClassSpec,
     CountSpec,
     DiagnosticSpec,
+    EvaluationSpec,
     MetadataFieldSpec,
     StageSpec,
     Strategies,
@@ -18,6 +19,7 @@ from .association import ASSOCIATOR, COUNT_POLICY
 from .config import CONFIG_SCHEMA
 from .detection.nuclei import HOST_DETECTOR
 from .detection.parasites import TARGET_CLASSIFIER, TARGET_DETECTOR
+from .evaluation import TCRUZI_EVALUATION_SPEC
 from .excel import TCRUZI_EXCEL_SPEC
 from .io import CHANNELS, METADATA_FIELDS
 from .legacy import LEGACY_ADAPTER
@@ -132,6 +134,7 @@ class TcruziProfile:
     diagnostics: tuple[DiagnosticSpec, ...] = DIAGNOSTIC_SPECS
     stages: tuple[StageSpec, ...] = STAGES
     strategies: Strategies = STRATEGIES
+    evaluation: EvaluationSpec = TCRUZI_EVALUATION_SPEC
     review_policy: object = TCRUZI_REVIEW_POLICY
     excel_spec: object = TCRUZI_EXCEL_SPEC
     ui: object = UI_METADATA
