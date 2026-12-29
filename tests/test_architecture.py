@@ -47,13 +47,14 @@ IGNORED_DIRS = {
 QT_PREFIXES = ("PySide6", "PyQt5", "PyQt6")
 TC_RUZI_VOCABULARY = re.compile(
     r"(?i)(?:"
-    r"T\.\s*cruzi|cruzi_counter|"
+    r"T\.\s*cruzi|cruzi_counter|cruzi\s*counter|"
     r"\b(?:amastigote|trypomastigote|extracellular|cruzi|tcruzi|keyence|"
-    r"n_amas|n_tripos|n_extracellular|n_total_parasites|"
+    r"n_amas|n_tripos|n_extracellular|n_total_parasites|infected_cells|"
     r"n_cells_[a-z0-9_]+|pct_infected|amas_per_infected_cell|"
     r"per_cell_ama_counts)\b"
     r")"
 )
+CHANNEL_VOCABULARY = re.compile(r"\bCH[124]\b")
 REQUIRED_CORE_API = {
     "AssociationParams",
     "AssociationResult",
@@ -164,6 +165,16 @@ def _iter_python_files(root: Path) -> list[Path]:
             continue
         files.append(path)
     return files
+
+
+def _vocabulary_violations(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8")
+    matches = list(TC_RUZI_VOCABULARY.finditer(text))
+    matches.extend(CHANNEL_VOCABULARY.finditer(text))
+    return [
+        f"{path.relative_to(REPO_ROOT)} contains forbidden token {match.group(0)!r}"
+        for match in matches
+    ]
 
 
 def _imported_modules(path: Path) -> list[str]:
@@ -340,12 +351,7 @@ def test_core_import_guard_detects_relative_escape(tmp_path: Path) -> None:
 def test_core_has_no_tcruzi_profile_vocabulary() -> None:
     violations: list[str] = []
     for path in _iter_python_files(CORE_ROOT):
-        text = path.read_text(encoding="utf-8")
-        for match in TC_RUZI_VOCABULARY.finditer(text):
-            violations.append(
-                f"{path.relative_to(REPO_ROOT)} contains forbidden token "
-                f"{match.group(0)!r}"
-            )
+        violations.extend(_vocabulary_violations(path))
     assert violations == []
 
 
@@ -360,12 +366,7 @@ def test_review_does_not_import_qt_ui_profiles_composition_or_core_internals() -
 def test_review_has_no_tcruzi_vocabulary() -> None:
     violations: list[str] = []
     for path in _iter_python_files(REVIEW_ROOT):
-        text = path.read_text(encoding="utf-8")
-        for match in TC_RUZI_VOCABULARY.finditer(text):
-            violations.append(
-                f"{path.relative_to(REPO_ROOT)} contains forbidden token "
-                f"{match.group(0)!r}"
-            )
+        violations.extend(_vocabulary_violations(path))
     assert violations == []
 
 
@@ -380,12 +381,7 @@ def test_ui_does_not_import_profiles_composition_or_core_review_internals() -> N
 def test_ui_has_no_tcruzi_vocabulary() -> None:
     violations: list[str] = []
     for path in _iter_python_files(UI_ROOT):
-        text = path.read_text(encoding="utf-8")
-        for match in TC_RUZI_VOCABULARY.finditer(text):
-            violations.append(
-                f"{path.relative_to(REPO_ROOT)} contains forbidden token "
-                f"{match.group(0)!r}"
-            )
+        violations.extend(_vocabulary_violations(path))
     assert violations == []
 
 
@@ -394,6 +390,15 @@ def test_profiles_tcruzi_does_not_import_qt_ui_openpyxl_composition_or_core_inte
     for path in _iter_python_files(PROFILES_ROOT):
         for module in _layer_disallowed_imports(path):
             violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert violations == []
+
+
+def test_composition_has_no_tcruzi_vocabulary_except_registry() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(COMPOSITION_ROOT):
+        if path == COMPOSITION_ROOT / "registry.py":
+            continue
+        violations.extend(_vocabulary_violations(path))
     assert violations == []
 
 

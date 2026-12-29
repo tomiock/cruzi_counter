@@ -545,9 +545,9 @@ def _build_parser() -> argparse.ArgumentParser:
         epilog=(
             "Examples:\n"
             "  biocounter-engine profiles --json\n"
-            "  biocounter-engine config --profile tcruzi --json > params.json\n"
+            "  biocounter-engine config --profile <profile-id> --json > params.json\n"
             "  biocounter-engine analyze data/ --config params.json --diagnostics --output result.json\n"
-            "  biocounter-engine analyze --ch1 4hpi_1_CH1.tif --ch2 4hpi_1_CH2.tif --include-objects\n"
+            "  biocounter-engine analyze --ch1 4hpi_1_ch1.tif --ch2 4hpi_1_ch2.tif --include-objects\n"
         ),
     )
     parser.add_argument(
@@ -590,9 +590,9 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  biocounter-engine analyze data/standardized --profile tcruzi --output result.json\n"
+            "  biocounter-engine analyze data/standardized --profile <profile-id> --output result.json\n"
             "  biocounter-engine analyze data/ --session sesion.json --excel out.xlsx --overlays-dir ov\n"
-            "  biocounter-engine analyze --ch1 a_CH1.tif --ch2 a_CH2.tif --sample-id s1 --include-objects\n"
+            "  biocounter-engine analyze --ch1 a_ch1.tif --ch2 a_ch2.tif --sample-id s1 --include-objects\n"
         ),
     )
     p_analyze.add_argument(
@@ -601,9 +601,9 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Standardized dataset root or legacy folder (exclusive with --ch1/--ch2).",
     )
-    p_analyze.add_argument("--ch1", type=Path, default=None, help="CH1 TIFF path.")
-    p_analyze.add_argument("--ch2", type=Path, default=None, help="CH2 TIFF path.")
-    p_analyze.add_argument("--ch4", type=Path, default=None, help="Optional CH4 TIFF path.")
+    p_analyze.add_argument("--ch1", type=Path, default=None, help="ch1 TIFF path.")
+    p_analyze.add_argument("--ch2", type=Path, default=None, help="ch2 TIFF path.")
+    p_analyze.add_argument("--ch4", type=Path, default=None, help="Optional ch4 TIFF path.")
     p_analyze.add_argument(
         "--input-format",
         choices=("auto", "standardized", "folder"),
