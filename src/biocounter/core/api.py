@@ -1,6 +1,13 @@
 """Public headless API of Biocounter core."""
 
-from .association import effective_border_state
+from .association import (
+    AssociationParams,
+    associate,
+    distance_to_host_boundary,
+    effective_border_state,
+    effective_max_distance,
+    field_scale,
+)
 from .config import (
     ConfigFieldSpec,
     ConfigGroupSpec,
@@ -29,6 +36,9 @@ from .contracts import (
     TargetDetector,
 )
 from .data import (
+    GTQuality,
+    LAYOUT_NAME,
+    SCHEMA_VERSION,
     ConversionSummary,
     DataAdapter,
     DatasetDraft,
@@ -47,11 +57,21 @@ from .data import (
     ValidationIssue,
     ValidationReport,
     build_dataset,
+    collect_inventory,
+    iter_solution_files,
     migrate_v1_to_v2,
     open_dataset,
+    resolve_layout,
+    sha256_file,
     validate_dataset,
 )
-from .detection.nuclei import estimate_background_and_illumination
+from .detection.nuclei import (
+    NucleiParams,
+    estimate_background_and_illumination,
+    extract_border_nuclei,
+    segment_nuclei,
+)
+from .detection.parasites import TargetDetectionParams, detect_targets
 from .errors import (
     BiocounterError,
     ConfigError,
@@ -92,9 +112,12 @@ from .geometry import (
     compact_polygon,
     edge_distance,
     field_shape,
+    point_in_polygon,
     rasterize_host_labels,
     rasterize_nuclei_labels,
     rasterize_polygon_crop,
+    segments_intersect,
+    signed_polygon_area,
 )
 from .io import (
     load_rgb_image,
@@ -140,6 +163,7 @@ from .storage import (
 )
 
 __all__ = [
+    "AssociationParams",
     "AssociationResult",
     "BatchProgress",
     "BatchResult",
@@ -167,7 +191,10 @@ __all__ = [
     "FieldDraft",
     "FieldFailure",
     "FileIntegrity",
+    "GTQuality",
     "ImageFileSpec",
+    "LAYOUT_NAME",
+    "SCHEMA_VERSION",
     "LegacyDataCodec",
     "SolutionDraft",
     "SolutionRecord",
@@ -188,6 +215,7 @@ __all__ = [
     "InputError",
     "LoadedField",
     "MetadataFieldSpec",
+    "NucleiParams",
     "OverlayClassVisual",
     "OverlayLabels",
     "OverlayStyle",
@@ -200,19 +228,30 @@ __all__ = [
     "StageSpec",
     "Strategies",
     "TargetClassificationResult",
+    "TargetDetectionParams",
     "TargetDetectionResult",
     "TargetDetector",
     "TargetObject",
     "TargetClassifier",
     "analyze_image_set",
+    "associate",
     "build_dataset",
     "center_in_region",
+    "collect_inventory",
     "changed_stages",
     "compact_polygon",
+    "point_in_polygon",
+    "segments_intersect",
+    "signed_polygon_area",
     "edge_distance",
     "field_shape",
     "detect_image_stages",
+    "detect_targets",
+    "distance_to_host_boundary",
     "effective_border_state",
+    "effective_max_distance",
+    "extract_border_nuclei",
+    "field_scale",
     "AggregateEvaluation",
     "AggregateMetrics",
     "BenchmarkOptions",
@@ -230,6 +269,7 @@ __all__ = [
     "evaluate_predictions",
     "format_console_report",
     "format_gate_results",
+    "iter_solution_files",
     "load_ground_truth",
     "lookup_metric",
     "parse_fail_over_spec",
@@ -249,10 +289,13 @@ __all__ = [
     "rasterize_polygon_crop",
     "read_microscope_metadata",
     "render_overlay",
+    "resolve_layout",
     "result_from_dict",
     "result_to_dict",
     "run_batch",
     "save_config_file",
+    "segment_nuclei",
+    "sha256_file",
     "unpack_label_map",
     "validate_dataset",
     "validate_image_shapes",

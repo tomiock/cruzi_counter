@@ -20,18 +20,18 @@ from biocounter.profiles.tcruzi.association import associate_parasites_to_cells
 from _config_helpers import make_config
 from biocounter.profiles.tcruzi.config import CONFIG_SCHEMA
 from biocounter.review.export import export_to_excel
-from biocounter.gui import BiocounterMainWindow
+from biocounter.ui.gui import BiocounterMainWindow
 from biocounter.profiles.tcruzi.io import discover_image_sets
 from _model_helpers import make_host
 from biocounter.profiles.tcruzi.detection.nuclei import segment_nuclei
 from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
 from biocounter.core.storage import unpack_label_map
-from biocounter.pipeline import analyze_image_set, detect_image_stages
+from biocounter.core.api import analyze_image_set, detect_image_stages
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 from biocounter.review.api import ReviewState
 from biocounter.review.session import SessionData
 from biocounter.review.storage import load_session, save_session
-from tests._field_helpers import make_field
+from tests._field_helpers import make_field, wrap_result
 
 
 def _has_tiff_images(directory: Path) -> bool:
@@ -200,7 +200,7 @@ def test_session_roundtrip_and_excel_export(tmp_path: Path):
         root_str = str(tmp_path / "synth")
 
     cfg = make_config()
-    res = analyze_image_set(sample, cfg)
+    res = wrap_result(analyze_image_set(sample, TCRUZI_PROFILE, cfg))
     session = SessionData(root_dir=root_str, config=cfg, results=[res])
 
     sess_path = tmp_path / "session.json"
@@ -236,9 +236,8 @@ def test_single_stage_detect_rejects_mismatched_ch4(
     assert img_set.ch4_path is not None
 
     with pytest.raises(ValueError, match="CH4") as exc:
-        detect_image_stages(
-            img_set, make_config(), run_ch1=run_ch1, run_ch2=run_ch2
-        )
+        stages = ("host_detection",) if run_ch1 else ("target_detection",)
+        detect_image_stages(img_set, TCRUZI_PROFILE, make_config(), stages=stages)
 
     message = str(exc.value)
     assert str(img_set.ch4_path) in message
@@ -258,8 +257,8 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
         "association": True,
     }
 
-    res = analyze_image_set(img_set, field_cfg)
-    plain = analyze_image_set(img_set, field_cfg)
+    res = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, field_cfg))
+    plain = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, field_cfg))
     assert res.stats.n_amas == 1
 
     state = ReviewState.from_unreviewed(TCRUZI_PROFILE, res.parasites)
@@ -384,7 +383,7 @@ def test_session_load_legacy_result_without_applied_config_uses_session_config(
 ):
     img_set = _make_synthetic_image_set(tmp_path / "legacy")
     session_cfg = make_config(max_cytoplasm_distance_px=1.0)
-    res = analyze_image_set(img_set, make_config())
+    res = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, make_config()))
     session_path = tmp_path / "legacy.json"
     save_session(
         SessionData(root_dir=str(tmp_path), config=session_cfg, results=[res]),
@@ -407,7 +406,7 @@ def test_session_load_legacy_result_without_applied_config_uses_session_config(
     )
 
     loaded.recompute_association(loaded.applied_config)
-    expected = analyze_image_set(img_set, session_cfg)
+    expected = analyze_image_set(img_set, TCRUZI_PROFILE, session_cfg)
     assert loaded.stats.to_dict() == expected.stats.to_dict()
 
 
@@ -424,11 +423,16 @@ def test_gui_offscreen_smoke(tmp_path: Path):
         sample = _make_synthetic_image_set(tmp_path / "synth_gui")
         root_str = str(tmp_path / "synth_gui")
 
-    res = analyze_image_set(sample, make_config())
+    res = wrap_result(analyze_image_set(sample, TCRUZI_PROFILE, make_config()))
     sess = SessionData(root_dir=root_str, config=make_config(), results=[res])
 
     temp_settings = QSettings(str(tmp_path / "gui_settings.ini"), QSettings.IniFormat)
-    win = BiocounterMainWindow(settings=temp_settings, autosave_dir=tmp_path / "autosave")
+    win = BiocounterMainWindow(
+        settings=temp_settings,
+        autosave_dir=tmp_path / "autosave",
+        profile=TCRUZI_PROFILE,
+        discover_fn=discover_image_sets,
+    )
     autosave_target = tmp_path / "autosave_test.json"
     autosave_sidecar = autosave_target.with_name("autosave_test.autosave.json")
 

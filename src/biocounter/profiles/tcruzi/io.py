@@ -8,8 +8,7 @@ import re
 
 import numpy as np
 
-from ...core.contracts import ChannelSpec, MetadataFieldSpec
-from ...core.models import ImageSet
+from ...core.api import ChannelSpec, ImageSet, MetadataFieldSpec
 
 
 CHANNELS = (

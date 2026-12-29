@@ -26,8 +26,8 @@ dev = [
 ]
 
 [project.scripts]
-biocounter = "biocounter.gui:main"
-biocounter-engine = "biocounter.pipeline:cli_main"
+biocounter = "biocounter.composition.gui:main"
+biocounter-engine = "biocounter.composition.engine:main"
 
 [build-system]
 requires = ["hatchling"]

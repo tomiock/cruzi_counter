@@ -198,12 +198,11 @@ If a future experiment has noticeably dimmer or brighter fluorescence:
 
 ## 5. Command-Line Batch Mode (Optional, for Power Users)
 
-You can also auto-count an entire folder headlessly, save annotated overlay PNGs, save a `.json` session for later GUI review, and export to Excel in one command:
+You can also auto-count an entire folder headlessly (emitting compact JSON to stdout), save annotated overlay PNGs, save a `.json` session for later GUI review, and export to Excel in one command:
 
 ```bash
-.venv/bin/biocounter-engine data/ -o results.xlsx --session session.json --overlays-dir visualizations/overlays
+.venv/bin/biocounter-engine analyze data/ --output results.json --session session.json --excel results.xlsx --overlays-dir visualizations/overlays
 ```
-Add `--no-images` to skip embedding images inside the Excel file.
 
 ---
 

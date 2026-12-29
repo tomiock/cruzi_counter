@@ -9,9 +9,10 @@ from PIL import Image
 
 from _config_helpers import make_config
 from biocounter.core.storage import result_to_dict
+from biocounter.core.api import analyze_image_set
 from biocounter.profiles.tcruzi.io import discover_image_sets
-from biocounter.pipeline import analyze_image_set
-
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from tests._field_helpers import wrap_result
 
 HEIGHT, WIDTH = 300, 400
 
@@ -82,7 +83,7 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     assert img_set.ch4_path == ch4_path
     cfg = make_config()
 
-    base = analyze_image_set(img_set, cfg)
+    base = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     assert base.nuclei and base.parasites
     assert base.ch1_path == ch1_path and base.ch2_path == ch2_path and base.ch4_path == ch4_path
     base_nuclei, base_parasites = _nuclei(base), _parasites(base)
@@ -90,7 +91,7 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
 
     # Same CH2 file, CH1 replaced: nuclei move, parasite detections are unchanged.
     _write(ch1_path, _ch1([(120, 220), (280, 220)]))
-    moved_ch1 = analyze_image_set(img_set, cfg)
+    moved_ch1 = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     assert moved_ch1.nuclei and moved_ch1.parasites
     assert _nuclei(moved_ch1) != base_nuclei
     assert _parasites(moved_ch1) == base_parasites
@@ -98,7 +99,7 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     # Restore CH1, replace CH2: nuclei are unchanged, parasites change and stay non-empty.
     _write(ch1_path, base_ch1)
     _write(ch2_path, _ch2(with_trypo=False))
-    reduced_ch2 = analyze_image_set(img_set, cfg)
+    reduced_ch2 = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     assert reduced_ch2.nuclei and reduced_ch2.parasites
     assert _nuclei(reduced_ch2) == base_nuclei
     assert _parasites(reduced_ch2) != base_parasites
@@ -108,14 +109,14 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     # detection positions and derived statistics must not change.
     _write(ch2_path, base_ch2)
     _write(ch4_path, _blank())
-    blank_ch4 = analyze_image_set(img_set, cfg)
+    blank_ch4 = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     composite = np.clip(
         decoy_ch4.astype(np.int16) + base_ch1.astype(np.int16) + base_ch2.astype(np.int16),
         0,
         255,
     ).astype(np.uint8)
     _write(ch4_path, composite)
-    composite_ch4 = analyze_image_set(img_set, cfg)
+    composite_ch4 = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     for result in (blank_ch4, composite_ch4):
         assert result.ch4_path == img_set.ch4_path == ch4_path
         assert _nuclei(result) == base_nuclei

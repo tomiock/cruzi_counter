@@ -28,57 +28,35 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .core.config import ConfigValues
-from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .core.io import load_rgb_image, make_merged_rgb
-from .core.models import HostObject
-from .pipeline import detect_image_stages
-from .review.api import (
+from ..core.api import (
+    ConfigValues,
+    HostObject,
+    detect_image_stages,
+    load_rgb_image,
+    make_merged_rgb,
+)
+from ..review.api import (
     ReviewedField,
+    ReviewProfile,
+    ReviewService,
     ReviewState,
     SessionData,
+    UiToolLabel,
     review_nuclei,
 )
-from .review.service import ReviewService
-from .review_canvas import ContourCanvas
-from .profiles.tcruzi.profile import TCRUZI_PROFILE
+from .channels import (
+    channel_scopes,
+    default_channel_scope,
+    display_channel_scopes,
+    scope_allows_action,
+    scope_allows_kind,
+    scope_is_combined,
+    scope_is_host,
+    scope_with_role,
+)
+from .canvas import ContourCanvas
 
-
-TOOLS = {
-    "review": ("Review (Shift+R)", ""),
-    "edit": (
-        "Nuclei (N)",
-        "Click inside: edit; outside: draw. Click an edge: insert vertex. Drag to merge.",
-    ),
-    "add_amastigote": ("Mark amastigote (4)", "Click empty to add; click another kind to replace it."),
-    "add_trypomastigote": (
-        "Mark trypomastigote (5)",
-        "Click empty to add; click another kind to replace it.",
-    ),
-    "add_extracellular": (
-        "Mark extracellular (6)",
-        "Click empty to add; click another kind to replace it.",
-    ),
-    "draw_territory": (
-        "Estimated territory",
-        "Click empty to draw or edit vertices to adjust; not a measured boundary.",
-    ),
-    "move_parasite": (
-        "Move parasite",
-        "Click the new center of the selected parasite.",
-    ),
-    "assign": ("Assign amastigote (A)", "Click the target nucleus."),
-}
-ARMED_LABELS = {
-    "exclude": ("Exclude (E)", "Click a nucleus to exclude or restore it."),
-    "discard": ("Discard / restore (D)", "Click a mark to discard or restore it."),
-    "lock": ("Lock / unlock (K)", "Click a mark to lock or unlock it."),
-    "unassign": ("Unassign (Shift+A)", "Click an amastigote to unassign it."),
-    "delete": ("Delete added mark (Del)", "Click a mark you added to delete it."),
-}
-CHANNEL_KEYS = (("1", "CH1"), ("2", "CH2"), ("3", "CH4"))
-CHANNEL_LABELS = {"CH1": "Nuclei", "CH2": "Parasites", "CH4": "Combined"}
-_BATCH_COMMANDS = frozenset(
+_STATIC_BATCH_COMMANDS = frozenset(
     {
         "assign",
         "unassign",
@@ -87,9 +65,6 @@ _BATCH_COMMANDS = frozenset(
         "lock_geometry",
         "discard",
         "delete",
-        "reclassify_amastigote",
-        "reclassify_trypomastigote",
-        "reclassify_extracellular",
     }
 )
 
@@ -97,49 +72,20 @@ AUTO_RECALC_DELAY_MS = 1500
 AUTO_RECALC_EDIT_THRESHOLD = 8
 AUTO_RECALC_RETRY_MS = 250
 
-PROVENANCE_TEXT = "CH1 shows the nucleus. The drawn cell territory is a separate estimate."
-
-HINT_TEXT = (
-    "<b>Right-click</b> actions (stays armed) · <b>Left-click</b> applies · "
-    "<b>Esc</b> Review · <b>Wheel</b> zoom · <b>Space+drag</b> pan · <b>V</b> marks · "
-    "<b>Shift+drag</b> lasso"
-)
-HINT_DETAILS = (
-    "Right-click opens radial actions; choosing one keeps it armed until Esc or another choice. "
-    "Shift+drag (LShift + left button) draws a freehand lasso; releasing the left button selects "
-    "every mark whose center is inside the loop. Right-click for group and area actions. "
-    "Recalculate links updates the selected parasites; Redetect area uses the displayed channel "
-    "and works even if no marks are selected. Both read the current Parameters panel values "
-    "without applying channel settings to the whole field; association settings are kept for "
-    "later recalculations. Each action can be undone with Ctrl+Z. "
-    "Assigning a group chooses one owner nucleus with the next left-click. "
-    "The icon beside the cursor shows the active action: empty adds, hovering another parasite kind swaps it on click. "
-    "Left-click applies the armed action or selects in Review. Wheel zooms; Space+drag or middle-drag pans; "
-    "F fits the view; Shift+F shows actual size 1:1; Ctrl+Z undoes. R recalculates; Shift+R review mode. "
-    "V tap toggles marks, hold for a loupe without marks. "
-    "Nuclei (N): click inside to edit, outside to draw, click an edge to insert a vertex, drag to merge. "
-    "Territory: click empty to draw the selected nucleus's estimated territory, or drag/edit its vertices when present; "
-    "right-click the nucleus to edit or delete its estimated territory. "
-    "Enter or clicking the start point closes a contour; Esc cancels the gesture then returns to Review. "
-    "1/2/3 channels (Nuclei/Parasites/Combined); 4–6 arm a parasite kind; A/Shift+A assign/unassign in Combined; "
-    "L shows links; S shows the segmented border; E excludes; K locks/unlocks. "
-    "Discard/Delete: D discards or restores any mark — Discard rejects a detection from the tally "
-    "while keeping it restorable; Del deletes only marks you added, never detector or imported detections."
-)
 
 
-def _channel_allows(channel: str, action: str) -> bool:
-    if action == "delete_territory":
-        return channel in {"CH1", "CH4"}
-    if channel == "CH4":
-        return True
-    if action in {"assign", "unassign"}:
-        return False
-    if action in {"edit", "draw_nucleus", "draw_territory", "exclude", "lock_geometry"}:
-        return channel == "CH1"
-    if action.startswith(("add_", "reclassify_")) or action == "move_parasite":
-        return channel == "CH2"
-    return True
+def _tool_pair(entry: Any, fallback: str) -> tuple[str, str]:
+    if isinstance(entry, UiToolLabel):
+        return entry.label, entry.hint
+    if isinstance(entry, tuple) and len(entry) >= 2:
+        return str(entry[0]), str(entry[1])
+    return fallback, ""
+
+
+def _apply_gain(image: np.ndarray, gain: float) -> np.ndarray:
+    if abs(gain - 1.0) < 0.01:
+        return image
+    return np.clip(image.astype(np.float32) * gain, 0, 255).astype(np.uint8)
 
 
 class ReviewEditor(QWidget):
@@ -150,7 +96,9 @@ class ReviewEditor(QWidget):
     @property
     def config(self) -> ConfigValues:
         service_config = self._service.config
-        return service_config if service_config is not None else DEFAULT_CONFIG
+        if service_config is not None:
+            return service_config
+        return ConfigValues.defaults(self._profile.config_schema)
 
     @config.setter
     def config(self, value: ConfigValues) -> None:
@@ -165,11 +113,20 @@ class ReviewEditor(QWidget):
         target_stages: bool,
         expected_shape: Optional[tuple[int, int]],
     ) -> Any:
+        stages: Optional[list[str]] = None
+        if not (host_stages and target_stages):
+            selected = [
+                spec.id
+                for spec in self._profile.stages
+                if (host_stages and "host" in spec.id)
+                or (target_stages and "target" in spec.id)
+            ]
+            stages = selected or None
         return detect_image_stages(
             image_set,
+            self._profile,
             config,
-            run_ch1=host_stages,
-            run_ch2=target_stages,
+            stages=stages,
             expected_shape=expected_shape,
         )
 
@@ -178,21 +135,26 @@ class ReviewEditor(QWidget):
         status: QStatusBar,
         parent: Optional[QWidget] = None,
         *,
+        profile: ReviewProfile,
         parameter_config: Optional[Callable[[], ConfigValues]] = None,
-    ):
+    ) -> None:
         super().__init__(parent)
         self.status = status
+        self._profile = profile
+        self._ui = profile.ui
         self._service = ReviewService(
-            TCRUZI_PROFILE, DEFAULT_CONFIG, detector=self._detect_stages
+            profile,
+            ConfigValues.defaults(profile.config_schema),
+            detector=self._detect_stages,
         )
         self._parameter_config = parameter_config
         self.results: list[ReviewedField] = []
         self._channels: dict[str, np.ndarray] = {}
-        self._nucleus_review: dict[int, dict[int, str]] = {}
+        self._host_review: dict[int, dict[int, str]] = {}
         self.current_index = -1
         self._auto_enabled = True
         self._tool = "review"
-        self._scope = "CH4"
+        self._scope = default_channel_scope(self._ui)
         self._switching_field = False
         self._last_selection_key: Optional[
             tuple[str, tuple[tuple[str, int], ...]]
@@ -229,8 +191,60 @@ class ReviewEditor(QWidget):
         button.setFocusPolicy(Qt.NoFocus)
         return button
 
+    def _channel_labels(self) -> dict[str, str]:
+        labels = dict(self._ui.channel_labels)
+        if labels:
+            return labels
+        return {
+            scope: ("Combined" if scope_is_combined(scope, self._ui) else scope)
+            for scope in channel_scopes(self._ui)
+        }
+
+    def _channel_keys(self) -> tuple[tuple[str, str], ...]:
+        if self._ui.channel_keys:
+            return tuple(self._ui.channel_keys)
+        scopes = channel_scopes(self._ui)
+        if scopes:
+            return tuple((str(i + 1), scope) for i, scope in enumerate(scopes))
+        specs = sorted(self._profile.channels, key=lambda spec: spec.order)
+        return tuple((str(i + 1), spec.label or spec.id) for i, spec in enumerate(specs))
+
+    def _host_scope(self) -> str:
+        return scope_with_role("host", self._ui)
+
+    def _target_scope(self) -> str:
+        return scope_with_role("target", self._ui)
+
+    def _combined_scope(self) -> str:
+        return scope_with_role("combined", self._ui)
+
+    def _channel_switch_hint(self) -> str:
+        keys = [key for key, _ in self._channel_keys()]
+        if len(keys) > 1:
+            return f"{', '.join(keys[:-1])} or {keys[-1]}"
+        return keys[0] if keys else ""
+
+    def _format_stats_summary(self, stats: Any) -> str:
+        formatter = getattr(
+            getattr(getattr(self._ui, "overlay", None), "labels", None),
+            "format_hud",
+            None,
+        )
+        if callable(formatter):
+            try:
+                return str(formatter(stats))
+            except Exception:
+                pass
+        values = getattr(stats, "values", None)
+        if isinstance(values, dict) and values:
+            return " | ".join(f"{k}: {v}" for k, v in values.items())
+        return ""
+
+    def _is_batch_command(self, command: str) -> bool:
+        return command in _STATIC_BATCH_COMMANDS or command.startswith("reclassify_")
+
     def _build_ui(self) -> None:
-        self.act_fit = QAction("F̲it view", self)
+        self.act_fit = QAction("F\u0332it view", self)
         self.act_fit.setObjectName("review_action_fit")
         self.act_fit.setShortcut(QKeySequence("F"))
         self.act_fit.setShortcutContext(Qt.WindowShortcut)
@@ -245,12 +259,12 @@ class ReviewEditor(QWidget):
         self.act_review.setShortcut(QKeySequence("Shift+R"))
         self.act_review.setShortcutContext(Qt.WindowShortcut)
 
-        self.act_contour = QAction("N̲uclei", self)
+        self.act_contour = QAction("C\u0332ontours", self)
         self.act_contour.setObjectName("review_action_contour")
         self.act_contour.setShortcut(QKeySequence("N"))
         self.act_contour.setShortcutContext(Qt.WindowShortcut)
 
-        self.act_recalculate = QAction("R̲ecalculate", self)
+        self.act_recalculate = QAction("R\u0332ecalculate", self)
         self.act_recalculate.setObjectName("review_action_recalculate")
         self.act_recalculate.setShortcut(QKeySequence("R"))
         self.act_recalculate.setShortcutContext(Qt.WindowShortcut)
@@ -274,33 +288,41 @@ class ReviewEditor(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        ch_labels = self._channel_labels()
         display_bar = QHBoxLayout()
         display_bar.setContentsMargins(4, 3, 4, 3)
         display_bar.setSpacing(6)
         display_bar.addWidget(QLabel("View:", self))
         self.cmb_channel = QComboBox(self)
         self.cmb_channel.setObjectName("review_channel")
-        for label in ("CH4", "CH1", "CH2"):
+        for label in display_channel_scopes(self._ui):
             self.cmb_channel.addItem(label)
-        self.cmb_channel.setToolTip("1 · CH1: nuclei | 2 · CH2: parasites | 3 · CH4: combined")
+        self.cmb_channel.setToolTip(
+            " | ".join(
+                f"{key} · {ch}: {ch_labels.get(ch, ch)}"
+                for key, ch in self._channel_keys()
+            )
+        )
         display_bar.addWidget(self.cmb_channel)
 
-        display_bar.addWidget(QLabel("CH1 Gain:", self))
+        host_scope = self._host_scope()
+        target_scope = self._target_scope()
+        display_bar.addWidget(QLabel(f"{host_scope} Gain:", self))
         self.sld_ch1 = QSlider(Qt.Horizontal, self)
         self.sld_ch1.setObjectName("review_gain_ch1")
         self.sld_ch1.setRange(50, 350)
         self.sld_ch1.setValue(100)
         self.sld_ch1.setFixedWidth(100)
-        self.sld_ch1.setToolTip("CH1 display gain (does not alter image data)")
+        self.sld_ch1.setToolTip(f"{host_scope} display gain (does not alter image data)")
         display_bar.addWidget(self.sld_ch1)
 
-        display_bar.addWidget(QLabel("CH2 Gain:", self))
+        display_bar.addWidget(QLabel(f"{target_scope} Gain:", self))
         self.sld_ch2 = QSlider(Qt.Horizontal, self)
         self.sld_ch2.setObjectName("review_gain_ch2")
         self.sld_ch2.setRange(50, 350)
         self.sld_ch2.setValue(100)
         self.sld_ch2.setFixedWidth(100)
-        self.sld_ch2.setToolTip("CH2 display gain (does not alter image data)")
+        self.sld_ch2.setToolTip(f"{target_scope} display gain (does not alter image data)")
         display_bar.addWidget(self.sld_ch2)
         display_bar.addStretch(1)
         root.addLayout(display_bar)
@@ -332,41 +354,41 @@ class ReviewEditor(QWidget):
         review_bar.addWidget(self.btn_recalculate)
         review_bar.addWidget(self.btn_undo)
         review_bar.addWidget(self.btn_auto)
-        review_bar.addSpacing(8)
+        review_bar.addStretch(1)
 
-        self.btn_fit = self._make_button(
-            "F\u0332it (F)", "review_fit", tooltip="Fit the field to the view (F)"
-        )
-        self.btn_one_to_one = self._make_button(
-            "Size 1:1 (Shift+F)",
-            "review_one_to_one",
-            tooltip="Actual pixel size 1:1 (Shift+F)",
-        )
-        self.btn_inspector = self._make_button(
-            "Info",
-            "review_inspector",
-            checkable=True,
-            checked=False,
-            tooltip="Collapse or show the compact inspector",
-        )
         self.btn_links = self._make_button(
             "L\u0332inks",
             "review_links",
             checkable=True,
-            tooltip="Show parasite-to-nucleus links (L)",
+            checked=True,
+            tooltip="Show or hide association links (L)",
         )
         self.btn_mask = self._make_button(
             "S\u0332egmented border",
             "review_mask",
             checkable=True,
-            tooltip="Show the segmented mask boundary of the selected nucleus (S)",
+            checked=False,
+            tooltip="Show or hide exact segmented host border (S)",
         )
-        review_bar.addWidget(self.btn_fit)
-        review_bar.addWidget(self.btn_one_to_one)
-        review_bar.addWidget(self.btn_inspector)
-        review_bar.addWidget(self.btn_links)
-        review_bar.addWidget(self.btn_mask)
-
+        self.btn_fit = self._make_button("F\u0332it", "review_fit", tooltip="Fit view (F)")
+        self.btn_one_to_one = self._make_button(
+            "1:1", "review_one_to_one", tooltip="Actual size 1:1 (Shift+F)"
+        )
+        self.btn_inspector = self._make_button(
+            "Inspector",
+            "review_inspector_toggle",
+            checkable=True,
+            checked=False,
+            tooltip="Show or hide the review inspector panel",
+        )
+        for btn in (
+            self.btn_links,
+            self.btn_mask,
+            self.btn_fit,
+            self.btn_one_to_one,
+            self.btn_inspector,
+        ):
+            review_bar.addWidget(btn)
         self.act_links = QAction(self)
         self.act_links.setObjectName("review_action_links")
         self.act_links.setShortcut(QKeySequence("L"))
@@ -383,16 +405,14 @@ class ReviewEditor(QWidget):
             lambda: self.btn_mask.toggle() if self.btn_mask.isEnabled() else None
         )
         self.addAction(self.act_mask)
-
-        review_bar.addStretch(1)
         root.addLayout(review_bar)
 
         self.lbl_tool_target = QLabel(self)
-        self.lbl_tool_target.setTextFormat(Qt.PlainText)
-        # A longer action hint must not move the image under an armed cursor.
-        self.lbl_tool_target.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.lbl_tool_target.setObjectName("review_tool_target")
-        self.lbl_tool_target.setStyleSheet("padding: 3px 8px;")
+        self.lbl_tool_target.setTextFormat(Qt.PlainText)
+        self.lbl_tool_target.setContentsMargins(6, 2, 6, 2)
+        self.lbl_tool_target.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.lbl_tool_target.setStyleSheet("font-size: 11px; color: #9db4d0;")
         root.addWidget(self.lbl_tool_target)
         self.lbl_lasso_count = QLabel("", self)
         self.lbl_lasso_count.setObjectName("review_lasso_count")
@@ -401,33 +421,26 @@ class ReviewEditor(QWidget):
         self.lbl_lasso_count.setVisible(False)
         root.addWidget(self.lbl_lasso_count)
 
-        self.splitter = QSplitter(Qt.Horizontal, self)
-        self.canvas = ContourCanvas(self)
-        self.canvas.setObjectName("review_canvas")
-        self.canvas.setFocusPolicy(Qt.StrongFocus)
-        self.canvas.setMinimumWidth(420)
-        self.splitter.addWidget(self.canvas)
+        splitter = QSplitter(Qt.Horizontal, self)
+        self.canvas = ContourCanvas(splitter, ui_metadata=self._ui)
+        self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        splitter.addWidget(self.canvas)
 
         self.inspector = self._build_inspector()
-        self.inspector.setMinimumWidth(195)
-        self.inspector.setMaximumWidth(230)
-        self.splitter.addWidget(self.inspector)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 0)
-        self.splitter.setCollapsible(0, False)
-        self.splitter.setCollapsible(1, True)
-        self.splitter.setSizes([1125, 220])
-        root.addWidget(self.splitter, 1)
+        splitter.addWidget(self.inspector)
+        splitter.setStretchFactor(0, 4)
+        splitter.setStretchFactor(1, 1)
+        root.addWidget(splitter, 1)
 
-        self.hint_label = QLabel(HINT_TEXT, self.canvas.viewport())
+        self.hint_label = QLabel(self._ui.hint_text, self.canvas.viewport())
         self.hint_label.setObjectName("review_hint")
-        self.hint_label.setWordWrap(True)
         self.hint_label.setTextFormat(Qt.RichText)
         self.hint_label.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
         self.hint_label.setTextInteractionFlags(Qt.NoTextInteraction)
         self.hint_label.setFocusPolicy(Qt.NoFocus)
         self.hint_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self.hint_label.setToolTip(HINT_DETAILS)
+        if self._ui.hint_details:
+            self.hint_label.setToolTip(self._ui.hint_details)
         self.hint_label.setStyleSheet(
             "QLabel#review_hint {"
             " background-color: rgba(0, 0, 0, 150); color: #f0f3f8;"
@@ -515,7 +528,7 @@ class ReviewEditor(QWidget):
         provenance_heading.setStyleSheet("font-weight: bold;")
         layout.addWidget(provenance_heading)
 
-        self.lbl_provenance = QLabel(PROVENANCE_TEXT, panel)
+        self.lbl_provenance = QLabel(self._ui.provenance_text, panel)
         self.lbl_provenance.setObjectName("review_provenance")
         self.lbl_provenance.setWordWrap(True)
         layout.addWidget(self.lbl_provenance)
@@ -591,29 +604,38 @@ class ReviewEditor(QWidget):
         self.cmb_channel.currentTextChanged.connect(self._on_channel_changed)
         self.sld_ch1.valueChanged.connect(self._on_gain_changed)
         self.sld_ch2.valueChanged.connect(self._on_gain_changed)
-        for key, channel in CHANNEL_KEYS:
-            action = QAction(f"{CHANNEL_LABELS[channel]} ({channel})", self)
+
+        ch_labels = self._channel_labels()
+        for key, channel in self._channel_keys():
+            action = QAction(f"{ch_labels.get(channel, channel)} ({channel})", self)
             action.setShortcut(QKeySequence(key))
             action.setShortcutContext(Qt.WindowShortcut)
             action.triggered.connect(
                 lambda _checked=False, value=channel: self.cmb_channel.setCurrentText(value)
             )
             self.addAction(action)
-        for key, command in (
-            ("4", "tool:add_amastigote"),
-            ("5", "tool:add_trypomastigote"),
-            ("6", "tool:add_extracellular"),
-            ("A", "tool:assign"),
-            ("Shift+A", "unassign"),
-            ("E", "exclude"),
-            ("D", "discard"),
-            ("K", "lock"),
-            ("Delete", "delete"),
-        ):
+
+        shortcuts: list[tuple[str, str]] = []
+        for class_id, style in self._ui.classes.items():
+            if style.add_shortcut:
+                shortcuts.append((style.add_shortcut, f"tool:add_{class_id}"))
+        shortcuts.extend(
+            [
+                ("A", "tool:assign"),
+                ("Shift+A", "unassign"),
+                ("E", "exclude"),
+                ("D", "discard"),
+                ("K", "lock"),
+                ("Delete", "delete"),
+            ]
+        )
+        for key, command in shortcuts:
             action = QAction(self)
             action.setShortcut(QKeySequence(key))
             action.setShortcutContext(Qt.WindowShortcut)
-            action.triggered.connect(lambda _checked=False, cmd=command: self._dispatch(cmd))
+            action.triggered.connect(
+                lambda _checked=False, cmd=command: self._dispatch(cmd)
+            )
             self.addAction(action)
 
     def _on_gesture_finished(self) -> None:
@@ -661,45 +683,25 @@ class ReviewEditor(QWidget):
                 self.canvas.cancel_gesture()
             except Exception:
                 pass
+            self.results = list(session.results)
+            self._channels = {}
+            self._host_review = {}
+            self._service.reset_undo()
+            self._service.set_config(session.config)
+            self.current_index = -1
+            self._update_inspector()
         finally:
             self._switching_field = False
-
-        self.config = session.config if isinstance(session.config, ConfigValues) else DEFAULT_CONFIG
-        self.results = session.results
-        self._service.open_session(session)
-
-        self._channels.clear()
-        self._nucleus_review.clear()
-        self.current_index = -1
-        self._tool = "review"
-        self.canvas.clear_image()
-        self.canvas.clear_overlays()
-        self._update_inspector()
 
     def current_result(self) -> Optional[ReviewedField]:
         if 0 <= self.current_index < len(self.results):
             return self.results[self.current_index]
         return None
 
-    def select_field(self, index: int, *, fit: bool = True) -> None:
-        """Switch to field index atomically, loading all display channels first."""
-        if not isinstance(index, int) or not (0 <= index < len(self.results)):
-            raise IndexError(f"Field index out of range: {index!r}")
-        result = self.results[index]
+    def select_field(self, index: int, *, fit: bool = True) -> bool:
+        if not (0 <= index < len(self.results)):
+            return False
 
-        ch1 = load_rgb_image(result.ch1_path)
-        ch2 = load_rgb_image(result.ch2_path)
-        ch4 = None
-        if result.ch4_path is not None:
-            try:
-                if Path(result.ch4_path).exists():
-                    ch4 = load_rgb_image(result.ch4_path)
-            except Exception:
-                ch4 = None
-        if ch4 is None:
-            ch4 = make_merged_rgb(ch1, ch2)
-
-        # All display data is ready; now mutate editor state.
         self._auto_timer.stop()
         self._switching_field = True
         try:
@@ -707,90 +709,121 @@ class ReviewEditor(QWidget):
                 self.canvas.cancel_gesture()
             except Exception:
                 pass
+            result = self.results[index]
+            channels = self._load_channels(result)
+            self._channels = channels
+            self.current_index = index
+            self._update_canvas_image(fit=fit)
+            self._refresh_overlays()
+            self._update_inspector()
+            self.canvas.setFocus(Qt.OtherFocusReason)
+            return True
         finally:
             self._switching_field = False
 
-        self._channels = {"CH1": ch1, "CH2": ch2, "CH4": ch4}
-        self.current_index = index
-        self._set_tool("review")
-        self._show_channel(self.cmb_channel.currentText(), fit=fit)
-        self._update_inspector()
-        self.canvas.setFocus(Qt.OtherFocusReason)
-        if self._pending(result) > 0 and self._auto_enabled:
-            self._schedule_auto(AUTO_RECALC_DELAY_MS)
-
-    def _display_image(self, channel: str) -> Optional[np.ndarray]:
-        if "CH1" not in self._channels or "CH2" not in self._channels:
-            return None
-        ch1 = self._channels["CH1"]
-        ch2 = self._channels["CH2"]
-        g1 = self.sld_ch1.value() / 100.0
-        g2 = self.sld_ch2.value() / 100.0
-        if channel == "CH1":
-            if abs(g1 - 1.0) < 0.01:
-                return ch1
-            return np.clip(ch1.astype(np.float32) * g1, 0, 255).astype(np.uint8)
-        if channel == "CH2":
-            if abs(g2 - 1.0) < 0.01:
-                return ch2
-            return np.clip(ch2.astype(np.float32) * g2, 0, 255).astype(np.uint8)
-        if (
-            abs(g1 - 1.0) < 0.01
-            and abs(g2 - 1.0) < 0.01
-            and "CH4" in self._channels
-        ):
-            return self._channels["CH4"]
-        c1 = np.clip(ch1.astype(np.float32) * g1, 0, 255)
-        c2 = np.clip(ch2.astype(np.float32) * g2, 0, 255)
-        return np.maximum(c1, c2).astype(np.uint8)
-
-    def _on_gain_changed(self, _value: int) -> None:
-        if self.current_index < 0:
-            return
-        image = self._display_image(self._scope)
-        if image is not None:
-            self.canvas.set_base_image(image, fit=False)
+    def _load_channels(self, result: ReviewedField) -> dict[str, np.ndarray]:
+        img_set = result.image_set
+        specs = sorted(self._profile.channels, key=lambda spec: spec.order)
+        scopes = channel_scopes(self._ui)
+        scope_paths: dict[str, Any] = {}
+        for idx, spec in enumerate(specs):
+            scope = scopes[idx] if idx < len(scopes) else (spec.label or spec.id)
+            path = img_set.channels.get(spec.id)
+            if not path:
+                path = getattr(img_set, f"{spec.id}_path", None)
+            scope_paths[scope] = path
+        loaded: dict[str, np.ndarray] = {}
+        host_scope = self._host_scope()
+        target_scope = self._target_scope()
+        combined_scope = self._combined_scope()
+        for scope, path in scope_paths.items():
+            if scope == combined_scope:
+                continue
+            if path:
+                loaded[scope] = load_rgb_image(path)
+        if combined_scope:
+            combined_path = scope_paths.get(combined_scope)
+            if combined_path and Path(combined_path).exists():
+                try:
+                    loaded[combined_scope] = load_rgb_image(combined_path)
+                except Exception:
+                    pass
+            if combined_scope not in loaded and host_scope in loaded and target_scope in loaded:
+                loaded[combined_scope] = make_merged_rgb(
+                    loaded[host_scope], loaded[target_scope]
+                )
+        return loaded
 
     def _on_channel_changed(self, channel: str) -> None:
-        self._show_channel(channel, fit=False)
-
-    def _show_channel(self, channel: str, *, fit: bool = False) -> None:
         self._scope = channel
         self.canvas.set_scope(channel)
         armed = self.canvas.armed_command
-        if not _channel_allows(channel, self._tool) or (
-            armed is not None and not _channel_allows(channel, armed)
+        if not scope_allows_action(channel, self._tool, self._ui) or (
+            armed is not None
+            and not scope_allows_action(channel, armed, self._ui)
         ):
             self._set_tool("review")
-        self.btn_links.setEnabled(channel == "CH4")
-        self.btn_mask.setEnabled(channel != "CH2")
-        if channel in self._channels:
-            self.canvas.cancel_gesture()
-            image = self._display_image(channel)
-            if image is not None:
-                self.canvas.set_base_image(image, fit=fit)
-            self._refresh_overlays()
+        self.btn_links.setEnabled(scope_is_combined(channel, self._ui))
+        self.btn_mask.setEnabled(scope_allows_kind(channel, "nucleus", self._ui))
+        self._update_canvas_image(fit=False)
         self._sync_selection_label(force=True)
+
+    def _on_gain_changed(self) -> None:
+        self._update_canvas_image(fit=False)
+
+    def _update_canvas_image(self, *, fit: bool = False) -> None:
+        if not self._channels:
+            return
+        ch = self._scope
+        g1 = self.sld_ch1.value() / 100.0
+        g2 = self.sld_ch2.value() / 100.0
+        host_scope = self._host_scope()
+        target_scope = self._target_scope()
+        if scope_is_combined(ch, self._ui):
+            combined_scope = self._combined_scope()
+            if (
+                abs(g1 - 1.0) < 0.01
+                and abs(g2 - 1.0) < 0.01
+                and combined_scope in self._channels
+            ):
+                rgb = self._channels[combined_scope]
+            else:
+                c1 = np.clip(
+                    self._channels[host_scope].astype(np.float32) * g1, 0, 255
+                )
+                c2 = np.clip(
+                    self._channels[target_scope].astype(np.float32) * g2, 0, 255
+                )
+                rgb = np.maximum(c1, c2).astype(np.uint8)
+        elif scope_is_host(ch, self._ui):
+            rgb = _apply_gain(self._channels[host_scope], g1)
+        else:
+            source = self._channels.get(ch)
+            if source is None:
+                source = self._channels[target_scope]
+            rgb = _apply_gain(source, g2)
+        self.canvas.set_base_image(rgb, fit=fit)
 
     def _refresh_overlays(self) -> None:
         result = self.current_result()
         if result is None:
-            self.canvas.clear_overlays()
+            self.canvas.clear_image()
             return
         labels = result.ensure_nuclei_labels(self._field_config(result))
         index = self.current_index
+        host_scope = self._host_scope()
         if (
-            index not in self._nucleus_review
+            index not in self._host_review
             and labels is not None
-            and "CH1" in self._channels
+            and host_scope in self._channels
         ):
-            self._nucleus_review[index] = review_nuclei(
-                self._channels["CH1"],
+            self._host_review[index] = review_nuclei(
+                self._channels[host_scope],
                 labels,
-                policy=TCRUZI_PROFILE.review_policy,
+                policy=self._profile.review_policy,
                 config=self._field_config(result),
             )
-        reasons = self._nucleus_review.get(index, {})
+        reasons = self._host_review.get(index, {})
         self.canvas.set_nucleus_review(
             {
                 n.id: reasons[n.id]
@@ -832,29 +865,33 @@ class ReviewEditor(QWidget):
         self._set_tool("edit" if enabled else "review")
 
     def _set_tool(self, tool: str) -> None:
-        if tool not in TOOLS:
+        if tool not in self._ui.tool_labels:
             return
         selection = self.canvas.selection
         message = None
-        if not _channel_allows(self._scope, tool):
-            message = "Switch to a compatible channel: 1 Nuclei, 2 Parasites, 3 Combined."
+        if not scope_allows_action(self._scope, tool, self._ui):
+            ch_labels = self._channel_labels()
+            hint = ", ".join(
+                f"{key} {ch_labels.get(ch, ch)}" for key, ch in self._channel_keys()
+            )
+            message = f"Switch to a compatible channel: {hint}."
         elif tool == "draw_territory":
             if selection is None or selection[0] != "nucleus" or selection[1] < 0:
-                message = "Select an interior nucleus to draw or edit its estimated territory."
+                message = "Select an interior host to draw or edit its estimated territory."
             else:
                 result = self.current_result()
                 state = result.review_state if result is not None else None
                 if state is not None and selection[1] in state.discarded_hosts:
-                    message = "Restore the discarded nucleus before editing its territory."
+                    message = "Restore the discarded host before editing its territory."
                 elif (
                     result is not None
                     and state is not None
                     and state.is_geometry_locked(selection, result)
                 ):
-                    message = "Unlock the nucleus before editing its territory."
-        elif tool in {"move_parasite", "assign"}:
+                    message = "Unlock the host before editing its territory."
+        elif tool in {"move_target", "assign"}:
             if selection is None or selection[0] != "parasite":
-                message = "Select a parasite first."
+                message = "Select a target first."
         if message is not None:
             self.status.showMessage(message)
             return
@@ -915,17 +952,17 @@ class ReviewEditor(QWidget):
             self.status.showMessage("Finish or cancel the current gesture first.")
             return
         selection = self.canvas.selection
-        expected = "nucleus" if self._scope == "CH1" else "parasite"
-        if not _channel_allows(self._scope, command) or (
-            self._scope != "CH4"
+        expected = "nucleus" if scope_is_host(self._scope, self._ui) else "parasite"
+        if not scope_allows_action(self._scope, command, self._ui) or (
+            not scope_is_combined(self._scope, self._ui)
             and selection is not None
             and selection[0] != expected
         ):
             self.status.showMessage(
-                "Action unavailable in this channel. Use 1, 2 or 3 to switch."
+                f"Action unavailable in this channel. Use {self._channel_switch_hint()} to switch."
             )
             return
-        if command == "lock" and self._scope == "CH1":
+        if command == "lock" and scope_is_host(self._scope, self._ui):
             command = "lock_geometry"
         self._run_transaction(result, command, (selection,), payload)
 
@@ -952,8 +989,9 @@ class ReviewEditor(QWidget):
     def _dispatch_batch(
         self, command: str, targets: tuple[tuple[str, int], ...], payload: Any = None
     ) -> None:
-        if command not in _BATCH_COMMANDS and command not in {
-            "recalculate_selection", "redetect_area"
+        if not self._is_batch_command(command) and command not in {
+            "recalculate_selection",
+            "redetect_area",
         }:
             self.status.showMessage("Action unavailable for a group selection.")
             return
@@ -967,11 +1005,11 @@ class ReviewEditor(QWidget):
             self.status.showMessage("Finish or cancel the current gesture first.")
             return
         if command == "recalculate_selection":
-            parasite_ids = {oid for kind, oid in targets if kind == "parasite"}
-            if parasite_ids:
+            target_ids = {oid for kind, oid in targets if kind == "parasite"}
+            if target_ids:
                 config = self._lasso_config(result)
                 outcome = self._service.recalculate_selection(
-                    result, parasite_ids, config=config
+                    result, target_ids, config=config
                 )
                 self._handle_recompute_outcome(
                     result,
@@ -986,15 +1024,15 @@ class ReviewEditor(QWidget):
         if not targets:
             self.status.showMessage("Select a group of marks first.")
             return
-        if command == "lock" and self._scope == "CH1":
+        if command == "lock" and scope_is_host(self._scope, self._ui):
             command = "lock_geometry"
-        expected = "nucleus" if self._scope == "CH1" else "parasite"
-        if not _channel_allows(self._scope, command) or (
-            self._scope != "CH4"
+        expected = "nucleus" if scope_is_host(self._scope, self._ui) else "parasite"
+        if not scope_allows_action(self._scope, command, self._ui) or (
+            not scope_is_combined(self._scope, self._ui)
             and any(kind != expected for kind, _ in targets)
         ):
             self.status.showMessage(
-                "Action unavailable in this channel. Use 1, 2 or 3 to switch."
+                f"Action unavailable in this channel. Use {self._channel_switch_hint()} to switch."
             )
             return
 
@@ -1010,6 +1048,32 @@ class ReviewEditor(QWidget):
                 return
         self._run_transaction(result, command, targets, payload)
 
+    def _finish_edit(
+        self,
+        result: ReviewedField,
+        index: int,
+        outcome: Any,
+    ) -> None:
+        if outcome.changed:
+            self._host_review.pop(index, None)
+            self._refresh_overlays()
+            self._update_inspector()
+            self.field_edited.emit()
+            if outcome.message:
+                self.status.showMessage(outcome.message)
+            self._after_edit(index)
+            return
+        if outcome.rolled_back:
+            self._host_review.pop(index, None)
+            self._refresh_overlays()
+            self._update_inspector()
+        if outcome.error:
+            self.status.showMessage(outcome.error)
+            return
+        if outcome.message:
+            self.status.showMessage(outcome.message)
+        self._sync_selection_label()
+
     def _run_transaction(
         self,
         result: ReviewedField,
@@ -1021,63 +1085,26 @@ class ReviewEditor(QWidget):
         outcome = self._service.apply_transaction(
             result, command, selections, payload
         )
-        if outcome.changed:
-            self._nucleus_review.pop(index, None)
-            self._refresh_overlays()
-            self._update_inspector()
-            self.status.showMessage(
-                f"{result.sample_id}: {self._pending(result)} pending change(s) awaiting reassociation."
-            )
-            self.field_edited.emit()
-            self._after_edit(index)
-            return
-        if outcome.rolled_back:
-            self._nucleus_review.pop(index, None)
-            self._refresh_overlays()
-            self._update_inspector()
-        if outcome.error:
-            self.status.showMessage(outcome.error)
-            return
-        if command == "delete_territory":
-            self._refresh_overlays()
-        if outcome.message:
-            self.status.showMessage(outcome.message)
+        self._finish_edit(result, index, outcome)
 
-    def _on_geometry_committed(self, nucleus_id: int, contour: Any) -> None:
+    def _on_geometry_committed(self, host_id: int, contour: Any) -> None:
+        if not scope_allows_action(self._scope, "edit", self._ui):
+            return
         result = self.current_result()
-        if result is None or self._scope == "CH2" or self.canvas.annotations_hidden:
+        if result is None:
             return
         index = self.current_index
         outcome = self._service.commit_contour(
-            result, nucleus_id, contour, scope=self._scope
+            result, int(host_id), contour, scope=self._scope
         )
-        if outcome.changed:
-            self._nucleus_review.pop(index, None)
-            self._refresh_overlays()
-            self._update_inspector()
-            self.status.showMessage(
-                f"{result.sample_id}: {self._pending(result)} pending change(s) awaiting reassociation."
-            )
-            self.field_edited.emit()
-            self._after_edit(index)
-            return
-        if outcome.rolled_back:
-            self._nucleus_review.pop(index, None)
-            self._refresh_overlays()
-            self._update_inspector()
-        if outcome.error:
-            self.status.showMessage(outcome.error)
-            return
-        if outcome.message:
-            self.status.showMessage(outcome.message)
-            self._sync_selection_label()
+        self._finish_edit(result, index, outcome)
 
     def _on_territory_geometry_committed(
-        self, nucleus_id: int, contour: Any
+        self, host_id: int, contour: Any
     ) -> None:
-        if self.canvas.selection != ("nucleus", int(nucleus_id)):
+        if self.canvas.selection != ("nucleus", int(host_id)):
             return
-        if not _channel_allows(self._scope, "draw_territory"):
+        if not scope_allows_action(self._scope, "draw_territory", self._ui):
             return
         self._dispatch("draw_territory", contour)
 
@@ -1144,13 +1171,14 @@ class ReviewEditor(QWidget):
         if outcome.ran:
             self._auto_timer.stop()
             if outcome.changed:
-                self._nucleus_review.pop(self.current_index, None)
+                self._host_review.pop(self.current_index, None)
             self._refresh_overlays()
             self._update_inspector()
+            summary = self._format_stats_summary(result.stats)
             self.status.showMessage(
-                f"{prefix} {result.sample_id}: {result.stats.n_cells_total} cells, "
-                f"{result.stats.n_amas} amas, {result.stats.n_tripos} tripos, "
-                f"{result.stats.pct_infected:.1f}% infected"
+                f"{prefix} {result.sample_id}: {summary}"
+                if summary
+                else f"{prefix} {result.sample_id}"
             )
             if outcome.reschedule_auto:
                 self._schedule_auto(AUTO_RECALC_DELAY_MS)
@@ -1229,7 +1257,7 @@ class ReviewEditor(QWidget):
         image_shape: Optional[tuple[int, int]] = None,
         prefix: str = "Re-detected",
     ) -> bool:
-        """Merge fresh CH1/CH2 detections and recalculate while preserving locks/edits."""
+        """Merge fresh host/target detections and recalculate while preserving locks/edits."""
         result = self.current_result()
         if result is None:
             return False
@@ -1280,7 +1308,7 @@ class ReviewEditor(QWidget):
         if not self._service.undo(result, blocked=False, from_canvas=from_canvas):
             self.status.showMessage("Nothing to undo on this field")
             return False
-        self._nucleus_review.pop(index, None)
+        self._host_review.pop(index, None)
         self._refresh_overlays()
         self._update_inspector()
         self.status.showMessage(
@@ -1327,23 +1355,16 @@ class ReviewEditor(QWidget):
                 "color: #b7f7cb;"
             )
 
-        stats = result.stats
+        summary = self._format_stats_summary(result.stats)
         self.lbl_stats.setText(
-            f"Cells: {stats.n_cells_total} · "
-            f"{stats.n_cells_uninfected} uninfected · "
-            f"{stats.n_cells_1_ama} with 1 ama · "
-            f"{stats.n_cells_2plus_ama} with 2+ amas\n"
-            f"Infected: {stats.n_cells_infected} ({stats.pct_infected:.1f}%) · "
-            f"Amas per infected cell: {stats.amas_per_infected_cell:.2f}\n"
-            f"Amastigotes: {stats.n_amas} · Trypomastigotes: {stats.n_tripos} · "
-            f"Extracellular: {stats.n_extracellular}"
+            f"Last calculated statistics:\n{summary}"
+            if summary
+            else "Last calculated statistics: unavailable"
         )
         self._sync_selection_label(force=True)
 
     def _sync_selection_label(self, force: bool = False) -> None:
-        result = self.current_result()
         selection = self.canvas.selection
-        text = "No selection"
         lasso = tuple(self.canvas.lasso_selection or ())
         count = len(lasso)
         lasso_count = f"{count} mark{'s' if count != 1 else ''}" if lasso else ""
@@ -1354,16 +1375,21 @@ class ReviewEditor(QWidget):
         if lasso:
             group_summary = f"group: {lasso_count}"
             group_hint = "Right-click group actions · Esc clears"
-            text = f"{lasso_count}\n{group_hint}"
-        elif result is not None and selection is not None:
+        result = self.current_result()
+        if selection is None or result is None or lasso:
+            text = f"{lasso_count}\n{group_hint}" if lasso else "No selection"
+        else:
             kind, target = selection
+            label = (
+                self._ui.host_label if kind == "nucleus" else self._ui.target_label
+            )
+            text = f"{label} #{target}"
             state = result.review_state
             flags = (
                 ["locked"]
                 if state is not None and state.is_locked(selection, result)
                 else []
             )
-            # A full lock already protects the contour as well as membership.
             if (
                 state is not None
                 and not flags
@@ -1372,7 +1398,7 @@ class ReviewEditor(QWidget):
             ):
                 flags.append("contour locked")
             if kind == "nucleus":
-                nucleus = next(
+                host = next(
                     (
                         n
                         for n in (*result.nuclei, *result.border_nuclei)
@@ -1380,7 +1406,7 @@ class ReviewEditor(QWidget):
                     ),
                     None,
                 )
-                if nucleus is not None:
+                if host is not None:
                     if state is not None:
                         flags += (
                             ["discarded"] if target in state.discarded_hosts else []
@@ -1395,24 +1421,27 @@ class ReviewEditor(QWidget):
                             if target in state.territories
                             else []
                         )
-                    flags += ["outside border"] if nucleus.border_state == "out" else []
+                    flags += ["outside border"] if host.border_state == "out" else []
                     origin = (
                         "manual contour"
-                        if nucleus.contour_xy is not None
-                        else "CH1 detection"
+                        if host.contour_xy is not None
+                        else f"{self._host_scope()} detection"
                     )
-                    text = f"Nucleus #{target} · {origin} · {nucleus.area} px²"
-                    if not nucleus.manual:
-                        reason = self._nucleus_review.get(self.current_index, {}).get(
+                    text = (
+                        f"{self._ui.host_label} #{target} · {origin} · "
+                        f"{host.area} px²"
+                    )
+                    if not host.manual:
+                        reason = self._host_review.get(self.current_index, {}).get(
                             target
                         )
                         if reason:
-                            flags.append(f"Review CH1: {reason}")
+                            flags.append(f"Review {self._host_scope()}: {reason}")
             else:
-                parasite = next(
+                obj = next(
                     (p for p in result.parasites if p.id == target), None
                 )
-                if parasite is not None:
+                if obj is not None:
                     if state is not None:
                         flags += (
                             ["discarded"]
@@ -1420,14 +1449,16 @@ class ReviewEditor(QWidget):
                             else []
                         )
                     flags += (
-                        ["excluded from count"] if parasite.count_state else []
+                        ["excluded from count"] if obj.count_state else []
                     )
                     owner = (
-                        f"nucleus #{parasite.assigned_cell_id}"
-                        if parasite.assigned_cell_id is not None
+                        f"{self._ui.host_ref} #{obj.assigned_cell_id}"
+                        if obj.assigned_cell_id is not None
                         else "unowned"
                     )
-                    text = f"Parasite #{target} · {parasite.kind} · {owner}"
+                    text = (
+                        f"{self._ui.target_label} #{target} · {obj.kind} · {owner}"
+                    )
             if flags:
                 text += "\n" + " · ".join(flags)
         key = (text, lasso)
@@ -1436,20 +1467,24 @@ class ReviewEditor(QWidget):
             self.lbl_selection.setText(text)
             armed = self.canvas.armed_command
             if armed is not None:
-                tool, hint = ARMED_LABELS.get(armed, (armed, ""))
+                tool, hint = _tool_pair(self._ui.armed_labels.get(armed), armed)
             else:
-                tool, hint = TOOLS.get(self._tool, (self._tool, ""))
+                tool, hint = _tool_pair(self._ui.tool_labels.get(self._tool), self._tool)
             if group_hint:
                 hint = group_hint
             target_text = (
                 group_summary if lasso else text.replace("\n", " · ")
             )
+            ch_labels = self._channel_labels()
             tool_target = (
-                f"{CHANNEL_LABELS.get(self._scope, self._scope)} · {tool} · {target_text}"
+                f"{ch_labels.get(self._scope, self._scope)} · {tool} · {target_text}"
                 + (f"  |  {hint}" if hint else "")
             )
             self.lbl_tool_target.setText(tool_target)
-            self.lbl_tool_target.setToolTip(f"{tool_target}\n\n{HINT_DETAILS}")
+            details = self._ui.hint_details
+            self.lbl_tool_target.setToolTip(
+                f"{tool_target}\n\n{details}" if details else tool_target
+            )
 
     # ---------------------------------------------------------------- close
 
@@ -1466,7 +1501,6 @@ class ReviewEditor(QWidget):
             pass
         finally:
             self._switching_field = False
-        # Detach event filters before Qt tears down scene items/children.
         try:
             self.removeEventFilter(self.canvas)
             self.canvas.viewport().removeEventFilter(self.canvas)

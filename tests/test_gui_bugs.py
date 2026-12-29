@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -23,11 +24,8 @@ from PySide6.QtWidgets import (
 
 from _config_helpers import load_config, make_config
 from biocounter.core.config import ConfigValues
-from biocounter.gui import (
-    BatchWorker,
-    BiocounterMainWindow,
-    ExcelExportWorker,
-)
+from biocounter.ui.gui import BiocounterMainWindow
+from biocounter.ui.workers import BatchWorker, ExcelExportWorker
 from biocounter.core.models import ImageSet
 from biocounter.profiles.tcruzi.association import compute_stats
 from biocounter.profiles.tcruzi.io import discover_image_sets
@@ -35,7 +33,7 @@ from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
 from biocounter.core.models import HostObject, TargetObject
-from biocounter.pipeline import analyze_image_set
+from biocounter.core.api import analyze_image_set
 from biocounter.review.api import ReviewedField
 from biocounter.review.session import SessionData
 from biocounter.review.storage import (
@@ -44,10 +42,11 @@ from biocounter.review.storage import (
     save_session,
     session_to_dict,
 )
-from tests._field_helpers import make_field
-from biocounter import gui as gui_module
+from tests._field_helpers import make_field, wrap_result
+from biocounter.ui import gui as gui_module
+from biocounter.ui import workers as workers_module
 from biocounter.profiles.tcruzi import ui as palette
-import biocounter.pipeline as pipeline_module
+from biocounter.core import api as core_api
 
 
 @pytest.fixture(scope="module")
@@ -59,7 +58,12 @@ def qapp():
 
 def _make_window(tmp_path: Path, qapp) -> BiocounterMainWindow:
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
-    win = BiocounterMainWindow(settings=settings, autosave_dir=tmp_path / "autosave")
+    win = BiocounterMainWindow(
+        settings=settings,
+        autosave_dir=tmp_path / "autosave",
+        profile=TCRUZI_PROFILE,
+        discover_fn=discover_image_sets,
+    )
     qapp.processEvents()
     return win
 
@@ -715,12 +719,12 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
 
     window._on_redetect_current()
 
-    fresh = analyze_image_set(img_set, window._active_config())
+    fresh = analyze_image_set(img_set, TCRUZI_PROFILE, window._active_config())
     assert window._dirty is True
     assert window.editor.current_result() is res
     assert res.reviewed is False
-    assert [n.id for n in res.nuclei] == [n.id for n in fresh.nuclei]
-    assert len(res.border_nuclei) == len(fresh.border_nuclei)
+    assert [n.id for n in res.nuclei] == [n.id for n in fresh.hosts]
+    assert len(res.border_nuclei) == len(fresh.border_hosts)
     assert res.stats.n_cells_total == fresh.stats.n_cells_total
     assert sess.config.nuclei_min_area == 500
     assert window.config is sess.config
@@ -790,11 +794,13 @@ def test_canvas_draw_detections_uses_palette_and_dashed_uncertain_ring(
     manual_uncertain.uncertain = True
     res = _make_result(tmp_path, nuclei=[n], parasites=[ama, uncertain, manual_uncertain])
     res.recompute_association(make_config())
-    monkeypatch.setattr(palette, "UNCERTAIN_RING_COLOR", (1, 2, 3))
-    monkeypatch.setattr(palette, "LABEL_INFECTED_COLOR", (4, 5, 6))
-    monkeypatch.setattr(palette, "NUCLEUS_INFECTED_2PLUS_COLOR", (7, 8, 9))
-
     canvas = window.editor.canvas
+    canvas._overlay_style = replace(
+        canvas._overlay_style,
+        uncertain_ring_color=(1, 2, 3),
+        label_infected_color=(4, 5, 6),
+        nucleus_infected_2plus_color=(7, 8, 9),
+    )
     canvas.draw_detections(res, show_overlays=True, show_links=True, show_numbers=True)
     items = canvas._overlay_items
 
@@ -869,7 +875,7 @@ def test_batch_cancel_marks_session_partial_and_preserves_results(
                 folder / f"4hpi_{i}_{ch}.tif"
             )
 
-    worker = BatchWorker(folder, make_config())
+    worker = BatchWorker(folder, make_config(), profile=TCRUZI_PROFILE, discover_fn=discover_image_sets)
     captured: list[SessionData] = []
 
     def _cancel_on_first_progress(i: int, _n: int, _sid: str) -> None:
@@ -956,7 +962,7 @@ def test_export_uses_deep_snapshot_and_cleans_up_worker(
         release.wait(3.0)
         return output_path
 
-    monkeypatch.setattr(gui_module, "export_to_excel", fake_export)
+    monkeypatch.setattr(workers_module, "export_to_excel", fake_export)
     monkeypatch.setattr(
         QFileDialog, "getSaveFileName", lambda *_a, **_k: (str(tmp_path / "out.xlsx"), "")
     )
@@ -1005,13 +1011,13 @@ def test_close_during_active_batch_cancels_and_waits(
                 folder / f"4hpi_{i}_{ch}.tif"
             )
 
-    real_analyze = pipeline_module.analyze_image_set
+    real_analyze = core_api.analyze_image_set
 
-    def slow_analyze(img_set, cfg):
+    def slow_analyze(img_set, profile, cfg=None, **kwargs):
         time.sleep(0.05)
-        return real_analyze(img_set, cfg)
+        return real_analyze(img_set, profile, cfg, **kwargs)
 
-    monkeypatch.setattr(pipeline_module, "analyze_image_set", slow_analyze)
+    monkeypatch.setattr(core_api, "analyze_image_set", slow_analyze)
     window._start_batch_folder(folder)
     worker = window._worker
     assert worker is not None
@@ -1454,7 +1460,7 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
 ):
     folder, img_set = _make_two_cell_tiffs(tmp_path, dim_extra_parasite=False)
     cfg = make_config(max_cytoplasm_distance_px=95.0)
-    res = analyze_image_set(img_set, cfg)
+    res = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     assert len(res.nuclei) == 2
     assert len(res.parasites) == 2
     sess = SessionData(root_dir=str(folder), config=cfg, results=[res])
@@ -1475,7 +1481,7 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
 
     monkeypatch.setattr(gui_module, "detect_image_stages", _boom)
     window.sp_cyto_dist.setValue(10.0)
-    window._on_apply_parameters_current()
+    window._redetect_current()
 
     assert sess.config.max_cytoplasm_distance_px == 10.0
     assert res.review_state is not None
@@ -1505,7 +1511,7 @@ def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
         parasite_core_min_intensity=45.0,
         parasite_min_peak_intensity=50.0,
     )
-    res = analyze_image_set(img_set, cfg)
+    res = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     assert len(res.nuclei) == 2
     assert len(res.parasites) == 2
     sess = SessionData(root_dir=str(folder), config=cfg, results=[res])
@@ -1526,13 +1532,14 @@ def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
     orig_detect = gui_module.detect_image_stages
 
     def _spy(*args, **kwargs):
-        calls.append((bool(kwargs.get("run_ch1")), bool(kwargs.get("run_ch2"))))
+        stages = kwargs.get("stages") or ()
+        calls.append(("host_detection" in stages, "target_detection" in stages))
         return orig_detect(*args, **kwargs)
 
     monkeypatch.setattr(gui_module, "detect_image_stages", _spy)
     window.sp_par_core.setValue(18.0)
     window.sp_par_peak.setValue(20.0)
-    window._on_apply_parameters_current()
+    window._redetect_current()
 
     assert calls == [(False, True)]
     assert [int(n.id) for n in res.nuclei] == orig_nuc_ids
@@ -1551,7 +1558,7 @@ def test_redetect_and_ch1_param_apply_preserve_locks_edits_and_undo(
 ):
     folder, img_set = _make_two_cell_tiffs(tmp_path, dim_extra_parasite=False)
     cfg = make_config()
-    res = analyze_image_set(img_set, cfg)
+    res = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     assert len(res.nuclei) == 2
     sess = SessionData(root_dir=str(folder), config=cfg, results=[res])
     window._load_session_object(sess, dirty=False)
@@ -1611,8 +1618,8 @@ def test_apply_params_across_two_images_uses_per_field_baseline(
     _, set2 = _make_pair_folder(tmp_path / "f2", name="24hpi", ch1=ch1, ch2=ch2)
 
     cfg = make_config(nuclei_min_area=420)
-    res1 = analyze_image_set(set1, cfg)
-    res2 = analyze_image_set(set2, cfg)
+    res1 = wrap_result(analyze_image_set(set1, TCRUZI_PROFILE, cfg))
+    res2 = wrap_result(analyze_image_set(set2, TCRUZI_PROFILE, cfg))
     sess = SessionData(root_dir=str(folder), config=cfg, results=[res1, res2])
     window._load_session_object(sess, dirty=False)
 
@@ -1620,8 +1627,9 @@ def test_apply_params_across_two_images_uses_per_field_baseline(
     orig_detect = gui_module.detect_image_stages
 
     def _spy(img_set, *args, **kwargs):
+        stages = kwargs.get("stages") or ()
         calls.append(
-            (img_set.sample_id, bool(kwargs.get("run_ch1")), bool(kwargs.get("run_ch2")))
+            (img_set.sample_id, "host_detection" in stages, "target_detection" in stages)
         )
         return orig_detect(img_set, *args, **kwargs)
 
@@ -1629,7 +1637,7 @@ def test_apply_params_across_two_images_uses_per_field_baseline(
 
     # Apply a CH1 parameter change on image 1.
     window.sp_nuc_min_area.setValue(500)
-    window._on_apply_parameters_current()
+    window._redetect_current()
     assert calls == [(res1.sample_id, True, False)]
 
     # Save/reload between applies: each field keeps its own applied config.
@@ -1647,14 +1655,14 @@ def test_apply_params_across_two_images_uses_per_field_baseline(
     # Switch to image 2 (still analyzed with 420) and click Apply Parameters.
     window.list_images.setCurrentRow(1)
     assert window.current_result() is res2
-    window._on_apply_parameters_current()
+    window._redetect_current()
     assert calls == [
         (res1.sample_id, True, False),
         (res2.sample_id, True, False),
     ]
 
     # Clicking Apply again on image 2 with unchanged params skips CH1/CH2.
-    window._on_apply_parameters_current()
+    window._redetect_current()
     assert len(calls) == 2
 
 
@@ -1750,8 +1758,8 @@ def test_relink_and_recalculate_use_field_config_after_reload(
 
     field_cfg = make_config(max_cytoplasm_distance_px=95.0)
     global_cfg = make_config(max_cytoplasm_distance_px=10.0)
-    res1 = analyze_image_set(set1, field_cfg)
-    res2 = analyze_image_set(set2, global_cfg)
+    res1 = wrap_result(analyze_image_set(set1, TCRUZI_PROFILE, field_cfg))
+    res2 = wrap_result(analyze_image_set(set2, TCRUZI_PROFILE, global_cfg))
     assert res1.parasites
     assert all(p.assigned_cell_id is not None for p in res1.parasites)
 

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ...core.config import ConfigSchema
-from ...core.contracts import (
+from ...core.api import (
     ChannelSpec,
     ClassSpec,
+    ConfigSchema,
     CountSpec,
     DiagnosticSpec,
     EvaluationSpec,

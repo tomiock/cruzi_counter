@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ...core.config import ConfigFieldSpec, ConfigGroupSpec, ConfigSchema, ConfigValues
+from ...core.api import ConfigFieldSpec, ConfigGroupSpec, ConfigSchema, ConfigValues
 
 CONFIG_SCHEMA = ConfigSchema(
     fields=(

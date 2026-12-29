@@ -26,6 +26,7 @@ from biocounter.core.api import (
     DatasetError,
     EvaluationError,
     HostDetectionResult,
+    InputError,
     StageDiagnostics,
     TargetClassificationResult,
     TargetDetectionResult,
@@ -185,7 +186,11 @@ def main(
             print(f"Could not read GT file {gt_path_obj}: {msg}")
         return 1
 
-    sets = discover_image_sets(data_dir_path, profile_id=profile_id)
+    try:
+        sets = discover_image_sets(data_dir_path, profile_id=profile_id)
+    except InputError as exc:
+        print(f"No image sets discovered under {data_dir_path}: {exc}")
+        return 1
     print(f"Discovered {len(sets)} total image sets under {data_dir_path}")
     if not sets:
         print(

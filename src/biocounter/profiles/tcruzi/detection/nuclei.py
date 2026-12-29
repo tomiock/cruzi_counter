@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import numpy as np
 
-from ....core.config import ConfigValues
-from ....core.detection.nuclei import (
+from ....core.api import (
+    ConfigValues,
+    HostDetectionResult,
+    InputError,
+    LoadedField,
     NucleiParams,
     estimate_background_and_illumination,
     extract_border_nuclei as _extract_border_nuclei,
     segment_nuclei as _segment_nuclei,
 )
-from ....core.errors import InputError
-from ....core.models import HostDetectionResult, LoadedField
 from ..config import DEFAULT_CONFIG
 from ..io import extract_dominant_channel
 

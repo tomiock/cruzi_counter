@@ -25,7 +25,8 @@ from biocounter.profiles.tcruzi.detection.nuclei import (
 )
 from biocounter.core.models import TargetObject
 from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
-from biocounter.pipeline import analyze_image_set, cli_main, run_batch
+from biocounter.composition.engine import main as engine_main
+from biocounter.core.api import analyze_image_set, run_batch
 from biocounter.core.storage import result_to_dict
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 from biocounter.review.session import SessionData
@@ -34,7 +35,7 @@ from biocounter.review.storage import (
     save_session,
     session_from_dict,
 )
-from tests._field_helpers import legacy_field_payload, legacy_session_payload
+from tests._field_helpers import legacy_field_payload, legacy_session_payload, wrap_result
 from biocounter.core.api import render_overlay
 from biocounter.profiles.tcruzi import ui as palette
 from biocounter.profiles.tcruzi.ui import (
@@ -216,7 +217,7 @@ def test_associate_fallback_uses_border_nuclei_blockers():
 def test_result_border_nuclei_survive_recompute_and_session_roundtrip(tmp_path: Path):
     cfg = make_config()
     img_set = _make_border_fixture(tmp_path / "data")
-    res = analyze_image_set(img_set, cfg)
+    res = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
 
     assert len(res.nuclei) == 1
     assert len(res.border_nuclei) == 1
@@ -648,7 +649,7 @@ def test_validate_image_shapes_and_pipeline_mismatch(tmp_path: Path):
     Image.fromarray(ch2).save(folder / "4hpi_1_CH2.tif")
     img_set = discover_image_sets(tmp_path)[0]
     with pytest.raises(ValueError) as ei_pipe:
-        analyze_image_set(img_set, make_config())
+        analyze_image_set(img_set, TCRUZI_PROFILE, make_config())
     pipeline_msg = str(ei_pipe.value)
     assert str(img_set.ch1_path) in pipeline_msg
     assert str(img_set.ch2_path) in pipeline_msg
@@ -664,7 +665,7 @@ def test_analyze_image_set_rejects_mismatched_ch4(tmp_path: Path):
     img_set = discover_image_sets(tmp_path)[0]
     assert img_set.ch4_path is not None
     with pytest.raises(ValueError) as ei:
-        analyze_image_set(img_set, make_config())
+        analyze_image_set(img_set, TCRUZI_PROFILE, make_config())
     msg = str(ei.value)
     assert "CH4" in msg and str(img_set.ch4_path) in msg and "(30, 41, 3)" in msg
 
@@ -708,33 +709,30 @@ def test_cli_overlays_optional_and_collision_free(tmp_path: Path, monkeypatch, c
         Image.fromarray(np.zeros((40, 60, 3), dtype=np.uint8)).save(folder / "4hpi_1_CH2.tif")
 
     monkeypatch.chdir(tmp_path)
-    out1 = tmp_path / "out1.xlsx"
-    monkeypatch.setattr(sys, "argv", ["cruzi", str(root), "-o", str(out1), "--no-images"])
-    cli_main()
+    out1 = tmp_path / "out1.json"
+    rc1 = engine_main(["analyze", str(root), "--output", str(out1)])
     capsys.readouterr()
+    assert rc1 == 0
     assert out1.exists()
     assert not (tmp_path / "visualizations" / "overlays").exists()
 
     overlays_dir = tmp_path / "ov"
-    out2 = tmp_path / "out2.xlsx"
-    monkeypatch.setattr(
-        sys,
-        "argv",
+    out2 = tmp_path / "out2.json"
+    rc2 = engine_main(
         [
-            "cruzi",
+            "analyze",
             str(root),
-            "-o",
+            "--output",
             str(out2),
-            "--no-images",
             "--overlays-dir",
             str(overlays_dir),
-        ],
+        ]
     )
-    cli_main()
     captured = capsys.readouterr()
+    assert rc2 == 0
     pngs = sorted(p.name for p in overlays_dir.glob("*.png"))
     assert len(pngs) == 2 and len(set(pngs)) == 2
-    assert "Saved 2 overlay PNGs" in captured.out
+    assert "Saved 2 overlay PNGs" in captured.err
 
 
 # ---------------------------------------------------------------------------
@@ -759,27 +757,28 @@ def test_run_batch_isolates_per_image_errors(tmp_path: Path):
     _write_blank_pair(folder, "4hpi_2", corrupt=True)
     _write_blank_pair(folder, "4hpi_3")
 
-    seen: list[tuple[str, str]] = []
+    sets = discover_image_sets(tmp_path / "data")
+    batch = run_batch(sets, TCRUZI_PROFILE)
+    assert len(batch.results) == 2
+    assert [r.image_set.sample_id for r in batch.results] == ["cond/4hpi_1", "cond/4hpi_3"]
+    assert batch.cancelled is False
+    assert len(batch.errors) == 1
+    err = batch.errors[0]
+    assert err.sample_id == "cond/4hpi_2"
+    assert isinstance(err.message, str) and err.message
 
-    def on_error(sample_id: str, exc: Exception) -> None:
-        seen.append((sample_id, type(exc).__name__))
-
-    session = run_batch(tmp_path / "data", on_error=on_error)
-    assert len(session.results) == 2
-    assert [r.sample_id for r in session.results] == ["cond/4hpi_1", "cond/4hpi_3"]
-    assert session.cancelled is False
-    assert len(session.errors) == 1
-    err_sid, err_msg = session.errors[0]
-    assert err_sid == "cond/4hpi_2"
-    assert isinstance(err_msg, str) and err_msg
-    assert len(seen) == 1 and seen[0][0] == "cond/4hpi_2"
-
+    session = SessionData(
+        root_dir=str(tmp_path / "data"),
+        config=make_config(),
+        results=[wrap_result(r) for r in batch.results],
+        errors=[(e.sample_id, f"{e.error_type}: {e.message}") for e in batch.errors],
+        cancelled=batch.cancelled,
+    )
     sess_path = tmp_path / "session.json"
     save_session(session, sess_path, TCRUZI_PROFILE)
     loaded = load_session(sess_path, TCRUZI_PROFILE)
     assert loaded.errors == session.errors
     assert loaded.cancelled is False
-
 
 def test_run_batch_cancel_preserves_partial_results(tmp_path: Path):
     folder = tmp_path / "data" / "cond"
@@ -793,22 +792,30 @@ def test_run_batch_cancel_preserves_partial_results(tmp_path: Path):
         return checks["n"] > 1  # allow first image, cancel before second
 
     progress: list[tuple[int, int, str]] = []
-    session = run_batch(
-        tmp_path / "data",
-        progress_cb=lambda i, n, sid: progress.append((i, n, sid)),
+    sets = discover_image_sets(tmp_path / "data")
+    batch = run_batch(
+        sets,
+        TCRUZI_PROFILE,
+        progress_cb=lambda p: progress.append((p.done, p.total, p.sample_id)),
         cancel_check=cancel_check,
     )
-    assert session.cancelled is True
-    assert len(session.results) == 1
+    assert batch.cancelled is True
+    assert len(batch.results) == 1
     assert len(progress) == 1
-    assert session.errors == []
+    assert batch.errors == []
 
+    session = SessionData(
+        root_dir=str(tmp_path / "data"),
+        config=make_config(),
+        results=[wrap_result(r) for r in batch.results],
+        errors=[(e.sample_id, f"{e.error_type}: {e.message}") for e in batch.errors],
+        cancelled=batch.cancelled,
+    )
     sess_path = tmp_path / "cancelled.json"
     save_session(session, sess_path, TCRUZI_PROFILE)
     loaded = load_session(sess_path, TCRUZI_PROFILE)
     assert loaded.cancelled is True
     assert loaded.errors == []
-
 
 # ---------------------------------------------------------------------------
 # Ticket 18: session validation and config typo detection

@@ -28,6 +28,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_ROOT = REPO_ROOT / "src" / "biocounter"
 CORE_ROOT = SRC_ROOT / "core"
 REVIEW_ROOT = SRC_ROOT / "review"
+UI_ROOT = SRC_ROOT / "ui"
+PROFILES_ROOT = SRC_ROOT / "profiles"
+COMPOSITION_ROOT = SRC_ROOT / "composition"
+QT_GUI_ENTRYPOINT = Path("composition") / "gui.py"
 
 IGNORED_DIRS = {
     ".git",
@@ -40,12 +44,6 @@ IGNORED_DIRS = {
     "build",
     "dist",
 }
-QT_ALLOWED_MODULES = {
-    "gui.py",
-    "review_editor.py",
-    "review_canvas.py",
-    "radial_menu.py",
-}
 QT_PREFIXES = ("PySide6", "PyQt5", "PyQt6")
 TC_RUZI_VOCABULARY = re.compile(
     r"(?i)(?:"
@@ -57,6 +55,7 @@ TC_RUZI_VOCABULARY = re.compile(
     r")"
 )
 REQUIRED_CORE_API = {
+    "AssociationParams",
     "AssociationResult",
     "BatchProgress",
     "BatchResult",
@@ -83,6 +82,7 @@ REQUIRED_CORE_API = {
     "InputError",
     "LoadedField",
     "MetadataFieldSpec",
+    "NucleiParams",
     "Profile",
     "ProfileContractError",
     "Provenance",
@@ -92,22 +92,41 @@ REQUIRED_CORE_API = {
     "StageSpec",
     "Strategies",
     "TargetClassificationResult",
+    "TargetDetectionParams",
     "TargetDetectionResult",
     "TargetDetector",
     "TargetObject",
     "TargetClassifier",
     "analyze_image_set",
+    "associate",
+    "build_dataset",
     "changed_stages",
     "compact_polygon",
     "detect_image_stages",
+    "detect_targets",
+    "distance_to_host_boundary",
+    "effective_border_state",
+    "effective_max_distance",
     "estimate_background_and_illumination",
+    "extract_border_nuclei",
+    "field_scale",
     "load_config_file",
+    "load_ground_truth",
     "load_rgb_image",
     "make_merged_rgb",
+    "open_dataset",
+    "pack_label_map",
     "rasterize_nuclei_labels",
     "read_microscope_metadata",
+    "render_overlay",
+    "result_from_dict",
+    "result_to_dict",
+    "run_benchmark",
     "run_batch",
     "save_config_file",
+    "segment_nuclei",
+    "unpack_label_map",
+    "validate_dataset",
     "validate_image_shapes",
 }
 LEGACY_FLAT_MODULES = (
@@ -121,6 +140,11 @@ LEGACY_FLAT_MODULES = (
     "biocounter.palette",
     "biocounter.review_state",
     "biocounter.nuclear_review",
+    "biocounter.gui",
+    "biocounter.pipeline",
+    "biocounter.review_editor",
+    "biocounter.review_canvas",
+    "biocounter.radial_menu",
 )
 LEGACY_PUBLIC_NAMES = (
     "DetectionConfig",
@@ -158,9 +182,10 @@ def _resolved_imports(path: Path, src_root: Path = SRC_ROOT) -> list[str]:
     parts = list(relative.parts)
     if parts[-1] == "__init__":
         parts.pop()
-    package_parts = ["biocounter", *(
-        parts if path.name == "__init__.py" else parts[:-1]
-    )]
+    package_parts = [
+        "biocounter",
+        *(parts if path.name == "__init__.py" else parts[:-1]),
+    ]
     package = ".".join(package_parts)
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     modules: list[str] = []
@@ -181,38 +206,91 @@ def _resolved_imports(path: Path, src_root: Path = SRC_ROOT) -> list[str]:
     return modules
 
 
-def _core_disallowed_imports(
+def _layer_disallowed_imports(
     path: Path, src_root: Path = SRC_ROOT
 ) -> list[str]:
+    relative = path.relative_to(src_root)
+    layer = relative.parts[0] if relative.parts else ""
     violations: list[str] = []
     for module in _resolved_imports(path, src_root):
         if not module:
             continue
-        if module.startswith(QT_PREFIXES):
-            violations.append(module)
-        elif module.startswith("biocounter") and not (
-            module == "biocounter.core" or module.startswith("biocounter.core.")
-        ):
-            violations.append(module)
+        if layer == "core":
+            if module.startswith(QT_PREFIXES) or (
+                module.startswith("biocounter")
+                and not (module == "biocounter.core" or module.startswith("biocounter.core."))
+            ):
+                violations.append(module)
+        elif layer == "review":
+            if module.startswith(QT_PREFIXES) or module.startswith(
+                ("biocounter.ui", "biocounter.profiles", "biocounter.composition")
+            ):
+                violations.append(module)
+            elif module.startswith("biocounter.core") and module not in {
+                "biocounter.core.api",
+                "biocounter.core.contracts",
+            }:
+                violations.append(module)
+        elif layer == "ui":
+            if module.startswith(("biocounter.profiles", "biocounter.composition")):
+                violations.append(module)
+            elif module.startswith("biocounter.core") and module != "biocounter.core.api":
+                violations.append(module)
+            elif module.startswith("biocounter.review") and module != "biocounter.review.api":
+                violations.append(module)
+        elif layer == "profiles":
+            if module.startswith(QT_PREFIXES) or module.startswith(
+                ("biocounter.ui", "biocounter.composition", "openpyxl")
+            ):
+                violations.append(module)
+            elif module.startswith("biocounter.core") and module not in {
+                "biocounter.core.api",
+                "biocounter.core.contracts",
+            }:
+                violations.append(module)
+            elif module.startswith("biocounter.review") and module not in {
+                "biocounter.review.api",
+                "biocounter.review.contracts",
+            }:
+                violations.append(module)
+        elif layer == "composition":
+            if path.name == "engine.py" and (
+                module.startswith(QT_PREFIXES) or module.startswith("biocounter.ui")
+            ):
+                violations.append(module)
+            elif module.startswith("biocounter.core") and module != "biocounter.core.api":
+                violations.append(module)
+            elif module.startswith("biocounter.review") and module != "biocounter.review.api":
+                violations.append(module)
+            elif module.startswith("biocounter.ui") and module not in {
+                "biocounter.ui.gui",
+                "biocounter.ui",
+            }:
+                violations.append(module)
+            elif module.startswith(QT_PREFIXES) and relative != QT_GUI_ENTRYPOINT:
+                violations.append(module)
     return violations
+
+
+def _core_disallowed_imports(
+    path: Path, src_root: Path = SRC_ROOT
+) -> list[str]:
+    return _layer_disallowed_imports(path, src_root)
 
 
 def _review_disallowed_imports(
     path: Path, src_root: Path = SRC_ROOT
 ) -> list[str]:
-    violations: list[str] = []
-    for module in _resolved_imports(path, src_root):
-        if not module:
-            continue
-        if module.startswith(QT_PREFIXES):
-            violations.append(module)
-        elif module.startswith(
-            ("biocounter.ui", "biocounter.profiles", "biocounter.composition")
-        ):
-            violations.append(module)
-        elif module.startswith("biocounter.core") and module != "biocounter.core.api":
-            violations.append(module)
-    return violations
+    return _layer_disallowed_imports(path, src_root)
+
+
+def test_no_unexpected_top_level_modules() -> None:
+    unexpected = sorted(
+        path.name
+        for path in SRC_ROOT.glob("*.py")
+        if path.name != "__init__.py"
+    )
+    assert unexpected == []
 
 
 def test_no_legacy_cruzi_counter_imports() -> None:
@@ -228,7 +306,7 @@ def test_qt_imports_stay_in_ui_modules() -> None:
     violations: list[str] = []
     for path in _iter_python_files(SRC_ROOT):
         relative = path.relative_to(SRC_ROOT)
-        if len(relative.parts) == 1 and relative.name in QT_ALLOWED_MODULES:
+        if relative.parts[0] == "ui" or relative == QT_GUI_ENTRYPOINT:
             continue
         for module in _imported_modules(path):
             if module.startswith(QT_PREFIXES):
@@ -291,6 +369,56 @@ def test_review_has_no_tcruzi_vocabulary() -> None:
     assert violations == []
 
 
+def test_ui_does_not_import_profiles_composition_or_core_review_internals() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(UI_ROOT):
+        for module in _layer_disallowed_imports(path):
+            violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert violations == []
+
+
+def test_ui_has_no_tcruzi_vocabulary() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(UI_ROOT):
+        text = path.read_text(encoding="utf-8")
+        for match in TC_RUZI_VOCABULARY.finditer(text):
+            violations.append(
+                f"{path.relative_to(REPO_ROOT)} contains forbidden token "
+                f"{match.group(0)!r}"
+            )
+    assert violations == []
+
+
+def test_profiles_tcruzi_does_not_import_qt_ui_openpyxl_composition_or_core_internals() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(PROFILES_ROOT):
+        for module in _layer_disallowed_imports(path):
+            violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert violations == []
+
+
+def test_composition_engine_has_no_ui_or_qt_imports() -> None:
+    path = COMPOSITION_ROOT / "engine.py"
+    violations = [
+        module
+        for module in _resolved_imports(path)
+        if module.startswith(QT_PREFIXES) or module.startswith("biocounter.ui")
+    ]
+    assert violations == []
+
+
+def test_composition_is_the_only_importer_of_concrete_profiles() -> None:
+    violations: list[str] = []
+    for path in _iter_python_files(SRC_ROOT):
+        relative = path.relative_to(SRC_ROOT)
+        if relative.parts[0] in {"profiles", "composition"}:
+            continue
+        for module in _resolved_imports(path):
+            if module.startswith("biocounter.profiles"):
+                violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
+    assert violations == []
+
+
 def test_core_does_not_import_openpyxl() -> None:
     violations: list[str] = []
     for path in _iter_python_files(CORE_ROOT):
@@ -326,6 +454,23 @@ def test_wrappers_import_only_public_apis() -> None:
             if module.startswith("biocounter") and module not in allowed_biocounter_modules:
                 violations.append(f"{path.relative_to(REPO_ROOT)} imports {module}")
     assert violations == []
+
+
+def test_final_entrypoints_point_to_composition_roots() -> None:
+    launcher_tree = ast.parse(
+        (REPO_ROOT / "launcher.py").read_text(encoding="utf-8"),
+        filename="launcher.py",
+    )
+    launcher_modules = {
+        node.module
+        for node in ast.walk(launcher_tree)
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module
+    }
+    assert launcher_modules
+    assert all(module == "biocounter.composition.gui" for module in launcher_modules)
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'biocounter = "biocounter.composition.gui:main"' in pyproject
+    assert 'biocounter-engine = "biocounter.composition.engine:main"' in pyproject
 
 
 def test_core_overlay_requires_injected_style_and_labels() -> None:

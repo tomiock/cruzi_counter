@@ -8,15 +8,16 @@ from pathlib import Path
 import re
 from typing import Any, Mapping
 
-from ...core.data import (
+from ...core.api import (
+    GTQuality,
     LAYOUT_NAME,
     SCHEMA_VERSION,
     DatasetDraft,
+    DatasetError,
     DatasetException,
     DatasetManifest,
     FieldDraft,
     FileIntegrity,
-    GTQuality,
     ImageFileSpec,
     SolutionDraft,
     SolutionRecord,
@@ -26,7 +27,6 @@ from ...core.data import (
     resolve_layout,
     sha256_file,
 )
-from ...core.errors import DatasetError
 from .evaluation import LEGACY_GT_KEYS
 
 _CHANNEL_RE = re.compile(r"^(?P<prefix>.+?)_(?P<channel>CH[12])\.tif{1,2}$", re.IGNORECASE)

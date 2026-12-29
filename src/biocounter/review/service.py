@@ -221,6 +221,9 @@ class ReviewService:
 
     # ---------------------------------------------------------------- undo
 
+    def reset_undo(self) -> None:
+        self._undo_stacks.clear()
+
     def _push_undo(self, field_obj: ReviewedField, snapshot: dict[str, Any]) -> None:
         stack = self._undo_stacks.setdefault(id(field_obj), [])
         stack.append(snapshot)

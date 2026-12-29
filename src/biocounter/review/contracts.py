@@ -69,11 +69,99 @@ class OverlaySpec:
 
 
 @dataclass(frozen=True)
+class UiClassStyle:
+    """Profile-owned visual and interaction metadata for one target class."""
+
+    label: str
+    plural: str = ""
+    short_label: str = ""
+    color: tuple[int, int, int] = (255, 255, 255)
+    alpha: int = 255
+    hit_radius: float = 8.0
+    glyph: str = ""
+    add_shortcut: str = ""
+    add_label: str = ""
+    add_hint: str = ""
+    ring_slot: int = 0
+
+
+@dataclass(frozen=True)
+class UiToolLabel:
+    """Display label and optional status hint for one review tool or command."""
+
+    label: str
+    hint: str = ""
+
+
+@dataclass(frozen=True)
+class UiCanvasPalette:
+    """Pure RGBA state colors used by the interactive review canvas."""
+
+    select: tuple[int, int, int, int] = (80, 240, 255, 255)
+    lasso: tuple[int, int, int, int] = (80, 240, 255, 240)
+    group_highlight: tuple[int, int, int, int] = (112, 236, 255, 235)
+    discarded: tuple[int, int, int, int] = (135, 145, 155, 150)
+    excluded: tuple[int, int, int, int] = (255, 170, 60, 235)
+    border_out: tuple[int, int, int, int] = (120, 235, 170, 235)
+    territory: tuple[int, int, int, int] = (190, 130, 255, 235)
+    territory_repair: tuple[int, int, int, int] = (255, 166, 76, 240)
+    raw_contour: tuple[int, int, int, int] = (255, 255, 255, 170)
+    review: tuple[int, int, int, int] = (255, 198, 92, 240)
+    review_label: tuple[int, int, int, int] = (255, 214, 130, 255)
+
+
+@dataclass(frozen=True)
+class UiRadialSpec:
+    """SVG glyphs, badges, slot order and shortcuts for the radial menu."""
+
+    glyphs: Mapping[str, str] = field(default_factory=dict)
+    badges: Mapping[str, str] = field(default_factory=dict)
+    ring_slots: Mapping[str, int] = field(default_factory=dict)
+    hover_shortcuts: Mapping[str, str] = field(default_factory=dict)
+    slots: int = 8
+
+
+@dataclass(frozen=True)
+class UiStatRow:
+    """Profile-owned sidebar statistic row descriptor."""
+
+    attr: str
+    label: str
+    count_id: str
+    group: str = ""
+    format_template: str = "{}"
+    source: str = "count"
+    style: str = ""
+
+
+@dataclass(frozen=True)
 class UiMetadata:
     """Profile-owned presentation values consumed by review export/UI."""
 
     overlay: OverlaySpec
     branding: Mapping[str, str] = field(default_factory=dict)
+    classes: Mapping[str, UiClassStyle] = field(default_factory=dict)
+    canvas_palette: UiCanvasPalette = field(default_factory=UiCanvasPalette)
+    radial: UiRadialSpec = field(default_factory=UiRadialSpec)
+    tool_labels: Mapping[str, UiToolLabel] = field(default_factory=dict)
+    armed_labels: Mapping[str, UiToolLabel] = field(default_factory=dict)
+    channel_labels: Mapping[str, str] = field(default_factory=dict)
+    channel_keys: tuple[tuple[str, str], ...] = ()
+    # Maps visual channel scope name to role: "host", "target", or "combined".
+    channel_roles: Mapping[str, str] = field(default_factory=dict)
+    parameter_widget_names: Mapping[str, str] = field(default_factory=dict)
+    host_label: str = "Host"
+    target_label: str = "Target"
+    host_ref: str = "host"
+    target_ref: str = "target"
+    sidebar_labels: Mapping[str, str] = field(default_factory=dict)
+    stats_rows: tuple[UiStatRow, ...] = ()
+    provenance_text: str = ""
+    hint_text: str = ""
+    hint_details: str = ""
+    uncertain_hit_radius: float = 0.0
+    format_list_row: Optional[Callable[[Any], str]] = None
+    format_list_tooltip: Optional[Callable[[Any], str]] = None
 
 
 @dataclass(frozen=True)

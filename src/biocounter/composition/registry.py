@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from ..core.contracts import Profile
-from ..core.data import DataAdapter, LegacyDataCodec
-from ..core.errors import ProfileContractError
+from ..core.api import (
+    DataAdapter,
+    DatasetError,
+    ImageSet,
+    InputError,
+    LegacyDataCodec,
+    Profile,
+    ProfileContractError,
+    open_dataset,
+)
 from ..profiles.tcruzi.data import TCRUZI_DATA_ADAPTERS, TCRUZI_LEGACY_CODEC
 from ..profiles.tcruzi.evaluation import (
     render_benchmark_visuals as _tcruzi_render_benchmark_visuals,
@@ -67,15 +75,90 @@ def get_legacy_codec(profile_id: str | None = None) -> LegacyDataCodec:
         ) from exc
 
 
-def discover_image_sets(root_dir: Any, *, profile_id: str | None = None) -> list[Any]:
+def image_set_from_channels(
+    ch1: str | Path,
+    ch2: str | Path,
+    *,
+    ch4: str | Path | None = None,
+    sample_id: str | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    profile_id: str | None = None,
+) -> ImageSet:
+    """Build an ImageSet from explicit channel file paths without scanning a folder."""
     resolved = _resolve_profile_id(profile_id)
     get_profile(resolved)
+    ch1_path = Path(ch1)
+    ch2_path = Path(ch2)
+    ch4_path = Path(ch4) if ch4 is not None else None
+    for label, path in (("ch1", ch1_path), ("ch2", ch2_path), ("ch4", ch4_path)):
+        if path is not None and not path.is_file():
+            raise InputError(f"Channel file for --{label} does not exist: {path}")
+    channels: dict[str, Path] = {"ch1": ch1_path, "ch2": ch2_path}
+    if ch4_path is not None:
+        channels["ch4"] = ch4_path
+    meta = dict(metadata) if metadata is not None else {}
+    if sample_id is None or not str(sample_id).strip():
+        name = ch1_path.name
+        for suffix in ("_CH1.tif", "_CH1.tiff", "_ch1.tif", "_ch1.tiff"):
+            if name.endswith(suffix):
+                derived = name[: -len(suffix)]
+                break
+        else:
+            derived = ch1_path.stem
+        sample_id = derived or ch1_path.stem
+    return ImageSet(sample_id=str(sample_id), channels=channels, metadata=meta)
+
+
+def _discover_standardized_dataset(
+    root: Path, profile: Profile, profile_id: str
+) -> list[ImageSet]:
+    legacy_codec = LEGACY_CODECS.get(profile_id)
+    try:
+        dataset = open_dataset(root, profile=profile, legacy_codec=legacy_codec)
+    except (DatasetError, OSError, ValueError) as exc:
+        raise InputError(f"Invalid standardized dataset at {root}: {exc}") from exc
+    image_sets: list[ImageSet] = []
+    for field in dataset.iter_fields():
+        channels: dict[str, Path] = {}
+        for img in field.images:
+            if img.path is not None:
+                channels[str(img.channel_id)] = Path(img.path)
+        if channels:
+            image_sets.append(
+                ImageSet(
+                    sample_id=str(field.sample_id),
+                    channels=channels,
+                    metadata=dict(field.metadata),
+                )
+            )
+    return image_sets
+
+
+def discover_image_sets(
+    root_dir: Any,
+    *,
+    profile_id: str | None = None,
+    input_format: str = "auto",
+) -> list[Any]:
+    resolved = _resolve_profile_id(profile_id)
+    profile = get_profile(resolved)
+    if input_format not in ("auto", "standardized", "folder"):
+        raise InputError(
+            f"Unsupported input_format {input_format!r}; expected 'auto', 'standardized', or 'folder'"
+        )
+    root = Path(root_dir)
+    if not root.is_dir():
+        raise InputError(f"Input directory does not exist: {root}")
+    if input_format == "standardized" or (
+        input_format == "auto" and (root / "manifest.json").is_file()
+    ):
+        return _discover_standardized_dataset(root, profile, resolved)
     discoverer = DISCOVERERS.get(resolved)
     if discoverer is None:
         raise ProfileContractError(
             f"No image-set discovery registered for profile {resolved!r}"
         )
-    return list(discoverer(root_dir))
+    return list(discoverer(root))
 
 
 def render_benchmark_visuals(

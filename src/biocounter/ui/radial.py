@@ -1,15 +1,15 @@
 """Circular radial action menu for field review.
 
-    RadialMenu(parent, anchor, actions, dismiss, *, center_label=..., targets=(), hint='')
+    RadialMenu(parent, anchor, actions, dismiss, *, ui_metadata, center_label=..., targets=(), hint='')
 
-``actions``/``targets`` are ``(object_name, label, callback)`` tuples; menu is a child of ``parent`` (canvas viewport), disc centred on ``anchor`` (parent coords), clamped inside ``parent.rect()``. Destructive actions and selection-recalculate/area-redetect actions go to an outer orbit below the disc; parasite classes stay adjacent at ring top. Targets are explicit overlap pills above the disc, first = proposed; ``dismiss`` runs once before closing without an action and before any action/target callback so canvas clears menu state first. Plain round QPushButton stylesheet buttons with SVG icons; labels tooltip/accessibility only; NoFocus + WA_ShowWithoutActivating keeps canvas focus. Ring buttons expose ``iconKind`` and lock ``lockState`` ("locked"/"unlocked"); centre/hint QLabels ``review_radial_center`` / ``review_radial_hint``. Mouse hover uses one in-window label ``review_radial_hover_label`` (native QToolTips are swallowed) and ``hover_at(parent_pos)`` / ``activate_at(parent_pos)`` mirror it for forwarded parent-coordinate gestures.
+``actions``/``targets`` are ``(object_name, label, callback)`` tuples; menu is a child of ``parent`` (canvas viewport), disc centred on ``anchor`` (parent coords), clamped inside ``parent.rect()``. Destructive actions and selection-recalculate/area-redetect actions go to an outer orbit below the disc; target classes stay adjacent at ring top. Targets are explicit overlap pills above the disc, first = proposed; ``dismiss`` runs once before closing without an action and before any action/target callback so canvas clears menu state first. Plain round QPushButton stylesheet buttons with SVG icons; labels tooltip/accessibility only; NoFocus + WA_ShowWithoutActivating keeps canvas focus. Ring buttons expose ``iconKind`` and lock ``lockState`` ("locked"/"unlocked"); centre/hint QLabels ``review_radial_center`` / ``review_radial_hint``. Mouse hover uses one in-window label ``review_radial_hover_label`` (native QToolTips are swallowed) and ``hover_at(parent_pos)`` / ``activate_at(parent_pos)`` mirror it for forwarded parent-coordinate gestures.
 """
 
 from __future__ import annotations
 
 import html
 import math
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
@@ -18,12 +18,14 @@ from PySide6.QtGui import (
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel, QPushButton, QToolTip, QWidget
 
+from ..review.api import UiMetadata, UiRadialSpec
+
 Action = tuple[str, str, Callable[[], None]]
 
 _RING_BTN_D, _MIN_RING_R, _DISC_PAD = 42.0, 88.0, 6.0
 _DELETE_GAP, _MARGIN, _TARGET_H, _TARGET_GAP = 9.0, 4.0, 25.0, 8.0
 _SECTOR_GAP_DEG = 3.0
-_SECTOR_HALF = math.radians(180.0 / 8.0 - _SECTOR_GAP_DEG / 2.0)
+_DOT_GLYPH = '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/>'
 
 _STYLE = """
 #review_radial_menu QPushButton[role="ring"] { background: rgba(27,40,53,238); border: 1px solid rgba(96,136,162,228); border-radius: {R}px; padding: 0px; }
@@ -41,41 +43,9 @@ _STYLE = """
 #review_radial_hover_label { background: rgba(14,20,28,248); color: #eaf7ff; border: 1px solid rgba(120,186,218,220); border-radius: 4px; padding: 2px 6px; font-size: 11px; }
 """
 
-_GLYPHS = {
-    "amastigote": '<circle cx="11.1" cy="12.5" r="5.3"/><circle cx="11.1" cy="12.5" r="1.35" fill="{c}" stroke="none"/>',
-    "trypomastigote": (
-        '<path d="M3.3 14.5C4.8 10.1 8.7 8.6 12.8 10.1C14.3 10.7 14.6 12 13.3 12.9'
-        'C9.6 15.3 6.1 16.3 3.3 14.5Z"/>'
-        '<circle cx="8.5" cy="12.6" r="1.25" fill="{c}" stroke="none"/>'
-        '<path d="M13.3 12.9C15.9 11.8 16.3 16.9 18.7 18S21.8 18 22 15.3"/>'
-    ),
-    "extracellular": '<path d="M4.2 4.4C9.3 5.4 11.2 8.2 10.6 12C11.2 15.8 9.3 18.6 4.2 19.6"/><circle cx="17.4" cy="12" r="3.7"/><circle cx="17.4" cy="12" r="1.1" fill="{c}" stroke="none"/>',
-    "nucleus": '<circle cx="12" cy="12" r="7.4"/><circle cx="12" cy="12" r="2.9" fill="{c}" stroke="none"/>',
-    "territory": '<polygon points="4.6,8.6 10,4.4 19,7.2 18.4,16.6 9.6,19.4 4.4,14.4" fill="{c}" fill-opacity="0.2"/><circle cx="11.8" cy="12" r="1.5" fill="{c}" stroke="none"/>',
-    "contour": '<polygon points="5,7 13,4.4 19.6,10 17,18.6 8,19.6 4.4,12.6"/><circle cx="5" cy="7" r="1.7" fill="{c}" stroke="none"/><circle cx="19.6" cy="10" r="1.7" fill="{c}" stroke="none"/><circle cx="8" cy="19.6" r="1.7" fill="{c}" stroke="none"/>',
-    "fit": '<path d="M4.2 9.4V4.2H9.4M14.6 4.2H19.8V9.4M19.8 14.6V19.8H14.6M9.4 19.8H4.2V14.6"/><circle cx="12" cy="12" r="1.6" fill="{c}" stroke="none"/>',
-    "exclude": '<circle cx="12" cy="12" r="7.6"/><path d="M6.8 17.2L17.2 6.8"/>',
-    "discard": '<path d="M4.6 10.6V19.4H19.4V10.6M12 4.2V13.6M8.4 10.2L12 13.8L15.6 10.2M4.6 10.6H7.6M16.4 10.6H19.4"/>',
-    "restore": '<path d="M18.8 9.4A7 7 0 1 0 18.6 15"/><path d="M15.4 6.2L18.8 9.4L15.2 12.4"/>',
-    "lock_closed": '<rect x="6.4" y="10.6" width="11.2" height="9" rx="2"/><path d="M9 10.6C9 5.4 15 5.4 15 10.6"/><circle cx="12" cy="14.2" r="1.3" fill="{c}" stroke="none"/><path d="M12 15.3V17.4"/>',
-    "lock_open": '<rect x="6.4" y="10.6" width="11.2" height="9" rx="2"/><path d="M9 10.6V8.6C9 4.6 14.2 4.2 15.4 7.4"/><circle cx="12" cy="14.2" r="1.3" fill="{c}" stroke="none"/><path d="M12 15.3V17.4"/>',
-    "delete": '<path d="M5 7.2H19M9.4 7.2V4.6H14.6V7.2M6.8 7.2L7.9 20H16.1L17.2 7.2M10.4 10.2L10.9 17.4M13.6 10.2L13.1 17.4"/>',
-    "delete_territory": '<polygon points="4.6,8.6 10,4.4 19,7.2 18.4,16.6 9.6,19.4 4.4,14.4"/><path d="M8.2 12H15.8"/>',
-    "move": '<path d="M12 4.2V19.8M4.2 12H19.8M9.6 6.8L12 4.2L14.4 6.8M9.6 17.2L12 19.8L14.4 17.2M6.8 9.6L4.2 12L6.8 14.4M17.2 9.6L19.8 12L17.2 14.4"/>',
-    "assign": '<g transform="rotate(-35 12 12)"><rect x="1.8" y="8.8" width="12.2" height="6.4" rx="3.2"/><rect x="10" y="8.8" width="12.2" height="6.4" rx="3.2"/></g>',
-    "unassign": '<g transform="rotate(-35 12 12)"><rect x="1.6" y="8.8" width="8.2" height="6.4" rx="3.2"/><rect x="14.2" y="8.8" width="8.2" height="6.4" rx="3.2"/></g><path d="M5.2 18.8L18.8 5.2"/>',
-    "next_target": '<circle cx="12" cy="12" r="7.4"/><circle cx="12" cy="12" r="2.6" fill="{c}" stroke="none"/><path d="M12 2.6V6M12 18V21.4M2.6 12H6M18 12H21.4"/>',
-    "recalculate": '<path d="M19 8.4A7.6 7.6 0 1 0 19.4 15"/><path d="M19.2 4.4V8.8H14.8"/>',
-    "redetect": '<path d="M4.4 9.2V4.4H9.2M14.8 4.4H19.6V9.2M19.6 14.8V19.6H14.8M9.2 19.6H4.4V14.8"/><circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/>',
-    "dot": '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2" fill="{c}" stroke="none"/>',
-}
-_BADGES = {
-    "add": '<circle cx="18.6" cy="5.4" r="4.7" fill="#16222e" stroke="none"/><path d="M16.3 5.4H20.9M18.6 3.1V7.7" stroke="#74e8ff" stroke-width="1.9"/>',
-    "swap": '<circle cx="18.6" cy="5.4" r="4.7" fill="#16222e" stroke="none"/><path d="M16.4 4H19.9L18.9 2.9M20.8 6.8H17.3L18.3 7.9" stroke="#ffd080" stroke-width="1.7"/>',
-}
 
 
-def _icon_spec(name: str, label: str) -> tuple[str, str | None]:
+def _icon_spec(name: str, label: str, radial: UiRadialSpec | None = None) -> tuple[str, str | None]:
     """Map a stable action identifier to (glyph_kind, optional_badge)."""
     command = name.removeprefix("review_radial_")
     if command in ("delete", "delete_territory"):
@@ -104,16 +74,25 @@ def _icon_spec(name: str, label: str) -> tuple[str, str | None]:
         badge, command = "swap", command.removeprefix("reclassify_")
     elif command.startswith("add_"):
         badge, command = "add", command.removeprefix("add_")
-    if command in ("trypomastigote", "extracellular", "amastigote", "nucleus"):
+    glyphs = radial.glyphs if radial is not None else {}
+    if command in glyphs or command == "nucleus":
         return (command, badge)
     return ("dot", None)
 
 
-def _make_icon(kind: str, badge: str | None, danger: bool = False) -> QIcon:
+def _make_icon(
+    kind: str,
+    badge: str | None,
+    danger: bool = False,
+    *,
+    radial: UiRadialSpec | None = None,
+) -> QIcon:
     color = "#f8b4ae" if danger else "#d6ebf8"
-    body = _GLYPHS.get(kind, _GLYPHS["dot"]).replace("{c}", color)
-    if badge in _BADGES:
-        body += _BADGES[badge]
+    glyphs = radial.glyphs if radial is not None else {}
+    badges = radial.badges if radial is not None else {}
+    body = glyphs.get(kind, glyphs.get("dot", _DOT_GLYPH)).replace("{c}", color)
+    if badge and badge in badges:
+        body += badges[badge]
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
         f'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
@@ -140,45 +119,24 @@ def _target_widths(labels: Sequence[str], max_total: float) -> list[float]:
     return widths
 
 
-_SLOTS = 8
 _DELETE_ACTIONS = {"review_radial_delete", "review_radial_delete_territory"}
 _OUTER_ACTIONS = _DELETE_ACTIONS | {
     "review_radial_recalculate_selection", "review_radial_redetect_area",
 }
-_RING_SLOT = {
-    # Clockwise from north. Absent actions always leave a gap.
-    "amastigote": 0, "trypomastigote": 1, "extracellular": 2,
-    "unassign": 3, "exclude": 3,
-    "assign": 4, "draw_territory": 4, "fit": 4,
-    "contour": 5, "draw_nucleus": 5, "move_parasite": 5,
-    "lock": 6, "discard": 7,
-}
-
-
-def _ring_slot(name: str) -> int:
+def _ring_slot(name: str, ring_slots: Mapping[str, int]) -> int:
     command = name.removeprefix("review_radial_")
     if command.startswith(("add_", "reclassify_")):
-        command = command.rsplit("_", 1)[-1]
-    return _RING_SLOT[command]
+        command = command.removeprefix("add_").removeprefix("reclassify_")
+    return ring_slots[command]
 
 
-_HOVER_SHORTCUTS = {
-    "fit": "F", "contour": "N", "draw_nucleus": "N",
-    "exclude": "E", "discard": "D", "lock": "K",
-    "assign": "A", "unassign": "Shift+A", "delete": "Del",
-    "add_amastigote": "4", "add_trypomastigote": "5", "add_extracellular": "6",
-    "reclassify_amastigote": "4", "reclassify_trypomastigote": "5",
-    "reclassify_extracellular": "6",
-}
-
-
-def _hover_markup(button: QPushButton) -> str:
+def _hover_markup(button: QPushButton, hover_shortcuts: Mapping[str, str]) -> str:
     text = str(button.property("label") or button.toolTip() or button.accessibleName() or "")
     if not text:
         return ""
     name = button.objectName()
     prefix = "review_radial_"
-    key = _HOVER_SHORTCUTS.get(name.removeprefix(prefix)) if name.startswith(prefix) else None
+    key = hover_shortcuts.get(name.removeprefix(prefix)) if name.startswith(prefix) else None
     if key is None:
         return html.escape(text)
     index = text.lower().find(key.lower())
@@ -267,8 +225,8 @@ class RadialMenu(QWidget):
     """Circular radial popup; see module docstring for the constructor contract."""
 
     def __init__(self, parent: QWidget, anchor: QPoint, actions: Sequence[Action],
-                 dismiss: Callable[[], None], *, center_label: str,
-                 targets: Sequence[Action] = (), hint: str = "") -> None:
+                 dismiss: Callable[[], None], *, ui_metadata: UiMetadata,
+                 center_label: str, targets: Sequence[Action] = (), hint: str = "") -> None:
         super().__init__(parent)
         self.setObjectName("review_radial_menu")
         for attribute, value in (
@@ -277,6 +235,10 @@ class RadialMenu(QWidget):
         ):
             self.setAttribute(attribute, value)
         self.setFocusPolicy(Qt.NoFocus)
+        self._ui_metadata = ui_metadata
+        self._radial = ui_metadata.radial
+        self._slots = max(1, int(self._radial.slots))
+        self._sector_half = math.radians(180.0 / self._slots - _SECTOR_GAP_DEG / 2.0)
         self._dismiss_callback, self._dismissed = dismiss, False
         self._center_text, self._hint_text = str(center_label), str(hint or "")
         self.buttons: dict[str, QPushButton] = {}
@@ -295,7 +257,7 @@ class RadialMenu(QWidget):
             if action[0] in _OUTER_ACTIONS:
                 outer.append(action)
             else:
-                ring.append((_ring_slot(action[0]), action))
+                ring.append((_ring_slot(action[0], self._radial.ring_slots), action))
         self._ring_slots = ring
         self._outer_actions, self._targets = outer, list(targets or ())
         self._build(anchor)
@@ -401,7 +363,7 @@ class RadialMenu(QWidget):
         container = label.parentWidget() if label is not None else None
         if label is None or container is None:
             return
-        text = _hover_markup(button)
+        text = _hover_markup(button, self._radial.hover_shortcuts)
         if not text:
             self._hide_hover_label()
             return
@@ -437,7 +399,7 @@ class RadialMenu(QWidget):
         fixed = not chooser
         ring_r = _MIN_RING_R * scale
         if fixed:  # fixed eight-slot compass ring: radius independent of action count
-            ring_r = max(ring_r, (btn_d + 10.0 * scale) / (2.0 * math.sin(math.pi / _SLOTS)))
+            ring_r = max(ring_r, (btn_d + 10.0 * scale) / (2.0 * math.sin(math.pi / self._slots)))
         disc_r = ring_r + btn_r + _DISC_PAD * scale
         center_r = min(27.0, max(18.0, 26.0 * scale))
         if chooser:
@@ -446,9 +408,9 @@ class RadialMenu(QWidget):
             center_r = 15.0 * scale
         delete_r = disc_r + _DELETE_GAP * scale + btn_r
 
-        ring_pos = [(ring_r * math.cos(math.radians(-90.0 + i * 360.0 / _SLOTS)),
-                     ring_r * math.sin(math.radians(-90.0 + i * 360.0 / _SLOTS)))
-                    for i in range(_SLOTS)] if fixed else []
+        ring_pos = [(ring_r * math.cos(math.radians(-90.0 + i * 360.0 / self._slots)),
+                     ring_r * math.sin(math.radians(-90.0 + i * 360.0 / self._slots)))
+                    for i in range(self._slots)] if fixed else []
 
         min_x, max_x = -disc_r, disc_r
         # Reserve the chooser pill row and delete orbit even if no button is there.
@@ -518,9 +480,9 @@ class RadialMenu(QWidget):
         r_in, r_out = self._ring_r - btn_r, self._ring_r + btn_r
         for slot, action in self._ring_slots:
             pos = geo["ring_pos"][slot]
-            angle = math.radians(-90.0 + slot * 360.0 / _SLOTS)
+            angle = math.radians(-90.0 + slot * 360.0 / self._slots)
             button = self._ring_button(
-                *action, danger=False, sector=(disc_center, r_in, r_out, angle, _SECTOR_HALF)
+                *action, danger=False, sector=(disc_center, r_in, r_out, angle, self._sector_half)
             )
             button.move(int(round(ox + pos[0] - btn_r)), int(round(oy + pos[1] - btn_r)))
             self.buttons.setdefault(action[0], button)
@@ -576,7 +538,7 @@ class RadialMenu(QWidget):
 
     def _ring_button(self, name: str, label: str, callback: Callable[[], None], *, danger: bool,
                      sector: tuple[QPointF, float, float, float, float] | None = None) -> QPushButton:
-        kind, badge = _icon_spec(name, label)
+        kind, badge = _icon_spec(name, label, self._radial)
         button = _RingButton(self, sector=sector)
         button.setObjectName(name)
         for key, value in (
@@ -592,7 +554,7 @@ class RadialMenu(QWidget):
             button.setProperty("lockState", "unlocked" if kind == "lock_open" else "locked")
         button.setAccessibleName(label)
         button.setToolTip(label)
-        button.setIcon(_make_icon(kind, badge, danger or kind == "delete"))
+        button.setIcon(_make_icon(kind, badge, danger or kind == "delete", radial=self._radial))
         button.setIconSize(QSize(24, 24))
         button.setFixedSize(int(round(self._btn_d)), int(round(self._btn_d)))
         button.setFocusPolicy(Qt.NoFocus)

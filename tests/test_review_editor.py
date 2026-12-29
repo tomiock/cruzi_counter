@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-import biocounter.review_editor as review_editor_module
+import biocounter.ui.editor as review_editor_module
 from biocounter.profiles.tcruzi import ui as palette
 from biocounter.profiles.tcruzi.association import compute_stats
 from _config_helpers import make_config
@@ -38,14 +38,14 @@ from _model_helpers import make_host, make_target
 from biocounter.core.geometry import rasterize_nuclei_labels
 from biocounter.core.models import HostObject, TargetObject
 from biocounter.core.storage import result_to_dict
-from biocounter.pipeline import StageDetections
-from biocounter.gui import BiocounterMainWindow
+from biocounter.core.api import StageDetections
+from biocounter.ui.gui import BiocounterMainWindow
 from biocounter.review.api import ReviewedField, ReviewState
 from biocounter.review.session import SessionData
 from biocounter.review.storage import load_session, save_session
-from biocounter.review_canvas import ContourCanvas
-from biocounter.review_editor import ReviewEditor
-from biocounter.radial_menu import RadialMenu
+from biocounter.ui.canvas import ContourCanvas
+from biocounter.ui.editor import ReviewEditor
+from biocounter.ui.radial import RadialMenu
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 from tests._field_helpers import make_field
 
@@ -167,6 +167,8 @@ def _make_window(
     win = BiocounterMainWindow(
         settings=settings,
         autosave_dir=tmp_path / "autosave",
+        profile=TCRUZI_PROFILE,
+        discover_fn=lambda _root: [],
     )
     # The production shell adds a queue and inspector panel around the editor;
     # keep enough viewport area for edge/lens and cursor hit-testing coverage.
@@ -1108,7 +1110,7 @@ def test_radial_sector_hit_regions_and_round_delete(qapp):
     ]
 
     def open_menu():
-        menu = RadialMenu(parent, QPoint(240, 240), actions, lambda: None, center_label="+")
+        menu = RadialMenu(parent, QPoint(240, 240), actions, lambda: None, ui_metadata=TCRUZI_PROFILE.ui, center_label="+")
         menu.show()
         qapp.processEvents()
         return menu
@@ -3532,8 +3534,10 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         calls: list[dict] = []
 
         def fake_detect(
-            img_set, config, *, run_ch1=True, run_ch2=True, expected_shape=None
+            img_set, profile, config=None, *, stages=None, expected_shape=None
         ):
+            run_ch1 = stages is None or "host_detection" in stages
+            run_ch2 = stages is None or "target_detection" in stages
             calls.append(
                 {
                     "img_set": img_set,
@@ -3570,10 +3574,10 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
             else:
                 fresh_parasites = None
             return StageDetections(
-                nuclei=fresh_nuclei,
-                border_nuclei=[] if run_ch1 else None,
-                nuclei_labels=fresh_labels,
-                parasites=fresh_parasites,
+                hosts=fresh_nuclei,
+                border_hosts=[] if run_ch1 else None,
+                host_labels=fresh_labels,
+                targets=fresh_parasites,
                 image_shape=(HEIGHT, WIDTH),
             )
 
@@ -3707,18 +3711,20 @@ def test_lasso_redetect_tight_selection_applies_panel_params_to_nucleus(
         calls: list[tuple[bool, bool, int]] = []
 
         def fake_detect(
-            img_set, config, *, run_ch1=True, run_ch2=True, expected_shape=None
+            img_set, profile, config=None, *, stages=None, expected_shape=None
         ):
+            run_ch1 = stages is None or "host_detection" in stages
+            run_ch2 = stages is None or "target_detection" in stages
             calls.append(
                 (bool(run_ch1), bool(run_ch2), int(config.nuclei_min_area))
             )
             return StageDetections(
-                nuclei=[] if run_ch1 else None,
-                border_nuclei=[] if run_ch1 else None,
-                nuclei_labels=(
+                hosts=[] if run_ch1 else None,
+                border_hosts=[] if run_ch1 else None,
+                host_labels=(
                     np.zeros((HEIGHT, WIDTH), dtype=np.int32) if run_ch1 else None
                 ),
-                parasites=[] if run_ch2 else None,
+                targets=[] if run_ch2 else None,
                 image_shape=(HEIGHT, WIDTH),
             )
 

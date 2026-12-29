@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 import numpy as np
+from PIL import Image
 
 from .config import ConfigValues
 from .contracts import Profile
@@ -194,6 +195,7 @@ def _load_channels(
 ) -> tuple[dict[str, np.ndarray], Optional[tuple[int, int]]]:
     loaded: dict[str, np.ndarray] = {}
     image_shape: Optional[tuple[int, int]] = None
+    first_channel: Optional[tuple[str, object, tuple[int, int, int]]] = None
     for channel_id in channel_ids:
         if channel_id in loaded:
             continue
@@ -209,18 +211,57 @@ def _load_channels(
                 f"Failed to load channel {channel_id!r} from {path!r}: {exc}"
             ) from exc
         shape = (int(array.shape[0]), int(array.shape[1]))
+        shaped = (shape[0], shape[1], 3)
         if image_shape is None:
             image_shape = shape
+            first_channel = (channel_id, path, shaped)
         elif shape != image_shape:
+            assert first_channel is not None
+            first_id, first_path, first_shaped = first_channel
             raise InputError(
-                f"Image shape mismatch for channel {channel_id!r} {shape} vs {image_shape}"
+                f"Image shape mismatch for {first_id.upper()} {first_path} {first_shaped} "
+                f"vs {channel_id.upper()} {path} {shaped}: "
+                "expected all channels to share (height, width, 3)"
             )
         if expected_shape is not None and shape != expected_shape:
             raise InputError(
-                f"Image shape mismatch for channel {channel_id!r} {shape} vs expected {expected_shape}"
+                f"Image shape mismatch for {channel_id.upper()} {path} {shaped} "
+                f"vs existing field {expected_shape}"
             )
         loaded[channel_id] = array
     return loaded, image_shape
+
+
+def _validate_extra_channel_shapes(
+    image_set: ImageSet,
+    profile: Profile,
+    image_shape: Optional[tuple[int, int]],
+) -> None:
+    """Validate present profile-declared optional channels (e.g. overlays)."""
+    if image_shape is None:
+        return
+    for spec in getattr(profile, "channels", ()):
+        if getattr(spec, "required", True):
+            continue
+        channel_id = getattr(spec, "id", None)
+        if not isinstance(channel_id, str):
+            continue
+        path = image_set.channels.get(channel_id)
+        if path is None:
+            continue
+        try:
+            with Image.open(path) as image:
+                shape = (int(image.height), int(image.width))
+        except Exception as exc:
+            raise InputError(
+                f"Failed to load channel {channel_id!r} from {path!r}: {exc}"
+            ) from exc
+        if shape != image_shape:
+            shaped = (shape[0], shape[1], 3)
+            raise InputError(
+                f"Image shape mismatch for {channel_id.upper()} {path} {shaped} "
+                f"vs field shape {image_shape}"
+            )
 
 
 def detect_image_stages(
@@ -244,6 +285,7 @@ def detect_image_stages(
                 channel_ids.append(channel_id)
     load_started = time.perf_counter()
     loaded, image_shape = _load_channels(image_set, channel_ids, expected_shape)
+    _validate_extra_channel_shapes(image_set, profile, image_shape)
     timings_ms: dict[str, float] = {
         "load": (time.perf_counter() - load_started) * 1000.0
     }

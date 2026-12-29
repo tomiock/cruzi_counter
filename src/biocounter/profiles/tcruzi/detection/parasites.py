@@ -8,19 +8,17 @@ from typing import Literal, Optional
 
 import numpy as np
 
-from ....core.config import ConfigValues
-from ....core.detection.parasites import (
-    TargetDetectionParams,
-    detect_targets as _detect_targets,
-)
-from ....core.errors import InputError
-from ....core.models import (
+from ....core.api import (
+    ConfigValues,
     HostDetectionResult,
+    InputError,
     LoadedField,
     StageDiagnostics,
     TargetClassificationResult,
+    TargetDetectionParams,
     TargetDetectionResult,
     TargetObject,
+    detect_targets as _detect_targets,
 )
 from ..config import DEFAULT_CONFIG
 from ..io import extract_dominant_channel

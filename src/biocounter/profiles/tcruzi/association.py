@@ -6,23 +6,21 @@ from typing import Optional
 
 import numpy as np
 
-from ...core.association import (
+from ...core.api import (
     AssociationParams,
-    associate as _associate,
-    distance_to_host_boundary,
-    effective_border_state,
-    effective_max_distance,
-    field_scale as _field_scale,
-)
-from ...core.config import ConfigValues
-from ...core.models import (
     AssociationResult,
+    ConfigValues,
     FieldStats,
     HostDetectionResult,
     HostObject,
     StageDiagnostics,
     TargetClassificationResult,
     TargetObject,
+    associate as _associate,
+    distance_to_host_boundary,
+    effective_border_state,
+    effective_max_distance,
+    field_scale as _field_scale,
 )
 from .config import DEFAULT_CONFIG
 
