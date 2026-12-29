@@ -8,12 +8,9 @@ application window.
 
 from __future__ import annotations
 
-import copy
-import math
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-import cv2
 import numpy as np
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
@@ -30,10 +27,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from skimage.measure import regionprops
 
 from .core.config import ConfigValues
-from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
+from .profiles.tcruzi.config import DEFAULT_CONFIG
 from .core.io import load_rgb_image, make_merged_rgb
 from .core.models import HostObject
 from .pipeline import detect_image_stages
@@ -43,6 +39,7 @@ from .review.api import (
     SessionData,
     review_nuclei,
 )
+from .review.service import ReviewService
 from .review_canvas import ContourCanvas
 from .profiles.tcruzi.profile import TCRUZI_PROFILE
 
@@ -99,7 +96,6 @@ _BATCH_COMMANDS = frozenset(
 AUTO_RECALC_DELAY_MS = 1500
 AUTO_RECALC_EDIT_THRESHOLD = 8
 AUTO_RECALC_RETRY_MS = 250
-UNDO_LIMIT = 40
 
 PROVENANCE_TEXT = "CH1 shows the nucleus. The drawn cell territory is a separate estimate."
 
@@ -146,98 +142,36 @@ def _channel_allows(channel: str, action: str) -> bool:
     return True
 
 
-def _normalize_contour(contour: Any) -> list[tuple[float, float]]:
-    points: list[tuple[float, float]] = []
-    for point in contour or []:
-        if hasattr(point, "x") and callable(point.x):
-            x, y = float(point.x()), float(point.y())
-        else:
-            x, y = float(point[0]), float(point[1])
-        if not (math.isfinite(x) and math.isfinite(y)):
-            raise ValueError("contour contains a non-finite coordinate")
-        points.append((x, y))
-    if len(points) < 3:
-        raise ValueError("contour needs at least 3 points")
-    return points
-
-
-def _polygon_area_centroid(
-    points: list[tuple[float, float]],
-) -> tuple[float, float, float]:
-    if len(points) < 3:
-        return 0.0, 0.0, 0.0
-    arr = np.asarray(points, dtype=np.float64)
-    x = arr[:, 0]
-    y = arr[:, 1]
-    nx = np.roll(x, -1)
-    ny = np.roll(y, -1)
-    cross = x * ny - nx * y
-    signed_twice = float(cross.sum())
-    signed_area = 0.5 * signed_twice
-    if abs(signed_area) <= 1e-9:
-        return 0.0, float(x.mean()), float(y.mean())
-    cx = float(((x + nx) * cross).sum() / (3.0 * signed_twice))
-    cy = float(((y + ny) * cross).sum() / (3.0 * signed_twice))
-    return abs(signed_area), cx, cy
-
-
-def _same_closed_polygons(
-    first: list[tuple[float, float]],
-    second: list[tuple[float, float]],
-    tolerance: float = 1e-3,
-) -> bool:
-    if len(first) != len(second):
-        return False
-    n = len(first)
-    tol2 = tolerance * tolerance
-
-    def _matches(seq: list[tuple[float, float]]) -> bool:
-        for start in range(n):
-            bx0, by0 = seq[start]
-            ax0, ay0 = first[0]
-            if (ax0 - bx0) ** 2 + (ay0 - by0) ** 2 > tol2:
-                continue
-            if all(
-                (first[i][0] - seq[(start + i) % n][0]) ** 2
-                + (first[i][1] - seq[(start + i) % n][1]) ** 2
-                <= tol2
-                for i in range(1, n)
-            ):
-                return True
-        return False
-
-    return _matches(second) or _matches(list(reversed(second)))
-
-
-def _stage_merged_config(
-    base: ConfigValues,
-    desired: ConfigValues,
-    *,
-    update_ch1: bool,
-    update_ch2: bool,
-) -> ConfigValues:
-    """Return base updated only for the stages actually applied."""
-    stages = CONFIG_SCHEMA.fields_by_stage
-    updates = {spec.key: desired.values[spec.key] for spec in stages["association"]}
-    if update_ch1:
-        updates.update(
-            {spec.key: desired.values[spec.key] for spec in stages["host_detection"]}
-        )
-    if update_ch2:
-        updates.update(
-            {
-                spec.key: desired.values[spec.key]
-                for stage in ("target_detection", "target_classification")
-                for spec in stages[stage]
-            }
-        )
-    return base.with_values(updates)
-
-
 class ReviewEditor(QWidget):
     """Embedded radial contour and review editor for one session."""
 
     field_edited = Signal()
+
+    @property
+    def config(self) -> ConfigValues:
+        service_config = self._service.config
+        return service_config if service_config is not None else DEFAULT_CONFIG
+
+    @config.setter
+    def config(self, value: ConfigValues) -> None:
+        self._service.set_config(value)
+
+    def _detect_stages(
+        self,
+        image_set: Any,
+        config: ConfigValues,
+        *,
+        host_stages: bool,
+        target_stages: bool,
+        expected_shape: Optional[tuple[int, int]],
+    ) -> Any:
+        return detect_image_stages(
+            image_set,
+            config,
+            run_ch1=host_stages,
+            run_ch2=target_stages,
+            expected_shape=expected_shape,
+        )
 
     def __init__(
         self,
@@ -248,13 +182,14 @@ class ReviewEditor(QWidget):
     ):
         super().__init__(parent)
         self.status = status
-        self.config = DEFAULT_CONFIG
+        self._service = ReviewService(
+            TCRUZI_PROFILE, DEFAULT_CONFIG, detector=self._detect_stages
+        )
         self._parameter_config = parameter_config
         self.results: list[ReviewedField] = []
         self._channels: dict[str, np.ndarray] = {}
         self._nucleus_review: dict[int, dict[int, str]] = {}
         self.current_index = -1
-        self._undo_stacks: dict[int, list[dict[str, Any]]] = {}
         self._auto_enabled = True
         self._tool = "review"
         self._scope = "CH4"
@@ -707,35 +642,12 @@ class ReviewEditor(QWidget):
             return self._parameter_config()
         return self._field_config(result)
 
-    def _record_lasso_config(
-        self,
-        result: ReviewedField,
-        state: ReviewState,
-        requested: ConfigValues,
-    ) -> None:
-        """Record association parameters from a lasso action as the baseline.
-
-        Channel parameters stay at the field baseline because a regional
-        redetection did not apply them to the whole image.
-        """
-        base = result.applied_config or self.config
-        recorded = _stage_merged_config(
-            base, requested, update_ch1=False, update_ch2=False
-        )
-        result.applied_config = copy.deepcopy(recorded)
-
     def _state_for(self, result: ReviewedField) -> ReviewState:
         """Return the field's review state, creating it only for a real edit."""
-        state = result.review_state
-        if state is None:
-            state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.targets)
-            result.review_state = state
-        return state
+        return self._service.state_for(result)
 
-    @staticmethod
-    def _pending(result: ReviewedField) -> int:
-        state = result.review_state
-        return int(state.pending_edits) if state is not None else 0
+    def _pending(self, result: ReviewedField) -> int:
+        return self._service.pending(result)
 
     def load_session(self, session: SessionData) -> None:
         """Bind a session, reset field state, and leave selection to the shell."""
@@ -754,18 +666,11 @@ class ReviewEditor(QWidget):
 
         self.config = session.config if isinstance(session.config, ConfigValues) else DEFAULT_CONFIG
         self.results = session.results
-        for result in self.results:
-            state = result.review_state
-            if state is None:
-                state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.targets)
-                result.review_state = state
-            if bool(result.reviewed):
-                state.update_stats(result, result.applied_config or session.config)
+        self._service.open_session(session)
 
         self._channels.clear()
         self._nucleus_review.clear()
         self.current_index = -1
-        self._undo_stacks.clear()
         self._tool = "review"
         self.canvas.clear_image()
         self.canvas.clear_overlays()
@@ -1064,15 +969,15 @@ class ReviewEditor(QWidget):
         if command == "recalculate_selection":
             parasite_ids = {oid for kind, oid in targets if kind == "parasite"}
             if parasite_ids:
-                def recalc(res: ReviewedField, state: ReviewState) -> None:
-                    config = self._lasso_config(res)
-                    state.recalculate(res, config, parasite_ids=parasite_ids)
-                    self._record_lasso_config(res, state, config)
-
-                self._run_recompute(
-                    recalc,
+                config = self._lasso_config(result)
+                outcome = self._service.recalculate_selection(
+                    result, parasite_ids, config=config
+                )
+                self._handle_recompute_outcome(
+                    result,
+                    outcome,
                     prefix="Recalculated selection in",
-                    preserve_pending=True,
+                    automatic=False,
                 )
             return
         if command == "redetect_area":
@@ -1113,104 +1018,59 @@ class ReviewEditor(QWidget):
         payload: Any,
     ) -> None:
         index = self.current_index
-        snapshot = self._snapshot(result, index)
-        state = self._state_for(result)
-        if command == "delete" and len(selections) > 1:
-            # Deleting selected parasites can free a selected host for deletion.
-            selections = selections[::-1]
-        changed = False
-        try:
-            for selection in selections:
-                if state.apply(result, command, selection, payload):
-                    changed = True
-            if changed:
-                state.update_stats(result)
-        except Exception as exc:
-            self._restore_snapshot(result, snapshot)
+        outcome = self._service.apply_transaction(
+            result, command, selections, payload
+        )
+        if outcome.changed:
+            self._nucleus_review.pop(index, None)
             self._refresh_overlays()
             self._update_inspector()
-            self.status.showMessage(str(exc))
+            self.status.showMessage(
+                f"{result.sample_id}: {self._pending(result)} pending change(s) awaiting reassociation."
+            )
+            self.field_edited.emit()
+            self._after_edit(index)
             return
-        if not changed:
-            if command == "delete_territory":
-                self._refresh_overlays()
-                self.status.showMessage("No estimated territory to delete.")
+        if outcome.rolled_back:
+            self._nucleus_review.pop(index, None)
+            self._refresh_overlays()
+            self._update_inspector()
+        if outcome.error:
+            self.status.showMessage(outcome.error)
             return
-        self._record_edit(result, snapshot, index)
-
-    def _record_edit(
-        self,
-        result: ReviewedField,
-        snapshot: dict[str, Any],
-        index: int,
-    ) -> None:
-        state = self._state_for(result)
-        state.pending_edits = int(state.pending_edits) + 1
-        result.reviewed = False
-        self._nucleus_review.pop(index, None)
-        stack = self._undo_stacks.setdefault(index, [])
-        stack.append(snapshot)
-        if len(stack) > UNDO_LIMIT:
-            stack.pop(0)
-        self._refresh_overlays()
-        self._update_inspector()
-        self.status.showMessage(
-            f"{result.sample_id}: {state.pending_edits} pending change(s) awaiting reassociation."
-        )
-        self.field_edited.emit()
-        self._after_edit(index)
+        if command == "delete_territory":
+            self._refresh_overlays()
+        if outcome.message:
+            self.status.showMessage(outcome.message)
 
     def _on_geometry_committed(self, nucleus_id: int, contour: Any) -> None:
         result = self.current_result()
         if result is None or self._scope == "CH2" or self.canvas.annotations_hidden:
             return
-        state = result.review_state
-        if state is not None and (
-            nucleus_id in state.discarded_hosts
-            or state.is_geometry_locked(("nucleus", nucleus_id), result)
-        ):
-            self.status.showMessage("Restore or unlock the nucleus before editing its contour.")
-            return
-        nucleus = next(
-            (
-                item
-                for item in (*result.nuclei, *result.border_nuclei)
-                if item.id == nucleus_id
-            ),
-            None,
-        )
-        if nucleus is None:
-            self.status.showMessage(
-                f"Committed contour ignored: nucleus #{nucleus_id} is not in current field"
-            )
-            return
-        try:
-            points = _normalize_contour(contour)
-        except (TypeError, ValueError, IndexError) as exc:
-            self.status.showMessage(f"Committed contour rejected: {exc}")
-            return
-
-        if self._contour_is_unchanged(nucleus, points):
-            self.status.showMessage(
-                f"Nucleus #{nucleus.id} contour unchanged — no edit recorded"
-            )
-            self._sync_selection_label()
-            return
-
         index = self.current_index
-        snapshot = self._snapshot(result, index)
-        try:
-            self._apply_contour_geometry(result, nucleus, points)
-        except Exception as exc:
-            self._restore_snapshot(result, snapshot)
+        outcome = self._service.commit_contour(
+            result, nucleus_id, contour, scope=self._scope
+        )
+        if outcome.changed:
+            self._nucleus_review.pop(index, None)
             self._refresh_overlays()
             self._update_inspector()
             self.status.showMessage(
-                f"Contour edit for nucleus #{nucleus.id} failed: {exc}"
+                f"{result.sample_id}: {self._pending(result)} pending change(s) awaiting reassociation."
             )
+            self.field_edited.emit()
+            self._after_edit(index)
             return
-
-        self._record_edit(result, snapshot, index)
+        if outcome.rolled_back:
+            self._nucleus_review.pop(index, None)
+            self._refresh_overlays()
+            self._update_inspector()
+        if outcome.error:
+            self.status.showMessage(outcome.error)
+            return
+        if outcome.message:
+            self.status.showMessage(outcome.message)
+            self._sync_selection_label()
 
     def _on_territory_geometry_committed(
         self, nucleus_id: int, contour: Any
@@ -1220,78 +1080,6 @@ class ReviewEditor(QWidget):
         if not _channel_allows(self._scope, "draw_territory"):
             return
         self._dispatch("draw_territory", contour)
-
-    def _contour_is_unchanged(
-        self,
-        nucleus: HostObject,
-        points: list[tuple[float, float]],
-    ) -> bool:
-        if nucleus.contour_xy is not None:
-            old = [(float(px), float(py)) for px, py in nucleus.contour_xy]
-            return _same_closed_polygons(old, points)
-        area, cx, cy = _polygon_area_centroid(points)
-        if area <= 0.0:
-            return True
-        return (
-            abs(area - float(nucleus.area)) <= 0.5
-            and math.hypot(cx - float(nucleus.x), cy - float(nucleus.y)) <= 0.05
-        )
-
-    def _apply_contour_geometry(
-        self,
-        result: ReviewedField,
-        nucleus: HostObject,
-        points: list[tuple[float, float]],
-    ) -> None:
-        cfg = self._field_config(result)
-        labels = result.ensure_nuclei_labels(cfg)
-        if labels is None:
-            raise ValueError("field has no label map shape")
-        state = result.review_state
-        if state is None:
-            state = self._state_for(result)
-        labels = state.copy_active_nuclei_labels(labels)
-        # Replace only this footprint; re-rasterizing the field would turn untouched
-        # nuclei without stored contours into circles. Existing neighbors win overlap.
-        footprint = np.zeros(labels.shape, dtype=np.uint8)
-        polygon = np.rint(np.asarray(points) * 256).astype(np.int32)
-        cv2.fillPoly(footprint, [polygon], 1, shift=8)
-        mask = (footprint != 0) & ((labels == 0) | (labels == int(nucleus.id)))
-        ys, xs = np.nonzero(mask)
-        if xs.size == 0:
-            raise ValueError("contour does not rasterize inside the image")
-        area = int(xs.size)
-        binary = mask.astype(np.uint8)
-        solidity = float(regionprops(binary)[0].solidity)
-        radius = math.sqrt(area / math.pi)
-        if nucleus.id < 0:
-            if (
-                area < cfg.border_blocker_min_area
-                or solidity < cfg.nuclei_min_solidity
-                or cv2.connectedComponents(binary, connectivity=8)[0] != 2
-            ):
-                raise ValueError(
-                    "Border contour must keep a single valid component; use Discard if it is not a nucleus."
-                )
-            # The production association resolves touching negative labels as one component.
-            adjacent = cv2.dilate(binary, np.ones((3, 3), dtype=np.uint8))
-            if np.any((adjacent != 0) & (labels < 0) & (labels != nucleus.id)):
-                raise ValueError("The contour would touch another border nucleus.")
-            radius = min(radius, cfg.border_blocker_max_radius_px)
-        labels[labels == nucleus.id] = 0
-        labels[mask] = nucleus.id
-        state.validate_nucleus_territories(labels, nucleus.id)
-        nucleus.contour_xy = points
-        nucleus.manual = True
-        center_x = float(xs.mean())
-        center_y = float(ys.mean())
-        nucleus.x = center_x
-        nucleus.y = center_y
-        nucleus.area = area
-        nucleus.equiv_radius = radius
-        nucleus.solidity = solidity
-        # Replace the raster so undo snapshots keep the previous geometry.
-        state.commit_nuclei_labels(result, labels)
 
     # ------------------------------------------------------------- timer
 
@@ -1345,63 +1133,90 @@ class ReviewEditor(QWidget):
 
     # ----------------------------------------------------------- commands
 
+    def _handle_recompute_outcome(
+        self,
+        result: ReviewedField,
+        outcome: Any,
+        *,
+        prefix: str,
+        automatic: bool = False,
+    ) -> bool:
+        if outcome.ran:
+            self._auto_timer.stop()
+            if outcome.changed:
+                self._nucleus_review.pop(self.current_index, None)
+            self._refresh_overlays()
+            self._update_inspector()
+            self.status.showMessage(
+                f"{prefix} {result.sample_id}: {result.stats.n_cells_total} cells, "
+                f"{result.stats.n_amas} amas, {result.stats.n_tripos} tripos, "
+                f"{result.stats.pct_infected:.1f}% infected"
+            )
+            if outcome.reschedule_auto:
+                self._schedule_auto(AUTO_RECALC_DELAY_MS)
+            if outcome.changed:
+                self.field_edited.emit()
+            return True
+        if outcome.blocked and automatic:
+            self._auto_timer.start(AUTO_RECALC_RETRY_MS)
+            return False
+        if outcome.error:
+            if not outcome.blocked:
+                self._auto_timer.stop()
+            if outcome.rolled_back:
+                self._refresh_overlays()
+                self._update_inspector()
+            self.status.showMessage(outcome.error)
+            if outcome.reschedule_auto:
+                self._schedule_auto(AUTO_RECALC_DELAY_MS)
+        return False
+
     def recalculate(
         self,
         automatic: bool = False,
         *,
         from_canvas: bool = False,
     ) -> bool:
+        result = self.current_result()
+        if result is None:
+            return False
         prefix = "Auto-recalculated" if automatic else "Recalculated"
-        return self._run_recompute(
-            lambda res, state: state.recalculate(res, self._field_config(res)),
+        outcome = self._service.recalculate(
+            result,
             automatic=automatic,
+            blocked=self.is_interaction_blocked(),
+            auto_enabled=self._auto_enabled,
             from_canvas=from_canvas,
             undo_on_change=False,
-            prefix=prefix,
+            blocked_action="recalculating",
+        )
+        return self._handle_recompute_outcome(
+            result, outcome, prefix=prefix, automatic=automatic
         )
 
     def relink_current(self) -> bool:
         """Recompute automatic links while preserving manual links, undoable."""
-        return self._run_recompute(
-            lambda res, state: state.recalculate(res, self._field_config(res)),
-            automatic=False,
-            from_canvas=False,
-            undo_on_change=True,
-            prefix="Re-linked",
-            blocked_action="relinking",
+        result = self.current_result()
+        if result is None:
+            return False
+        outcome = self._service.relink(
+            result, blocked=self.is_interaction_blocked()
         )
+        return self._handle_recompute_outcome(result, outcome, prefix="Re-linked")
 
     def _redetect_area(self, points: tuple[tuple[float, float], ...]) -> None:
-        def merge(res: ReviewedField, state: ReviewState) -> None:
-            config = self._lasso_config(res)
-            stages = detect_image_stages(
-                res.image_set,
-                config,
-                run_ch1=self._scope != "CH2",
-                run_ch2=self._scope != "CH1",
-                expected_shape=res._image_shape(),
-            )
-            assert stages.image_shape is not None
-            mask = np.zeros(stages.image_shape, dtype=np.uint8)
-            vertices = np.rint(np.asarray(points) * 256).astype(np.int32)
-            cv2.fillPoly(mask, [vertices], 1, shift=8)
-            state.merge_redetection(
-                res,
-                config,
-                fresh_nuclei=stages.nuclei,
-                fresh_border_nuclei=stages.border_nuclei,
-                fresh_nuclei_labels=stages.nuclei_labels,
-                fresh_parasites=stages.parasites,
-                image_shape=stages.image_shape,
-                region=mask.view(np.bool_),
-            )
-            self._record_lasso_config(res, state, config)
-
-        self._run_recompute(
-            merge,
-            prefix="Re-detected area in",
-            blocked_action="re-detecting",
-            preserve_pending=True,
+        result = self.current_result()
+        if result is None:
+            return
+        outcome = self._service.redetect_area(
+            result,
+            points,
+            scope=self._scope,
+            blocked=self.is_interaction_blocked(),
+            config=self._lasso_config(result),
+        )
+        self._handle_recompute_outcome(
+            result, outcome, prefix="Re-detected area in", automatic=False
         )
 
     def apply_redetection(
@@ -1415,115 +1230,34 @@ class ReviewEditor(QWidget):
         prefix: str = "Re-detected",
     ) -> bool:
         """Merge fresh CH1/CH2 detections and recalculate while preserving locks/edits."""
-        def _merge(res: ReviewedField, state: ReviewState) -> None:
-            base_cfg = res.applied_config or self.config
-            merged_cfg = _stage_merged_config(
-                base_cfg,
-                self.config,
-                update_ch1=fresh_nuclei is not None,
-                update_ch2=fresh_parasites is not None,
-            )
-            state.merge_redetection(
-                res,
-                merged_cfg,
+        result = self.current_result()
+        if result is None:
+            return False
+        try:
+            outcome = self._service.apply_redetection(
+                result,
                 fresh_nuclei=fresh_nuclei,
                 fresh_border_nuclei=fresh_border_nuclei,
                 fresh_nuclei_labels=fresh_nuclei_labels,
                 fresh_parasites=fresh_parasites,
                 image_shape=image_shape,
+                blocked=self.is_interaction_blocked(),
             )
-            res.applied_config = copy.deepcopy(merged_cfg)
-
-        return self._run_recompute(
-            _merge,
-            automatic=False,
-            from_canvas=False,
-            undo_on_change=True,
-            prefix=prefix,
-            blocked_action="re-detecting",
-            raise_on_error=True,
-        )
-
-    def _run_recompute(
-        self,
-        operation: Callable[[ReviewedField, ReviewState], Any],
-        *,
-        automatic: bool = False,
-        from_canvas: bool = False,
-        undo_on_change: bool = True,
-        prefix: str = "Recalculated",
-        blocked_action: str = "recalculating",
-        raise_on_error: bool = False,
-        preserve_pending: bool = False,
-    ) -> bool:
-        result = self.current_result()
-        if result is None:
-            return False
-        index = self.current_index
-        pending = self._pending(result)
-        if automatic:
-            if not self._auto_enabled or pending <= 0:
-                return False
-            if self.is_interaction_blocked():
-                self._auto_timer.start(AUTO_RECALC_RETRY_MS)
-                return False
-        elif not from_canvas and self.is_interaction_blocked():
-            self.status.showMessage(
-                f"Finish or cancel the current canvas gesture/menu before {blocked_action}"
-            )
-            return False
-
-        self._auto_timer.stop()
-        snapshot = self._snapshot(result, index)
-        state = self._state_for(result)
-        try:
-            operation(result, state)
         except Exception as exc:
-            self._restore_snapshot(result, snapshot)
             self._refresh_overlays()
             self._update_inspector()
             self.status.showMessage(f"Recalculation failed: {exc}")
-            if preserve_pending:
-                self._schedule_auto(AUTO_RECALC_DELAY_MS)
-            if raise_on_error:
-                raise
-            return False
-
-        state = result.review_state
-        if state is not None and not preserve_pending:
-            state.pending_edits = 0
-        changed = self._snapshot_differs(
-            snapshot, result, result.review_state
+            raise
+        return self._handle_recompute_outcome(
+            result, outcome, prefix=prefix, automatic=False
         )
-        if changed:
-            if result.reviewed:
-                result.reviewed = False
-            self._nucleus_review.pop(index, None)
-            if undo_on_change:
-                stack = self._undo_stacks.setdefault(index, [])
-                stack.append(snapshot)
-                if len(stack) > UNDO_LIMIT:
-                    stack.pop(0)
-        self._refresh_overlays()
-        self._update_inspector()
-        self.status.showMessage(
-            f"{prefix} {result.sample_id}: {result.stats.n_cells_total} cells, "
-            f"{result.stats.n_amas} amas, {result.stats.n_tripos} tripos, "
-            f"{result.stats.pct_infected:.1f}% infected"
-        )
-        if preserve_pending:
-            self._schedule_auto(AUTO_RECALC_DELAY_MS)
-        if changed:
-            self.field_edited.emit()
-        return True
 
     def undo(self, *, from_canvas: bool = False) -> bool:
         result = self.current_result()
         if result is None:
             return False
         index = self.current_index
-        stack = self._undo_stacks.get(index)
-        if not stack:
+        if not self._service.can_undo(result):
             self.status.showMessage("Nothing to undo on this field")
             return False
         if not from_canvas and self._is_interaction_blocked():
@@ -1543,8 +1277,9 @@ class ReviewEditor(QWidget):
             self._switching_field = False
         self._auto_timer.stop()
 
-        snapshot = stack.pop()
-        self._restore_snapshot(result, snapshot)
+        if not self._service.undo(result, blocked=False, from_canvas=from_canvas):
+            self.status.showMessage("Nothing to undo on this field")
+            return False
         self._nucleus_review.pop(index, None)
         self._refresh_overlays()
         self._update_inspector()
@@ -1555,87 +1290,6 @@ class ReviewEditor(QWidget):
             self._schedule_auto(AUTO_RECALC_DELAY_MS)
         self.field_edited.emit()
         return True
-
-    # ---------------------------------------------------------- snapshots
-
-    def _snapshot(
-        self, result: ReviewedField, index: int
-    ) -> dict[str, Any]:
-        return {
-            "nuclei": copy.deepcopy(result.nuclei),
-            "border_nuclei": copy.deepcopy(result.border_nuclei),
-            "parasites": copy.deepcopy(result.parasites),
-            "stats": copy.deepcopy(result.stats),
-            "nuclei_labels": result.nuclei_labels,
-            "reviewed": bool(result.reviewed),
-            "r_mem_px": float(result.r_mem_px),
-            "reference_info": copy.deepcopy(result.reference_info),
-            "border_eval_state": str(result.border_eval_state),
-            "membrane_unknown": bool(result.membrane_unknown),
-            "border_warning": result.border_warning,
-            "image_width": int(result.image_width),
-            "image_height": int(result.image_height),
-            "review_state": copy.deepcopy(result.review_state),
-            "applied_config": copy.deepcopy(result.applied_config),
-        }
-
-    def _restore_snapshot(
-        self, result: ReviewedField, snapshot: dict[str, Any]
-    ) -> None:
-        result.nuclei = snapshot["nuclei"]
-        result.border_nuclei = snapshot["border_nuclei"]
-        result.parasites = snapshot["parasites"]
-        result.stats = snapshot["stats"]
-        result.nuclei_labels = snapshot["nuclei_labels"]
-        result.reviewed = snapshot["reviewed"]
-        result.r_mem_px = snapshot["r_mem_px"]
-        result.reference_info = snapshot["reference_info"]
-        result.border_eval_state = snapshot["border_eval_state"]
-        result.membrane_unknown = snapshot["membrane_unknown"]
-        result.border_warning = snapshot["border_warning"]
-        result.image_width = snapshot["image_width"]
-        result.image_height = snapshot["image_height"]
-        result.review_state = snapshot["review_state"]
-        result.applied_config = snapshot["applied_config"]
-        self._nucleus_review.pop(self.current_index, None)
-
-    def _result_differs(
-        self,
-        snapshot: dict[str, Any],
-        result: ReviewedField,
-    ) -> bool:
-        if result.nuclei_labels is not snapshot["nuclei_labels"]:
-            return True
-        return any(
-            (
-                result.nuclei != snapshot["nuclei"],
-                result.border_nuclei != snapshot["border_nuclei"],
-                result.parasites != snapshot["parasites"],
-                result.stats != snapshot["stats"],
-                float(result.r_mem_px) != snapshot["r_mem_px"],
-                result.reference_info != snapshot["reference_info"],
-                str(result.border_eval_state) != snapshot["border_eval_state"],
-                bool(result.membrane_unknown) != snapshot["membrane_unknown"],
-                result.border_warning != snapshot["border_warning"],
-                int(result.image_width) != snapshot["image_width"],
-                int(result.image_height) != snapshot["image_height"],
-                result.applied_config != snapshot["applied_config"],
-            )
-        )
-
-    def _snapshot_differs(
-        self,
-        snapshot: dict[str, Any],
-        result: ReviewedField,
-        state: Optional[ReviewState],
-    ) -> bool:
-        previous_state = snapshot["review_state"]
-        if previous_state is None:
-            if state is not None:
-                return True
-        elif state != previous_state:
-            return True
-        return self._result_differs(snapshot, result)
 
     # ------------------------------------------------------------ inspector
 

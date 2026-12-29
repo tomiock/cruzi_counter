@@ -9,7 +9,7 @@ with a fresh copy).
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields as dataclass_fields
 import math
 from typing import Any, Optional
 
@@ -423,6 +423,19 @@ class ReviewState(MergeMixin):
     # to the editor and export worker.  Timers, undo stacks, gestures and
     # camera state stay editor-only and are never serialized.
     pending_edits: int = 0
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "ReviewState":
+        """Copy mutable review state while sharing the immutable profile."""
+        result = type(self).__new__(type(self))
+        memo[id(self)] = result
+        for item in dataclass_fields(self):
+            value = getattr(self, item.name)
+            setattr(
+                result,
+                item.name,
+                value if item.name == "profile" else copy.deepcopy(value, memo),
+            )
+        return result
 
     # ------------------------------------------------------------ persistence
 
