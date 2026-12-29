@@ -35,11 +35,12 @@ from skimage.measure import regionprops
 from .core.config import ConfigValues
 from .profiles.tcruzi.config import CONFIG_SCHEMA, DEFAULT_CONFIG
 from .core.io import load_rgb_image, make_merged_rgb
-from .nuclear_review import review_nuclei
+from .review.api import review_nuclei
 from .core.models import HostObject
 from .pipeline import ImageAnalysisResult, SessionData, detect_image_stages
 from .review_canvas import ContourCanvas
-from .review_state import ReviewState
+from .profiles.tcruzi.profile import TCRUZI_PROFILE
+from .review.api import ReviewState
 
 
 TOOLS = {
@@ -727,9 +728,8 @@ class ReviewEditor(QWidget):
         """Return the field's review state, creating it only for a real edit."""
         state = result.review_state
         if state is None:
-            state = ReviewState.from_unreviewed(
-                self._field_config(result), result.parasites
-            )
+            state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
+            state.config = copy.deepcopy(self._field_config(result))
             result.review_state = state
         return state
 
@@ -877,7 +877,12 @@ class ReviewEditor(QWidget):
             and labels is not None
             and "CH1" in self._channels
         ):
-            self._nucleus_review[index] = review_nuclei(self._channels["CH1"], labels)
+            self._nucleus_review[index] = review_nuclei(
+                self._channels["CH1"],
+                labels,
+                policy=TCRUZI_PROFILE.review_policy,
+                config=self._field_config(result),
+            )
         reasons = self._nucleus_review.get(index, {})
         self.canvas.set_nucleus_review(
             {
@@ -894,16 +899,16 @@ class ReviewEditor(QWidget):
             )
         else:
             self.canvas.set_review_marks(
-                state.excluded_nuclei,
-                state.discarded_nuclei,
-                state.discarded_parasites,
+                state.excluded_hosts,
+                state.discarded_hosts,
+                state.discarded_targets,
                 state.territories,
                 redraw=False,
-                locked_nuclei=state.locked_nuclei,
-                locked_parasites=state.locked_parasites,
-                geometry_locked_nuclei=state.geometry_locked_nuclei,
-                created_nuclei=state.created_nuclei,
-                created_parasites=state.created_parasites,
+                locked_nuclei=state.locked_hosts,
+                locked_parasites=state.locked_targets,
+                geometry_locked_nuclei=state.geometry_locked_hosts,
+                created_nuclei=state.created_hosts,
+                created_parasites=state.created_targets,
                 territories_needing_repair=state.territories_needing_repair,
             )
         self.canvas.draw_detections(
@@ -932,7 +937,7 @@ class ReviewEditor(QWidget):
             else:
                 result = self.current_result()
                 state = result.review_state if result is not None else None
-                if state is not None and selection[1] in state.discarded_nuclei:
+                if state is not None and selection[1] in state.discarded_hosts:
                     message = "Restore the discarded nucleus before editing its territory."
                 elif (
                     result is not None
@@ -1030,12 +1035,12 @@ class ReviewEditor(QWidget):
         if command == "lock":
             return state.is_locked(target, result)
         if command == "lock_geometry":
-            return kind == "nucleus" and object_id in state.geometry_locked_nuclei
+            return kind == "nucleus" and object_id in state.geometry_locked_hosts
         if command == "discard":
             if kind == "nucleus":
-                return object_id in state.discarded_nuclei
-            return object_id in state.discarded_parasites
-        return kind == "nucleus" and object_id in state.excluded_nuclei
+                return object_id in state.discarded_hosts
+            return object_id in state.discarded_targets
+        return kind == "nucleus" and object_id in state.excluded_hosts
 
     def _dispatch_batch(
         self, command: str, targets: tuple[tuple[str, int], ...], payload: Any = None
@@ -1162,7 +1167,7 @@ class ReviewEditor(QWidget):
             return
         state = result.review_state
         if state is not None and (
-            nucleus_id in state.discarded_nuclei
+            nucleus_id in state.discarded_hosts
             or state.is_geometry_locked(("nucleus", nucleus_id), result)
         ):
             self.status.showMessage("Restore or unlock the nucleus before editing its contour.")
@@ -1715,7 +1720,7 @@ class ReviewEditor(QWidget):
                 state is not None
                 and not flags
                 and kind == "nucleus"
-                and target in state.geometry_locked_nuclei
+                and target in state.geometry_locked_hosts
             ):
                 flags.append("contour locked")
             if kind == "nucleus":
@@ -1730,11 +1735,11 @@ class ReviewEditor(QWidget):
                 if nucleus is not None:
                     if state is not None:
                         flags += (
-                            ["discarded"] if target in state.discarded_nuclei else []
+                            ["discarded"] if target in state.discarded_hosts else []
                         )
                         flags += (
                             ["manually excluded"]
-                            if target in state.excluded_nuclei
+                            if target in state.excluded_hosts
                             else []
                         )
                         flags += (
@@ -1763,7 +1768,7 @@ class ReviewEditor(QWidget):
                     if state is not None:
                         flags += (
                             ["discarded"]
-                            if target in state.discarded_parasites
+                            if target in state.discarded_targets
                             else []
                         )
                     flags += (

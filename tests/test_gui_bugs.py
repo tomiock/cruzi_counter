@@ -1061,7 +1061,7 @@ def test_gui_discard_imported_nucleus_suspends_legacy_manual_link_and_undo_resto
     qapp.processEvents()
 
     assert res.review_state is not None
-    assert res.review_state.discarded_nuclei == {1}
+    assert res.review_state.discarded_hosts == {1}
     assert res.stats.n_cells_total == 0
     assert res.parasites[0].kind == "amastigote"
     assert res.parasites[0].assigned_cell_id == 1
@@ -1073,7 +1073,7 @@ def test_gui_discard_imported_nucleus_suspends_legacy_manual_link_and_undo_resto
     assert res.stats.n_amas == 0
 
     assert window.editor.undo() is True
-    assert res.review_state is None or res.review_state.discarded_nuclei == set()
+    assert res.review_state is None or res.review_state.discarded_hosts == set()
     assert [n.id for n in res.nuclei] == [1]
     assert res.parasites[0].kind == "amastigote"
     assert res.parasites[0].assigned_cell_id == 1
@@ -1130,9 +1130,9 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     QTest.keyClick(canvas, Qt.Key_D)
     qapp.processEvents()
     assert lres.review_state is not None
-    assert lres.review_state.discarded_nuclei == {-1}
+    assert lres.review_state.discarded_hosts == {-1}
     assert window.editor.undo() is True
-    assert lres.review_state is None or lres.review_state.discarded_nuclei == set()
+    assert lres.review_state is None or lres.review_state.discarded_hosts == set()
     assert [b.id for b in lres.border_nuclei] == [-1]
     assert lres.border_nuclei[0].touches_border is True
     window._on_relink_current()
@@ -1444,7 +1444,7 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
 
     assert sess.config.max_cytoplasm_distance_px == 10.0
     assert res.review_state is not None
-    assert left_nuc.id in res.review_state.locked_nuclei
+    assert left_nuc.id in res.review_state.locked_hosts
     assert res.applied_config is not None
     assert res.applied_config.max_cytoplasm_distance_px == 10.0
     assert res.review_state.config.max_cytoplasm_distance_px == 10.0
@@ -1459,7 +1459,7 @@ def test_apply_assoc_params_only_skips_detection_and_preserves_locks(
     assert window.editor.undo() is True
     by_id_after = {int(p.id): p for p in res.parasites}
     assert by_id_after[right_par.id].assigned_cell_id == right_nuc.id
-    assert left_nuc.id in res.review_state.locked_nuclei
+    assert left_nuc.id in res.review_state.locked_hosts
     assert res.applied_config.max_cytoplasm_distance_px == 95.0
     assert res.review_state.config.max_cytoplasm_distance_px == 95.0
 
@@ -1481,7 +1481,7 @@ def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
     # Edit CH1 (add manual nucleus) + CH2 (reclassify one parasite, discard the other).
     state = window.editor._state_for(res)
     assert state.apply(res, "draw_nucleus", None, [(155, 60), (205, 60), (205, 110), (155, 110)])
-    created_nid = next(iter(state.created_nuclei))
+    created_nid = next(iter(state.created_hosts))
     left_par = min(res.parasites, key=lambda p: p.x)
     right_par = max(res.parasites, key=lambda p: p.x)
     assert state.apply(res, "reclassify_trypomastigote", ("parasite", left_par.id))
@@ -1503,10 +1503,10 @@ def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
 
     assert calls == [(False, True)]
     assert [int(n.id) for n in res.nuclei] == orig_nuc_ids
-    assert created_nid in res.review_state.created_nuclei
+    assert created_nid in res.review_state.created_hosts
     par_by_id = {int(p.id): p for p in res.parasites}
     assert par_by_id[left_par.id].kind == "trypomastigote"
-    assert right_par.id in res.review_state.discarded_parasites
+    assert right_par.id in res.review_state.discarded_targets
     # Dim parasite at (260, 222) was newly detected while discarded right_par stayed discarded.
     added = [p for p in res.parasites if int(p.id) not in {left_par.id, right_par.id}]
     assert len(added) == 1
@@ -1529,11 +1529,11 @@ def test_redetect_and_ch1_param_apply_preserve_locks_edits_and_undo(
     state = window.editor._state_for(res)
     assert state.apply(res, "lock", ("nucleus", left_nuc.id))
     assert state.apply(res, "draw_nucleus", None, [(155, 60), (205, 60), (205, 110), (155, 110)])
-    created_nid = next(iter(state.created_nuclei))
+    created_nid = next(iter(state.created_hosts))
     created_territory = [(145.0, 50.0), (215.0, 50.0), (215.0, 120.0), (145.0, 120.0)]
     assert state.apply(res, "draw_territory", ("nucleus", created_nid), created_territory)
     assert state.apply(res, "add_amastigote", None, (180.0, 90.0))
-    created_pid = next(iter(state.created_parasites))
+    created_pid = next(iter(state.created_targets))
     state.recalculate(res, cfg)
 
     # Re-run Auto-Detect (full CH1 + CH2) with changed CH1 min area.
@@ -1546,7 +1546,7 @@ def test_redetect_and_ch1_param_apply_preserve_locks_edits_and_undo(
     # Unprotected right nucleus was re-detected with a fresh monotonic ID.
     assert right_nuc.id not in nuc_ids
     assert len(res.nuclei) == 3
-    assert left_nuc.id in res.review_state.locked_nuclei
+    assert left_nuc.id in res.review_state.locked_hosts
     assert res.review_state.territories == {created_nid: created_territory}
     par_by_id = {int(p.id): p for p in res.parasites}
     assert left_par.id in par_by_id
@@ -1558,7 +1558,7 @@ def test_redetect_and_ch1_param_apply_preserve_locks_edits_and_undo(
     sess.save(session_path)
     reloaded = SessionData.load(session_path).results[0]
     assert reloaded.review_state is not None
-    assert left_nuc.id in reloaded.review_state.locked_nuclei
+    assert left_nuc.id in reloaded.review_state.locked_hosts
     assert reloaded.review_state.territories == {created_nid: created_territory}
 
     # Undo restores the exact pre-redetect field (including right_nuc's original ID).

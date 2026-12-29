@@ -42,7 +42,8 @@ from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.export_excel import export_to_excel
 from biocounter.core.models import FieldStats, HostObject, ImageSet, TargetObject
 from biocounter.pipeline import ImageAnalysisResult, analyze_image_set
-from biocounter.review_state import ReviewState
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review.api import ReviewState
 
 
 SCHEMA_VERSION = 1
@@ -187,7 +188,10 @@ def _canonical_result(result: ImageAnalysisResult) -> dict:
         "nuclei_labels": _labels_digest(result),
     }
     if result.review_state is not None:
-        payload["review_state"] = _json_safe(result.review_state.to_dict())
+        policy = TCRUZI_PROFILE.review_policy
+        payload["review_state"] = _json_safe(
+            policy.to_legacy_review_payload(result.review_state.to_dict())
+        )
     return payload
 
 
@@ -352,7 +356,7 @@ _REVIEW_EDITS = (
 
 
 def _apply_review_edits(result: ImageAnalysisResult, config: ConfigValues) -> None:
-    state = ReviewState(config=config)
+    state = ReviewState(TCRUZI_PROFILE, config=config)
     result.review_state = state
     for command, selection, payload in _REVIEW_EDITS:
         state.apply(result, command, selection, payload)

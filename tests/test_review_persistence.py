@@ -21,7 +21,8 @@ from biocounter.pipeline import (
     ImageAnalysisResult,
     SessionData,
 )
-from biocounter.review_state import ReviewState
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review.api import ReviewState
 
 
 def _nucleus(nucleus_id: int, x: float, y: float, radius: float = 24.0, **kwargs):
@@ -99,7 +100,7 @@ def _make_result(tmp_path: Path, *, reviewed: bool = False) -> ImageAnalysisResu
 
 def _apply_combined_decisions(result: ImageAnalysisResult) -> ReviewState:
     cfg = make_config()
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     result.review_state = state
     state.apply(
         result,
@@ -169,20 +170,20 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
     assert loaded_state.to_dict() == state.to_dict()
     assert loaded_state.config == cfg
     assert loaded_state.territories == state.territories
-    assert loaded_state.excluded_nuclei == {2}
-    assert loaded_state.discarded_nuclei == {3}
-    assert loaded_state.discarded_parasites == {2, 3}
-    assert loaded_state.created_nuclei == {4}
-    assert loaded_state.created_parasites == {6}
-    assert loaded_state.locked_nuclei == {1, -1}
-    assert loaded_state.geometry_locked_nuclei == {4}
-    assert loaded_state.locked_parasites == {4}
-    assert loaded_state._unassigned_ids == {1}
-    assert loaded_state._explicit_owner_ids == {5}
-    assert loaded_state._manual_kind_ids == {1, 5, 6}
-    assert loaded_state._pre_discard_count_state == {2: "excluded_manual", 3: None}
-    assert loaded_state.to_dict()["next_nucleus_id"] == 5
-    assert loaded_state.to_dict()["next_parasite_id"] == 8
+    assert loaded_state.excluded_hosts == {2}
+    assert loaded_state.discarded_hosts == {3}
+    assert loaded_state.discarded_targets == {2, 3}
+    assert loaded_state.created_hosts == {4}
+    assert loaded_state.created_targets == {6}
+    assert loaded_state.locked_hosts == {1, -1}
+    assert loaded_state.geometry_locked_hosts == {4}
+    assert loaded_state.locked_targets == {4}
+    assert loaded_state.unassigned_targets == {1}
+    assert loaded_state.explicit_owner_targets == {5}
+    assert loaded_state.manual_kind_targets == {1, 5, 6}
+    assert loaded_state.pre_discard_count_states == {2: "excluded_manual", 3: None}
+    assert loaded_state.to_dict()["next_host_id"] == 5
+    assert loaded_state.to_dict()["next_target_id"] == 8
     assert loaded_result.reviewed is True
     assert loaded_result.stats == result.stats
     assert loaded_result.stats.n_cells_total == 2
@@ -196,12 +197,12 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
     # Recalculate the original and round-trip the recomputed authoritative state.
     state.recalculate(result, cfg)
     assert state.pending_edits == 0
-    assert state.excluded_nuclei == {2}
-    assert state.discarded_nuclei == {3}
-    assert state.created_parasites == {6}
-    assert state.locked_nuclei == {1, -1}
-    assert state.locked_parasites == {4}
-    assert state.to_dict()["next_parasite_id"] == 8
+    assert state.excluded_hosts == {2}
+    assert state.discarded_hosts == {3}
+    assert state.created_targets == {6}
+    assert state.locked_hosts == {1, -1}
+    assert state.locked_targets == {4}
+    assert state.to_dict()["next_target_id"] == 8
 
     recalc_path = tmp_path / "recalculated_session.json"
     SessionData(
@@ -230,7 +231,7 @@ def test_review_optional_pending_edits_defaults_to_zero(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
     payload = result.to_dict(config=cfg)
-    payload["review"] = ReviewState(config=cfg).to_dict()
+    payload["review"] = ReviewState(TCRUZI_PROFILE, config=cfg).to_dict()
     del payload["review"]["pending_edits"]
 
     path = tmp_path / "old-review.json"
@@ -280,7 +281,7 @@ def test_bad_review_payload_fails_load(tmp_path, label):
     cfg = make_config()
     result = _make_result(tmp_path)
     payload = result.to_dict(config=cfg)
-    payload["review"] = ReviewState(config=cfg).to_dict()
+    payload["review"] = ReviewState(TCRUZI_PROFILE, config=cfg).to_dict()
     review = payload["review"]
     valid_lock_state = {
         "border_state": "in",
@@ -292,40 +293,40 @@ def test_bad_review_payload_fails_load(tmp_path, label):
     if label == "non-object":
         payload["review"] = []
     elif label == "missing-required":
-        del review["locked_parasites"]
+        del review["locked_targets"]
     elif label == "unknown-nucleus":
-        review["excluded_nuclei"] = [99]
+        review["excluded_hosts"] = [99]
     elif label == "unknown-parasite":
-        review["locked_parasites"] = [99]
+        review["locked_targets"] = [99]
     elif label == "bool-id":
-        review["excluded_nuclei"] = [True]
+        review["excluded_hosts"] = [True]
     elif label == "string-id":
-        review["discarded_nuclei"] = ["1"]
+        review["discarded_hosts"] = ["1"]
     elif label == "bad-watermark":
-        review["next_parasite_id"] = 0
+        review["next_target_id"] = 0
     elif label == "negative-pending":
         review["pending_edits"] = -1
     elif label == "bool-pending":
         review["pending_edits"] = True
     elif label == "stray-locked-state":
-        review["locked_nucleus_states"] = {"1": valid_lock_state}
+        review["locked_host_states"] = {"1": valid_lock_state}
     elif label == "stray-pre-discard":
         review["pre_discard_count_states"] = {"1": None}
     elif label == "bad-lock-shape":
-        review["locked_nuclei"] = [1]
-        review["locked_nucleus_states"] = {"1": {"border_state": "in"}}
+        review["locked_hosts"] = [1]
+        review["locked_host_states"] = {"1": {"border_state": "in"}}
     elif label == "bad-border-state":
-        review["locked_nuclei"] = [1]
-        review["locked_nucleus_states"] = {
+        review["locked_hosts"] = [1]
+        review["locked_host_states"] = {
             "1": {**valid_lock_state, "border_state": "maybe"}
         }
     elif label == "bad-bool":
-        review["locked_nuclei"] = [1]
-        review["locked_nucleus_states"] = {
+        review["locked_hosts"] = [1]
+        review["locked_host_states"] = {
             "1": {**valid_lock_state, "included": 1}
         }
     elif label == "bad-count-state":
-        review["discarded_parasites"] = [1]
+        review["discarded_targets"] = [1]
         review["pre_discard_count_states"] = {"1": "bogus"}
     elif label == "bad-coordinate":
         review["territories"] = {
@@ -340,39 +341,39 @@ def test_bad_review_payload_fails_load(tmp_path, label):
             "1": [[1, 2], [3, float("nan")], [4, 5]]
         }
     elif label == "archive-for-active-nucleus":
-        review["discarded_nucleus_runs"] = {"1": [[0, 0, 1]]}
+        review["discarded_host_runs"] = {"1": [[0, 0, 1]]}
     elif label == "overlapping-archive-runs":
-        review["discarded_nuclei"] = [1]
-        review["discarded_nucleus_runs"] = {"1": [[0, 0, 2], [0, 1, 3]]}
+        review["discarded_hosts"] = [1]
+        review["discarded_host_runs"] = {"1": [[0, 0, 2], [0, 1, 3]]}
     elif label == "archive-outside-image":
-        review["discarded_nuclei"] = [1]
-        review["discarded_nucleus_runs"] = {"1": [[result.image_height, 0, 1]]}
+        review["discarded_hosts"] = [1]
+        review["discarded_host_runs"] = {"1": [[result.image_height, 0, 1]]}
     elif label == "unknown-moved-parasite":
-        review["moved_parasites"] = [99]
+        review["moved_targets"] = [99]
     elif label == "unknown-moved-origin":
-        review["moved_parasites"] = [1]
-        review["moved_parasite_origins"] = {"99": [1.0, 2.0]}
+        review["moved_targets"] = [1]
+        review["moved_target_origins"] = {"99": [1.0, 2.0]}
     elif label == "origin-without-moved":
-        review["moved_parasite_origins"] = {"1": [100.0, 94.0]}
+        review["moved_target_origins"] = {"1": [100.0, 94.0]}
     elif label == "bad-origin-shape":
-        review["moved_parasites"] = [1]
-        review["moved_parasite_origins"] = {"1": [100.0]}
+        review["moved_targets"] = [1]
+        review["moved_target_origins"] = {"1": [100.0]}
     elif label == "bad-origin-coordinate":
-        review["moved_parasites"] = [1]
-        review["moved_parasite_origins"] = {"1": [100.0, "x"]}
+        review["moved_targets"] = [1]
+        review["moved_target_origins"] = {"1": [100.0, "x"]}
     elif label == "nonfinite-origin":
-        review["moved_parasites"] = [1]
-        review["moved_parasite_origins"] = {"1": [100.0, float("nan")]}
+        review["moved_targets"] = [1]
+        review["moved_target_origins"] = {"1": [100.0, float("nan")]}
     elif label == "overflow-origin":
-        review["moved_parasites"] = [1]
-        review["moved_parasite_origins"] = {"1": [10**400, 94.0]}
+        review["moved_targets"] = [1]
+        review["moved_target_origins"] = {"1": [10**400, 94.0]}
     elif label == "bool-origin":
-        review["moved_parasites"] = [1]
-        review["moved_parasite_origins"] = {"1": [True, 94.0]}
+        review["moved_targets"] = [1]
+        review["moved_target_origins"] = {"1": [True, 94.0]}
     elif label == "origin-for-created":
-        review["created_parasites"] = [1]
-        review["moved_parasites"] = [1]
-        review["moved_parasite_origins"] = {"1": [100.0, 94.0]}
+        review["created_targets"] = [1]
+        review["moved_targets"] = [1]
+        review["moved_target_origins"] = {"1": [100.0, 94.0]}
 
     with pytest.raises(ValueError, match="Review"):
         ImageAnalysisResult.from_dict(payload, cfg)
@@ -382,8 +383,8 @@ def test_session_load_wraps_bad_review_error(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
     payload = result.to_dict(config=cfg)
-    payload["review"] = ReviewState(config=cfg).to_dict()
-    payload["review"]["locked_parasites"] = [99]
+    payload["review"] = ReviewState(TCRUZI_PROFILE, config=cfg).to_dict()
+    payload["review"]["locked_targets"] = [99]
     session_payload = {
         "version": 2,
         "root_dir": str(tmp_path),
@@ -435,15 +436,15 @@ def test_legacy_session_without_review_keeps_existing_stats_and_pins(tmp_path):
     assert overlay_parasites is legacy.parasites
 
     # An explicit owner pin already present in legacy data is recognized.
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     legacy.review_state = state
-    assert state.created_parasites == set()
-    assert state._explicit_owner_ids == set()
+    assert state.created_targets == set()
+    assert state.explicit_owner_targets == set()
     state.update_stats(legacy)
     assert legacy.parasites[0].assigned_cell_id == 1
-    assert state.created_parasites == set()
+    assert state.created_targets == set()
     state.recalculate(legacy, cfg)
-    assert state.created_parasites == set()
+    assert state.created_targets == set()
     assert legacy.parasites[0].assigned_cell_id == 1
     assert legacy.stats.n_amas == 2
 
@@ -451,7 +452,7 @@ def test_legacy_session_without_review_keeps_existing_stats_and_pins(tmp_path):
 def test_excel_overlay_hides_discarded_and_unlinks_non_counted(tmp_path, monkeypatch):
     cfg = make_config()
     result = _make_result(tmp_path, reviewed=True)
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     result.review_state = state
     # Fixture parasite 3 starts as a trypomastigote; reclassify before pinning.
     state.apply(result, "reclassify_amastigote", ("parasite", 3))
@@ -507,7 +508,7 @@ def test_excel_overlay_hides_discarded_and_unlinks_non_counted(tmp_path, monkeyp
 def test_draw_territory_validates_whole_owner_and_no_other_active_labels(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     result.review_state = state
     original_labels = result.ensure_nuclei_labels(cfg).copy()
     original_ids = [int(n.id) for n in result.nuclei]
@@ -556,7 +557,7 @@ def test_draw_territory_validates_whole_owner_and_no_other_active_labels(tmp_pat
     assert state.territories == {1: replacement_points}
     assert list(state.to_dict()["territories"]) == ["1"]
     assert [int(n.id) for n in result.nuclei] == original_ids
-    assert state.created_nuclei == set()
+    assert state.created_hosts == set()
     assert np.array_equal(result.ensure_nuclei_labels(cfg), original_labels)
 
     # A locked neighbour still counts as active: its pixels remain forbidden and
@@ -584,22 +585,22 @@ def test_territory_blocks_new_nucleus_inside_and_conflicting_restore(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     result.review_state = state
     territory = [(50, 50), (200, 50), (200, 190), (50, 190)]
     territory_points = [(float(x), float(y)) for x, y in territory]
     assert state.apply(result, "draw_territory", ("nucleus", 1), territory)
 
     original_ids = [int(n.id) for n in result.nuclei]
-    original_watermark = state.to_dict()["next_nucleus_id"]
+    original_watermark = state.to_dict()["next_host_id"]
     original_labels = result.ensure_nuclei_labels(cfg).copy()
     inside = [(125, 140), (150, 140), (150, 165), (125, 165)]
     with pytest.raises(ValueError, match="would intrude into the estimated territory"):
         state.apply(result, "draw_nucleus", None, inside)
     assert [int(n.id) for n in result.nuclei] == original_ids
-    assert state.to_dict()["next_nucleus_id"] == original_watermark
+    assert state.to_dict()["next_host_id"] == original_watermark
     assert np.array_equal(result.ensure_nuclei_labels(cfg), original_labels)
-    assert state.created_nuclei == set()
+    assert state.created_hosts == set()
     assert state.territories == {1: territory_points}
 
     # Discarding the owner suspends its territory for association and lets a new
@@ -615,18 +616,18 @@ def test_territory_blocks_new_nucleus_inside_and_conflicting_restore(tmp_path):
     assert state.apply(result, "draw_nucleus", None, inside)
     new_nucleus = result.nuclei[-1]
     assert int(new_nucleus.id) == 4
-    assert state.created_nuclei == {4}
+    assert state.created_hosts == {4}
     with pytest.raises(ValueError, match="cannot include pixels of another active nucleus"):
         state.apply(result, "discard", ("nucleus", 1))
-    assert 1 in state.discarded_nuclei
+    assert 1 in state.discarded_hosts
     assert state.territories[1] == territory_points
 
     # Deleting only the region is allowed for a discarded owner and unblocks restore.
     assert state.apply(result, "delete_territory", ("nucleus", 1))
     assert state.territories == {}
-    assert 1 in state.discarded_nuclei
+    assert 1 in state.discarded_hosts
     assert state.apply(result, "discard", ("nucleus", 1))
-    assert 1 not in state.discarded_nuclei
+    assert 1 not in state.discarded_hosts
     assert any(int(n.id) == 4 for n in result.nuclei)
 
 
@@ -634,7 +635,7 @@ def test_valid_territory_reassigns_parasite_and_owner_delete_removes_territory(t
     cfg = make_config()
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     result.review_state = state
     territory = [(50, 50), (200, 50), (200, 190), (50, 190)]
     territory_points = [(float(x), float(y)) for x, y in territory]
@@ -652,7 +653,7 @@ def test_valid_territory_reassigns_parasite_and_owner_delete_removes_territory(t
     assert parasite.kind == "extracellular"
 
     assert state.apply(result, "discard", ("nucleus", 1))
-    assert 1 not in state.discarded_nuclei
+    assert 1 not in state.discarded_hosts
     state.recalculate(result, cfg)
     parasite = next(p for p in result.parasites if int(p.id) == 6)
     assert parasite.assigned_cell_id == 1
@@ -676,7 +677,7 @@ def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_associa
     result = _make_result(tmp_path)
     result.parasites.append(_parasite(6, 170, 170))
     invalid_owner = [(150.0, 150.0), (195.0, 150.0), (195.0, 195.0), (150.0, 195.0)]
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     state.territories = {1: invalid_owner}
     result.review_state = state
 
@@ -797,7 +798,7 @@ def test_config_stage_fields_partition_schema():
 def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     assert state.apply(result, "move_parasite", ("parasite", 1), (112.0, 108.0))
 
@@ -812,7 +813,7 @@ def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
     loaded = SessionData.load(session_path).results[0]
     loaded_state = loaded.review_state
     assert loaded_state is not None
-    assert loaded_state.to_dict()["moved_parasites"] == [1]
+    assert loaded_state.to_dict()["moved_targets"] == [1]
 
     # Fresh CH2 has a duplicate near the moved position and a new distant spot.
     fresh_parasites = [
@@ -836,7 +837,7 @@ def test_moved_parasite_roundtrips_in_session_and_survives_ch2_merge(tmp_path):
 def test_multiple_moves_roundtrip_suppress_source_and_current_not_distant(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     assert state.apply(result, "move_parasite", ("parasite", 1), (112.0, 108.0))
     first_path = tmp_path / "moved_once.json"
@@ -850,11 +851,11 @@ def test_multiple_moves_roundtrip_suppress_source_and_current_not_distant(tmp_pa
     first_loaded = SessionData.load(first_path).results[0]
     first_state = first_loaded.review_state
     assert first_state is not None
-    assert first_state._moved_parasite_origins == {1: (100.0, 94.0)}
+    assert first_state.moved_target_origins == {1: (100.0, 94.0)}
     assert first_state.apply(
         first_loaded, "move_parasite", ("parasite", 1), (130.0, 140.0)
     )
-    assert first_state._moved_parasite_origins == {1: (100.0, 94.0)}
+    assert first_state.moved_target_origins == {1: (100.0, 94.0)}
 
     second_path = tmp_path / "moved_twice.json"
     SessionData(
@@ -867,8 +868,8 @@ def test_multiple_moves_roundtrip_suppress_source_and_current_not_distant(tmp_pa
     loaded = SessionData.load(second_path).results[0]
     loaded_state = loaded.review_state
     assert loaded_state is not None
-    assert loaded_state.to_dict()["moved_parasites"] == [1]
-    assert loaded_state.to_dict()["moved_parasite_origins"] == {
+    assert loaded_state.to_dict()["moved_targets"] == [1]
+    assert loaded_state.to_dict()["moved_target_origins"] == {
         "1": [100.0, 94.0]
     }
     by_id = {int(p.id): p for p in loaded.parasites}
@@ -895,8 +896,8 @@ def test_legacy_moved_id_without_origin_loads_and_dedups_only_current(tmp_path):
     result.parasites[0].x = 112.0
     result.parasites[0].y = 108.0
     payload = result.to_dict(config=cfg)
-    review = ReviewState(config=cfg).to_dict()
-    review["moved_parasites"] = [1]
+    review = ReviewState(TCRUZI_PROFILE, config=cfg).to_dict()
+    review["moved_targets"] = [1]
     payload["review"] = review
     path = tmp_path / "legacy_moved.json"
     path.write_text(
@@ -905,9 +906,9 @@ def test_legacy_moved_id_without_origin_loads_and_dedups_only_current(tmp_path):
     loaded = SessionData.load(path).results[0]
     loaded_state = loaded.review_state
     assert loaded_state is not None
-    assert loaded_state._moved_parasites == {1}
-    assert loaded_state._moved_parasite_origins == {}
-    assert "moved_parasite_origins" not in loaded_state.to_dict()
+    assert loaded_state.moved_targets == {1}
+    assert loaded_state.moved_target_origins == {}
+    assert "moved_target_origins" not in loaded_state.to_dict()
 
     loaded_state.merge_redetection(
         loaded,
@@ -924,21 +925,21 @@ def test_legacy_moved_id_without_origin_loads_and_dedups_only_current(tmp_path):
     assert loaded_state.apply(
         loaded, "move_parasite", ("parasite", 1), (150.0, 150.0)
     )
-    assert loaded_state._moved_parasite_origins == {}
+    assert loaded_state.moved_target_origins == {}
 
 
 def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     result.review_state = state
     assert state.apply(result, "add_extracellular", None, (200.0, 200.0))
-    created_id = next(iter(state.created_parasites))
+    created_id = next(iter(state.created_targets))
     assert state.apply(
         result, "move_parasite", ("parasite", created_id), (240.0, 220.0)
     )
-    assert created_id in state._moved_parasites
-    assert state._moved_parasite_origins == {}
+    assert created_id in state.moved_targets
+    assert state.moved_target_origins == {}
 
     path = tmp_path / "manual_moved.json"
     SessionData(
@@ -952,8 +953,8 @@ def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
     loaded_state = loaded.review_state
     assert loaded_state is not None
     payload = loaded_state.to_dict()
-    assert payload["moved_parasites"] == [created_id]
-    assert "moved_parasite_origins" not in payload
+    assert payload["moved_targets"] == [created_id]
+    assert "moved_target_origins" not in payload
 
     loaded_state.merge_redetection(
         loaded,
@@ -976,34 +977,34 @@ def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
 def test_delete_created_parasite_clears_move_provenance_and_roundtrips(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     result.review_state = state
     assert state.apply(result, "add_amastigote", None, (160.0, 170.0))
-    parasite_id = next(iter(state.created_parasites))
+    parasite_id = next(iter(state.created_targets))
     assert state.apply(
         result, "move_parasite", ("parasite", parasite_id), (170.0, 180.0)
     )
-    assert state._moved_parasite_origins == {}
+    assert state.moved_target_origins == {}
     assert state.apply(result, "delete", ("parasite", parasite_id))
-    assert parasite_id not in state._moved_parasites
-    assert state._moved_parasite_origins == {}
+    assert parasite_id not in state.moved_targets
+    assert state.moved_target_origins == {}
     payload = state.to_dict()
-    assert "moved_parasites" not in payload
-    assert "moved_parasite_origins" not in payload
+    assert "moved_targets" not in payload
+    assert "moved_target_origins" not in payload
     assert not state.is_empty()
-    assert ReviewState.from_dict(payload, cfg) == state
+    assert ReviewState.from_dict(payload, TCRUZI_PROFILE) == state
 
 
 def test_discarded_parasite_keeps_owner_across_ch1_merge_and_restores(tmp_path):
     cfg = make_config()
     result = _make_result(tmp_path)
-    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     state.recalculate(result, cfg)
     parasite = next(p for p in result.parasites if int(p.id) == 1)
     assert parasite.assigned_cell_id == 1 and not parasite.manual
     assert state.apply(result, "discard", ("parasite", 1))
-    assert state._pre_discard_count_state[1] is None
+    assert state.pre_discard_count_states[1] is None
     assert parasite.assigned_cell_id == 1
     assert parasite.count_state == "excluded_manual"
 
@@ -1027,10 +1028,10 @@ def test_discarded_parasite_keeps_owner_across_ch1_merge_and_restores(tmp_path):
     kept = next(p for p in result.parasites if int(p.id) == 1)
     assert kept.assigned_cell_id == 1
     assert kept.count_state == "excluded_manual"
-    assert 1 in state.discarded_parasites
+    assert 1 in state.discarded_targets
 
     assert state.apply(result, "discard", ("parasite", 1))
-    assert 1 not in state.discarded_parasites
+    assert 1 not in state.discarded_targets
     assert kept.assigned_cell_id == 1
     assert kept.count_state is None
     state.recalculate(result, cfg)
@@ -1079,7 +1080,7 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
         image_height=shape[0],
     )
     result.nuclei_labels = rasterize_nuclei_labels(result.nuclei, [], shape, cfg)
-    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     state.recalculate(result, cfg)
 
@@ -1090,7 +1091,7 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
     assert state.apply(result, "draw_territory", ("nucleus", 3), territory3)
     assert state.apply(result, "discard", ("nucleus", 4))
     assert state.apply(result, "draw_nucleus", None, [(40, 310), (95, 310), (95, 360), (40, 360)])
-    created_nid = next(iter(state.created_nuclei))
+    created_nid = next(iter(state.created_hosts))
 
     assert state.apply(result, "lock", ("parasite", 2))
     assert state.apply(result, "reclassify_trypomastigote", ("parasite", 3))
@@ -1098,7 +1099,7 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
     assert state.apply(result, "discard", ("parasite", 5))
     assert state.apply(result, "assign", ("parasite", 6), 6)
     assert state.apply(result, "add_extracellular", None, (420.0, 330.0))
-    created_pid = next(iter(state.created_parasites))
+    created_pid = next(iter(state.created_targets))
 
     # Fresh CH1 detections:
     #   - overlap locked n1 (must be suppressed)
@@ -1151,14 +1152,14 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
     assert len(new_nuclei) == 2
     assert all(int(n.id) > created_nid for n in new_nuclei)
     # Discarded n4 (archived when draw_nucleus committed) stays suppressed and restorable.
-    assert 4 in state.discarded_nuclei
+    assert 4 in state.discarded_hosts
     assert state.discarded_nucleus_mask(4) is not None
     assert state.apply(result, "discard", ("nucleus", 4))
-    assert 4 not in state.discarded_nuclei
+    assert 4 not in state.discarded_hosts
     assert result.nuclei_labels is not None
     assert np.any(result.nuclei_labels == 4)
     assert state.apply(result, "discard", ("nucleus", 4))
-    assert 4 in state.discarded_nuclei
+    assert 4 in state.discarded_hosts
     assert state.territories == {3: territory3}
     assert not state.territories_needing_repair
 
@@ -1170,14 +1171,14 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
     assert par_by_id[2].assigned_cell_id == 2
     assert par_by_id[3].kind == "trypomastigote"
     assert par_by_id[4].assigned_cell_id is None
-    assert 5 in state.discarded_parasites
+    assert 5 in state.discarded_targets
     assert par_by_id[6].assigned_cell_id == 6
     assert par_by_id[created_pid].kind == "extracellular"
     # Locked nucleus 1 membership remained strictly closed (no new parasite assigned to 1).
     owners_of_1 = [
         int(p.id)
         for p in result.parasites
-        if int(p.id) not in state.discarded_parasites and p.assigned_cell_id == 1
+        if int(p.id) not in state.discarded_targets and p.assigned_cell_id == 1
     ]
     assert owners_of_1 == [1]
     # New parasite near (255, 340) was added and linked to the fresh nucleus near (240, 340).
@@ -1191,7 +1192,7 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
 def test_result_recompute_association_respects_review_state_locks(tmp_path):
     cfg = make_config(max_cytoplasm_distance_px=95.0)
     result = _make_result(tmp_path)
-    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     state.recalculate(result, cfg)
     assert state.apply(result, "lock", ("nucleus", 1))
@@ -1228,7 +1229,7 @@ def test_merge_ch1_rasterizes_kept_nuclei_when_old_labels_missing_and_enforces_d
         image_width=0,
         image_height=0,
     )
-    state = ReviewState(config=cfg)
+    state = ReviewState(TCRUZI_PROFILE, config=cfg)
     result.review_state = state
     assert state.apply(result, "lock_geometry", ("nucleus", 1))
 
@@ -1302,7 +1303,7 @@ def test_regional_merge_ch1_preserves_outside_labels_and_rebinds_outside_links(
         image_height=shape[0],
     )
     result.nuclei_labels = rasterize_nuclei_labels(nuclei, [], shape, cfg)
-    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     state.recalculate(result, cfg)
     state.pending_edits = 3
@@ -1392,7 +1393,7 @@ def test_regional_merge_ch2_preserves_outside_parasites_and_links(tmp_path):
         image_width=shape[1],
         image_height=shape[0],
     )
-    state = ReviewState.from_unreviewed(cfg, result.parasites)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, result.parasites)
     result.review_state = state
     state.recalculate(result, cfg)
     state.pending_edits = 2
@@ -1481,7 +1482,7 @@ def _single_nucleus_result(tmp_path, shape, nucleus):
         image_width=shape[1],
         image_height=shape[0],
     )
-    state = ReviewState.from_unreviewed(cfg, [])
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, [])
     result.review_state = state
     state.recalculate(result, cfg)
     return result, state

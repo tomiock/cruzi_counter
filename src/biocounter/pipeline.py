@@ -27,7 +27,8 @@ from .core.models import FieldStats, HostObject, ImageSet, TargetObject
 from .profiles.tcruzi.io import discover_image_sets, safe_overlay_filename
 from .core.geometry import rasterize_nuclei_labels
 from .overlay import render_overlay
-from .review_state import ReviewState
+from .profiles.tcruzi.profile import TCRUZI_PROFILE
+from .review.api import ReviewState
 
 
 @dataclass
@@ -117,6 +118,43 @@ class ImageAnalysisResult:
         """Drop cached labels after a geometry mutation (None cache is conforming)."""
         self.nuclei_labels = None
 
+    @property
+    def hosts(self) -> list[HostObject]:
+        return self.nuclei
+
+    @hosts.setter
+    def hosts(self, value: list[HostObject]) -> None:
+        self.nuclei = value
+
+    @property
+    def border_hosts(self) -> list[HostObject]:
+        return self.border_nuclei
+
+    @border_hosts.setter
+    def border_hosts(self, value: list[HostObject]) -> None:
+        self.border_nuclei = value
+
+    @property
+    def targets(self) -> list[TargetObject]:
+        return self.parasites
+
+    @targets.setter
+    def targets(self, value: list[TargetObject]) -> None:
+        self.parasites = value
+
+    @property
+    def host_labels(self) -> Optional[np.ndarray]:
+        return self.nuclei_labels
+
+    @host_labels.setter
+    def host_labels(self, value: Optional[np.ndarray]) -> None:
+        self.nuclei_labels = value
+
+    def ensure_host_labels(
+        self, config: ConfigValues | None = None
+    ) -> Optional[np.ndarray]:
+        return self.ensure_nuclei_labels(config)
+
     def ensure_nuclei_labels(
         self, config: ConfigValues | None = None
     ) -> Optional[np.ndarray]:
@@ -128,8 +166,8 @@ class ImageAnalysisResult:
         if shape is None:
             return None
         nuclei, border_nuclei = self.nuclei, self.border_nuclei
-        if self.review_state and self.review_state.discarded_nucleus_runs:
-            archived = self.review_state.discarded_nucleus_runs
+        if self.review_state and self.review_state.discarded_host_runs:
+            archived = self.review_state.discarded_host_runs
             nuclei = [n for n in nuclei if n.id not in archived]
             border_nuclei = [n for n in border_nuclei if n.id not in archived]
         labels = rasterize_nuclei_labels(nuclei, border_nuclei, shape, config)
@@ -272,9 +310,8 @@ class ImageAnalysisResult:
         review_payload = d.get("review")
         review_state = None
         if review_payload is not None:
-            review_state = ReviewState.from_dict(
-                review_payload, copy.deepcopy(effective_config)
-            )
+            review_state = ReviewState.from_dict(review_payload, TCRUZI_PROFILE)
+            review_state.config = copy.deepcopy(effective_config)
         res = cls(
             sample_id=d["sample_id"],
             condition=d["condition"],

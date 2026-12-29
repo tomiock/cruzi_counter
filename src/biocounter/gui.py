@@ -644,10 +644,10 @@ class BiocounterMainWindow(QMainWindow):
         if state is not None:
             if state.pending_edits:
                 lines.append(f"{state.pending_edits} pending review edit(s)")
-            if state.excluded_nuclei:
-                lines.append(f"Excluded nuclei: {len(state.excluded_nuclei)}")
-            if state.discarded_parasites:
-                lines.append(f"Discarded parasites: {len(state.discarded_parasites)}")
+            if state.excluded_hosts:
+                lines.append(f"Excluded hosts: {len(state.excluded_hosts)}")
+            if state.discarded_targets:
+                lines.append(f"Discarded targets: {len(state.discarded_targets)}")
         lines.append(f"Reviewed: {'yes' if result.reviewed else 'no'}")
         return "\n".join(lines)
 

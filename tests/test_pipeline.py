@@ -32,7 +32,8 @@ from biocounter.pipeline import (
     analyze_image_set,
     detect_image_stages,
 )
-from biocounter.review_state import ReviewState
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review.api import ReviewState
 
 
 def _has_tiff_images(directory: Path) -> bool:
@@ -258,7 +259,7 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
     plain = analyze_image_set(img_set, field_cfg)
     assert res.stats.n_amas == 1
 
-    state = ReviewState.from_unreviewed(field_cfg, res.parasites)
+    state = ReviewState.from_unreviewed(TCRUZI_PROFILE, res.parasites)
     host_id = next(
         int(p.assigned_cell_id)
         for p in res.parasites
@@ -298,7 +299,7 @@ def test_session_roundtrip_preserves_applied_config_and_review_recompute(
     assert loaded_reviewed.stats.to_dict() == expected_reviewed
     assert loaded_reviewed.review_state is not None
     assert loaded_reviewed.review_state.config == field_cfg
-    assert other_id in loaded_reviewed.review_state.excluded_nuclei
+    assert other_id in loaded_reviewed.review_state.excluded_hosts
     loaded_reviewed.review_state.recalculate(loaded_reviewed)
     assert loaded_reviewed.stats.to_dict() == expected_reviewed
     amastigote = next(

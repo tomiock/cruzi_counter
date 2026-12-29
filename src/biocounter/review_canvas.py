@@ -873,7 +873,7 @@ class ContourCanvas(QGraphicsView):
         self._parasite_by_id = {int(p.id): p for p in result.parasites}
         labels = getattr(result, "nuclei_labels", None)
         state = getattr(result, "review_state", None)
-        archived_runs = getattr(state, "discarded_nucleus_runs", None) or {}
+        archived_runs = getattr(state, "discarded_host_runs", None) or {}
         for n in _all_nuclei(result):
             nid = int(n.id)
             pts = None

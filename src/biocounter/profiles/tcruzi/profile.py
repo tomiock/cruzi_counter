@@ -19,6 +19,7 @@ from .config import CONFIG_SCHEMA
 from .detection.nuclei import HOST_DETECTOR
 from .detection.parasites import TARGET_CLASSIFIER, TARGET_DETECTOR
 from .io import CHANNELS, METADATA_FIELDS
+from .review import TCRUZI_REVIEW_POLICY
 
 CLASSES: tuple[ClassSpec, ...] = (
     ClassSpec(
@@ -128,6 +129,10 @@ class TcruziProfile:
     diagnostics: tuple[DiagnosticSpec, ...] = DIAGNOSTIC_SPECS
     stages: tuple[StageSpec, ...] = STAGES
     strategies: Strategies = STRATEGIES
+    review_policy: object = TCRUZI_REVIEW_POLICY
+    excel_spec: object = None
+    ui: object = None
+    legacy_sessions: tuple[object, ...] = ()
 
 
 TCRUZI_PROFILE = TcruziProfile()

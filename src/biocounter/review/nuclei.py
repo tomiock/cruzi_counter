@@ -1,35 +1,64 @@
-"""CH1 photometric review for nucleus detections.
+"""Photometric review for host detections.
 
-``review_nuclei`` only reads ``ch1_rgb``/``labels`` and returns advisory
+``review_nuclei`` only reads ``channel_image``/``labels`` and returns advisory
 English reason strings keyed by existing label id. The exact raster label
 stays outside this module; nothing here writes, redetects or re-splits.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 import cv2
 import numpy as np
 from scipy import ndimage as ndi
 
-from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .profiles.tcruzi.io import extract_dominant_channel
-from .core.detection.nuclei import estimate_background_and_illumination
+from ..core.api import estimate_background_and_illumination
+
+
+@dataclass(frozen=True)
+class _GenericReviewSettings:
+    bg_radius: int
+    illum_floor: float
+    smooth_sigma: float
+    min_intensity: float
+    snr_threshold: float
+    channel_label: str = "channel"
+
+
+def _dominant_signal_channel(image: np.ndarray) -> np.ndarray:
+    if image.ndim == 2:
+        return image.astype(np.float32)
+    scores = []
+    for c in range(min(3, image.shape[2])):
+        ch = image[:, :, c]
+        med = float(np.median(ch))
+        scores.append(
+            (float(np.percentile(ch, 99.98)) - med, float(ch.max()) - med)
+        )
+    best = max(range(len(scores)), key=lambda i: (scores[i][0], scores[i][1], -i))
+    return image[:, :, best].astype(np.float32)
 
 
 def review_nuclei(
-    ch1_rgb: np.ndarray,
+    channel_image: np.ndarray,
     labels: np.ndarray,
+    *,
+    policy: Any = None,
+    config: Any = None,
 ) -> dict[int, str]:
-    """Return conservative CH1 photometric review reasons keyed by label id.
+    """Return conservative photometric review reasons keyed by label id.
 
-    Only reads ``ch1_rgb`` and ``labels``; never mutates or changes detections,
-    counts or masks.  A label is flagged only for specific CH1 evidence:
+    Only reads ``channel_image`` and ``labels``; never mutates or changes
+    detections, counts or masks.  A label is flagged only for specific channel
+    evidence:
 
     * possible artificial watershed split: a touching fragment is at most half
       as bright as its brightest touching neighbor and lacks an independent
       intensity maximum (no dip to the shared boundary beyond noise); or
-    * weak core: its background-corrected smoothed CH1 peak sits within 4σ of
-      the segmentation threshold and within 4σ of its local background shell.
+    * weak core: its background-corrected smoothed channel peak sits within 4σ
+      of the segmentation threshold and within 4σ of its local background shell.
 
     Border clipping, shape irregularity, low solidity and small area are never
     reasons.  Unflagged ids are omitted (empty dict when nothing is flagged).
@@ -37,22 +66,38 @@ def review_nuclei(
     labels_arr = np.asarray(labels)
     if labels_arr.ndim != 2:
         raise ValueError("labels must be a 2-D array")
-    ch1_arr = np.asarray(ch1_rgb)
-    if ch1_arr.ndim not in (2, 3) or ch1_arr.shape[:2] != labels_arr.shape:
-        raise ValueError("ch1_rgb shape must match labels")
+    channel_arr = np.asarray(channel_image)
+    if channel_arr.ndim not in (2, 3) or channel_arr.shape[:2] != labels_arr.shape:
+        raise ValueError("channel_image shape must match labels")
     h, w = labels_arr.shape
     uniq = np.unique(labels_arr)
     ids = [int(v) for v in uniq if int(v) != 0]
     if not ids:
         return {}
 
-    gray = extract_dominant_channel(ch1_arr)
-    cfg = DEFAULT_CONFIG
-    bg, illum = estimate_background_and_illumination(gray, cfg.nuclei_bg_radius)
+    extractor = _dominant_signal_channel
+    params = None
+    hook = getattr(policy, "review_nuclei_settings", None)
+    if callable(hook):
+        params, hook_extractor = hook(config)
+        if callable(hook_extractor):
+            extractor = hook_extractor
+    if params is None:
+        params = _GenericReviewSettings(
+            bg_radius=85,
+            illum_floor=0.22,
+            smooth_sigma=1.8,
+            min_intensity=6.0,
+            snr_threshold=3.8,
+            channel_label="channel",
+        )
+    channel_label = str(getattr(params, "channel_label", "channel"))
+    gray = extractor(channel_arr)
+    bg, illum = estimate_background_and_illumination(gray, params.bg_radius)
     fg = np.maximum(gray - bg, 0.0)
-    fg_corr = fg / np.clip(illum, cfg.nuclei_illum_floor, 1.8)
+    fg_corr = fg / np.clip(illum, params.illum_floor, 1.8)
     smooth = cv2.GaussianBlur(
-        fg_corr, (0, 0), sigmaX=cfg.nuclei_smooth_sigma, sigmaY=cfg.nuclei_smooth_sigma
+        fg_corr, (0, 0), sigmaX=params.smooth_sigma, sigmaY=params.smooth_sigma
     )
 
     low = smooth[smooth <= np.percentile(smooth, 65)]
@@ -60,7 +105,7 @@ def review_nuclei(
     mad = float(np.median(np.abs(low - med))) if low.size else 1.0
     sigma = max(1.4826 * mad, 0.75)
     threshold = max(
-        cfg.nuclei_min_intensity, med + cfg.nuclei_snr_threshold * sigma
+        params.min_intensity, med + params.snr_threshold * sigma
     )
 
     background = labels_arr == 0
@@ -144,7 +189,7 @@ def review_nuclei(
 
         if split:
             reasons[lab] = (
-                f"Possible artificial split (CH1): the weak nucleus "
+                f"Possible artificial split ({channel_label}): the weak nucleus "
                 f"(max {peak:.1f} vs threshold {threshold:.1f}) has no "
                 f"independent peak next to neighbor #{best_neighbor} "
                 f"(max {nb_peak:.1f}; shared border {shared_max:.1f}); "
@@ -152,7 +197,7 @@ def review_nuclei(
             )
         elif weak_core:
             reasons[lab] = (
-                f"Faint nucleus in CH1: max {peak:.1f} barely above threshold "
+                f"Faint nucleus in {channel_label}: max {peak:.1f} barely above threshold "
                 f"{threshold:.1f} ({(peak - threshold) / sigma:.1f}σ) and "
                 f"+{peak - shell:.1f} above the background ring "
                 f"({shell:.1f}); possible false positive or truly faint nucleus."

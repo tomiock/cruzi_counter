@@ -2,7 +2,7 @@
 
 The module owns human review flags, manual geometry edits, and deterministic
 derived counts for one image.  The association code is reused read-only;
-``result.nuclei_labels`` is never modified in place (draw/delete replace it
+``result.host_labels`` is never modified in place (draw/delete replace it
 with a fresh copy).
 """
 
@@ -17,35 +17,42 @@ import cv2
 import numpy as np
 from skimage.measure import regionprops
 
-from .profiles.tcruzi.association import (
-    BORDER_UNCERTAIN_REASON,
-    associate_parasites_to_cells,
-    compute_stats,
-    effective_border_state,
-)
-from .core.config import ConfigValues
-from .core.geometry import (
+from ..core.api import (
+    AssociationResult,
+    ConfigValues,
+    FieldStats,
+    Geometry,
+    HostDetectionResult,
+    HostObject,
+    LoadedField,
+    StageDiagnostics,
+    TargetClassificationResult,
+    TargetObject,
     center_in_region,
     edge_distance,
+    effective_border_state,
     field_shape,
     rasterize_nuclei_labels,
     rasterize_polygon_crop,
 )
-from .profiles.tcruzi.config import DEFAULT_CONFIG
-from .core.models import Geometry, HostObject, TargetObject
+from .contracts import ReviewProfile, class_spec_for
+from .merge import MergeMixin
 
 _SELECTION_KINDS = ("nucleus", "parasite")
-_RECLASSIFY_KINDS = {
-    "reclassify_amastigote": "amastigote",
-    "reclassify_trypomastigote": "trypomastigote",
-    "reclassify_extracellular": "extracellular",
-}
-_ADD_KINDS = {
-    "add_amastigote": "amastigote",
-    "add_trypomastigote": "trypomastigote",
-    "add_extracellular": "extracellular",
-}
 _MISSING = object()
+
+
+def _policy_hook(profile: Any, name: str, default: Any = None) -> Any:
+    policy = getattr(profile, "review_policy", None)
+    hook = getattr(policy, name, None) if policy is not None else None
+    return hook if callable(hook) else default
+
+
+def _migrate_legacy_review_payload(payload: dict, profile: Any) -> dict:
+    hook = _policy_hook(profile, "migrate_legacy_review_payload")
+    if hook is not None:
+        return hook(dict(payload))
+    return payload
 
 _BORDER_STATES = ("in", "out")
 _COUNT_STATES = ("excluded_border", "excluded_manual", "unassigned_manual")
@@ -93,13 +100,13 @@ def _parse_id_map(value: Any, label: str) -> dict[int, Any]:
     return parsed
 
 
-def _parse_discarded_nucleus_runs(
+def _parse_discarded_host_runs(
     value: Any, discarded_ids: set[int]
 ) -> dict[int, tuple[tuple[int, int, int], ...]]:
-    raw = _parse_id_map(value, "discarded_nucleus_runs")
+    raw = _parse_id_map(value, "discarded_host_runs")
     parsed: dict[int, tuple[tuple[int, int, int], ...]] = {}
     for nucleus_id, entries in raw.items():
-        label = f"discarded_nucleus_runs[{nucleus_id}]"
+        label = f"discarded_host_runs[{nucleus_id}]"
         if not isinstance(entries, (list, tuple)) or not entries:
             raise ValueError(
                 f"Review '{label}' must be a non-empty list of [row, start, end] runs."
@@ -135,19 +142,19 @@ def _parse_discarded_nucleus_runs(
     stray = sorted(set(parsed) - discarded_ids)
     if stray:
         raise ValueError(
-            "Review 'discarded_nucleus_runs' contains nucleus ID(s) that are not "
+            "Review 'discarded_host_runs' contains host ID(s) that are not "
             f"discarded: {stray}."
         )
     return parsed
 
 
-def _parse_moved_parasite_origins(
+def _parse_moved_target_origins(
     value: Any,
 ) -> dict[int, tuple[float, float]]:
-    raw = _parse_id_map(value, "moved_parasite_origins")
+    raw = _parse_id_map(value, "moved_target_origins")
     parsed: dict[int, tuple[float, float]] = {}
     for parasite_id, point in raw.items():
-        label = f"moved_parasite_origins[{parasite_id}]"
+        label = f"moved_target_origins[{parasite_id}]"
         if not isinstance(point, (list, tuple)) or len(point) != 2:
             raise ValueError(f"Review '{label}' must be an [x, y] point.")
         x, y = point
@@ -218,6 +225,10 @@ def _parse_selection(selection: Any) -> tuple[str, int]:
     if not isinstance(selection, (tuple, list)) or len(selection) != 2:
         raise ValueError("Invalid selection.")
     kind, raw_id = selection
+    if kind in ("host", "nucleus"):
+        kind = "nucleus"
+    elif kind in ("target", "parasite"):
+        kind = "parasite"
     if kind not in _SELECTION_KINDS:
         raise ValueError("Invalid object kind.")
     if isinstance(raw_id, bool) or not isinstance(raw_id, (int, np.integer)):
@@ -267,7 +278,7 @@ def _owner_id(payload: Any) -> int:
     if isinstance(payload, (tuple, list)):
         if (
             len(payload) == 2
-            and payload[0] == "nucleus"
+            and payload[0] in ("host", "nucleus")
             and not isinstance(payload[1], bool)
             and isinstance(payload[1], (int, np.integer))
         ):
@@ -280,23 +291,103 @@ def _owner_id(payload: Any) -> int:
 
 
 @dataclass
-class ReviewState:
+class ReviewState(MergeMixin):
     """Review flags, manual overrides and derived statistics for one image."""
 
-    config: ConfigValues = field(default_factory=lambda: DEFAULT_CONFIG)
-    excluded_nuclei: set[int] = field(default_factory=set)
-    discarded_nuclei: set[int] = field(default_factory=set)
+    def __post_init__(self) -> None:
+        if getattr(self.profile, "review_policy", None) is None:
+            raise ValueError("ReviewState requires a profile with a review_policy.")
+        if self.config is None:
+            hook = _policy_hook(self.profile, "resolve_config")
+            self.config = copy.deepcopy(
+                hook(None)
+                if hook is not None
+                else ConfigValues.defaults(self.profile.config_schema)
+            )
+
+    def _resolve_config(
+        self, config: Optional[ConfigValues], result: Any = None
+    ) -> ConfigValues:
+        if config is not None:
+            return config
+        if self.config is not None:
+            return self.config
+        applied = getattr(result, "applied_config", None) if result is not None else None
+        if applied is not None:
+            return applied  # type: ignore[return-value]
+        hook = _policy_hook(self.profile, "resolve_config")
+        if hook is not None:
+            return hook(None)
+        return ConfigValues.defaults(self.profile.config_schema)
+
+    def _policy(self) -> Any:
+        return self.profile.review_policy
+
+    def _validate_drawn_host(
+        self, host: HostObject, result: Any, config: ConfigValues
+    ) -> None:
+        hook = _policy_hook(self.profile, "validate_drawn_host")
+        if hook is not None and not hook(host, result, config):
+            raise ValueError(
+                "The drawn host does not meet the profile's eligibility rules."
+            )
+
+    def _can_assign_host(
+        self, host: HostObject, target: TargetObject, result: Any, config: ConfigValues
+    ) -> None:
+        hook = _policy_hook(self.profile, "can_assign_host")
+        if hook is not None and not hook(host, target, result, config):
+            raise ValueError(
+                "The selected host does not meet eligibility rules for assignment."
+            )
+
+    def _exclusion_reason(
+        self,
+        target: TargetObject,
+        host: Optional[HostObject],
+        result: Any,
+        config: ConfigValues,
+    ) -> Optional[str]:
+        hook = _policy_hook(self.profile, "count_exclusion_reason")
+        if hook is None:
+            return None
+        return hook(target, host, result, config)
+
+    def _border_uncertainty(
+        self, host: HostObject, result: Any, config: ConfigValues
+    ) -> tuple[bool, Optional[str]]:
+        hook = _policy_hook(self.profile, "border_uncertainty")
+        if hook is not None:
+            return hook(host, result, config)
+        unknown = bool(getattr(result, "membrane_unknown", False))
+        return unknown, None
+
+    def _class_spec(self, class_id: Optional[str]) -> Any:
+        if not class_id:
+            return None
+        try:
+            return class_spec_for(self.profile, str(class_id))
+        except ValueError:
+            return None
+
+    def _is_assignable(self, class_id: Optional[str]) -> bool:
+        spec = self._class_spec(class_id)
+        return bool(spec is not None and spec.assignable_to_host)
+
+    profile: ReviewProfile = field(compare=False, repr=False)
+    excluded_hosts: set[int] = field(default_factory=set)
+    discarded_hosts: set[int] = field(default_factory=set)
     # Sparse immutable original label footprints of discarded nuclei, archived
     # when a geometry edit first replaces the legacy intact label mask.
-    discarded_nucleus_runs: dict[int, tuple[tuple[int, int, int], ...]] = field(
+    discarded_host_runs: dict[int, tuple[tuple[int, int, int], ...]] = field(
         default_factory=dict
     )
-    discarded_parasites: set[int] = field(default_factory=set)
+    discarded_targets: set[int] = field(default_factory=set)
     # Reviewer-created origin for this review session only.  Origin is
     # tracked here, never inferred from the manual display flag; imported and
     # detector marks stay discardable instead of deletable.
-    created_nuclei: set[int] = field(default_factory=set)
-    created_parasites: set[int] = field(default_factory=set)
+    created_hosts: set[int] = field(default_factory=set)
+    created_targets: set[int] = field(default_factory=set)
     territories: dict[int, list[tuple[float, float]]] = field(default_factory=dict)
     # Active territories whose persisted polygon fails the topology gate (for
     # example a legacy outline that no longer contains its nucleus or covers
@@ -304,51 +395,60 @@ class ReviewState:
     # excluded from association and ordinary topology checks until repaired or
     # removed.  Derived on load, never serialized.
     territories_needing_repair: set[int] = field(default_factory=set)
-    locked_nuclei: set[int] = field(default_factory=set)
-    # Geometry-only nucleus locks (CH1): protect shape/territory/delete/discard
+    locked_hosts: set[int] = field(default_factory=set)
+    # Geometry-only host locks: protect shape/territory/delete/discard
     # without freezing associations, membership, counts or border state.
-    geometry_locked_nuclei: set[int] = field(default_factory=set)
-    locked_parasites: set[int] = field(default_factory=set)
+    geometry_locked_hosts: set[int] = field(default_factory=set)
+    locked_targets: set[int] = field(default_factory=set)
 
     # Monotonic ID watermarks: valid IDs are never reused after delete+add.
-    _next_nucleus_id: int = 1
-    _next_parasite_id: int = 1
+    next_host_id: int = 1
+    next_target_id: int = 1
     # Explicit unassign survives recalculate (until assign/reclassify/unlock).
-    _unassigned_ids: set[int] = field(default_factory=set)
+    unassigned_targets: set[int] = field(default_factory=set)
     # A manually chosen kind survives production demotion even without an owner.
-    _manual_kind_ids: set[int] = field(default_factory=set)
+    manual_kind_targets: set[int] = field(default_factory=set)
     # Only explicit owner choices pin an owner; automatic links stay relinkable.
-    _explicit_owner_ids: set[int] = field(default_factory=set)
+    explicit_owner_targets: set[int] = field(default_factory=set)
     # Detector parasites explicitly repositioned by the reviewer.
-    _moved_parasites: set[int] = field(default_factory=set)
+    moved_targets: set[int] = field(default_factory=set)
     # Original detector coordinates of the first move for automatically
-    # detected/imported parasites, so CH2 merges suppress both footprints.
-    _moved_parasite_origins: dict[int, tuple[float, float]] = field(
+    # detected/imported targets, so target-channel merges suppress both footprints.
+    moved_target_origins: dict[int, tuple[float, float]] = field(
         default_factory=dict
     )
     # Frozen lock state: (border_state, reason, membrane_unknown, included)
-    _locked_nucleus_state: dict[int, tuple[Optional[str], Optional[str], bool, bool]] = field(
+    locked_host_states: dict[int, tuple[Optional[str], Optional[str], bool, bool]] = field(
         default_factory=dict
     )
-    _pre_discard_count_state: dict[int, Optional[str]] = field(default_factory=dict)
+    pre_discard_count_states: dict[int, Optional[str]] = field(default_factory=dict)
     # Human edits awaiting deterministic reassociation.  Serialized so a
     # session saved before recalculation reopens with its pending work visible
     # to the editor and export worker.  Timers, undo stacks, gestures and
     # camera state stay editor-only and are never serialized.
     pending_edits: int = 0
+    # Transitional: flat session/editor code still assigns the applied config
+    # to state.  Removed once ReviewedField/session v4 lands in 3B/3C.
+    config: Optional[ConfigValues] = field(default=None, compare=False, repr=False)
 
     # ------------------------------------------------------------ persistence
 
     @classmethod
     def from_unreviewed(
-        cls, config: ConfigValues, parasites: list[TargetObject]
+        cls, profile: ReviewProfile, targets: list[TargetObject]
     ) -> ReviewState:
         """Import legacy manual links before the first review edit."""
+        assignable = {
+            spec.id for spec in profile.classes if spec.assignable_to_host
+        }
         return cls(
-            config=copy.deepcopy(config),
-            _explicit_owner_ids={
-                int(p.id) for p in parasites
-                if p.kind == "amastigote" and p.manual and p.assigned_cell_id is not None
+            profile=profile,
+            explicit_owner_targets={
+                int(p.id)
+                for p in targets
+                if p.class_id in assignable
+                and p.manual
+                and p.host_id is not None
             },
         )
 
@@ -356,111 +456,112 @@ class ReviewState:
         """Serialize reviewer decisions for one image.
 
         Automatic diagnostics, derived counts, and the detection config are
-        intentionally excluded: load rebuilds counts from the session config
+        intentionally excluded: load rebuilds counts from the applied config
         and the stored decisions.
         """
         payload = {
             "pending_edits": int(self.pending_edits),
-            "excluded_nuclei": sorted(int(v) for v in self.excluded_nuclei),
-            "discarded_nuclei": sorted(int(v) for v in self.discarded_nuclei),
-            "discarded_parasites": sorted(int(v) for v in self.discarded_parasites),
-            "created_nuclei": sorted(int(v) for v in self.created_nuclei),
-            "created_parasites": sorted(int(v) for v in self.created_parasites),
+            "excluded_hosts": sorted(int(v) for v in self.excluded_hosts),
+            "discarded_hosts": sorted(int(v) for v in self.discarded_hosts),
+            "discarded_targets": sorted(int(v) for v in self.discarded_targets),
+            "created_hosts": sorted(int(v) for v in self.created_hosts),
+            "created_targets": sorted(int(v) for v in self.created_targets),
             "territories": {
-                str(int(nucleus_id)): [
+                str(int(host_id)): [
                     [float(x), float(y)] for x, y in points
                 ]
-                for nucleus_id, points in sorted(self.territories.items())
+                for host_id, points in sorted(self.territories.items())
             },
-            "locked_nuclei": sorted(int(v) for v in self.locked_nuclei),
-            "geometry_locked_nuclei": sorted(
-                int(v) for v in self.geometry_locked_nuclei
+            "locked_hosts": sorted(int(v) for v in self.locked_hosts),
+            "geometry_locked_hosts": sorted(
+                int(v) for v in self.geometry_locked_hosts
             ),
-            "locked_parasites": sorted(int(v) for v in self.locked_parasites),
-            "unassigned_parasites": sorted(int(v) for v in self._unassigned_ids),
-            "manual_kind_parasites": sorted(int(v) for v in self._manual_kind_ids),
-            "explicit_owner_parasites": sorted(
-                int(v) for v in self._explicit_owner_ids
+            "locked_targets": sorted(int(v) for v in self.locked_targets),
+            "unassigned_targets": sorted(int(v) for v in self.unassigned_targets),
+            "manual_kind_targets": sorted(int(v) for v in self.manual_kind_targets),
+            "explicit_owner_targets": sorted(
+                int(v) for v in self.explicit_owner_targets
             ),
-            "locked_nucleus_states": {
-                str(int(nucleus_id)): {
+            "locked_host_states": {
+                str(int(host_id)): {
                     "border_state": state[0],
-                    "border_uncertain_reason": state[1],
+                    "uncertainty_reason": state[1],
                     "membrane_unknown": bool(state[2]),
                     "included": bool(state[3]),
                 }
-                for nucleus_id, state in sorted(
-                    self._locked_nucleus_state.items()
+                for host_id, state in sorted(
+                    self.locked_host_states.items()
                 )
             },
             "pre_discard_count_states": {
-                str(int(parasite_id)): state
-                for parasite_id, state in sorted(
-                    self._pre_discard_count_state.items()
+                str(int(target_id)): state
+                for target_id, state in sorted(
+                    self.pre_discard_count_states.items()
                 )
             },
-            "next_nucleus_id": int(self._next_nucleus_id),
-            "next_parasite_id": int(self._next_parasite_id),
+            "next_host_id": int(self.next_host_id),
+            "next_target_id": int(self.next_target_id),
         }
-        if self.discarded_nucleus_runs:
-            payload["discarded_nucleus_runs"] = {
-                str(int(nucleus_id)): [
+        if self.discarded_host_runs:
+            payload["discarded_host_runs"] = {
+                str(int(host_id)): [
                     [int(row), int(start), int(end)] for row, start, end in runs
                 ]
-                for nucleus_id, runs in sorted(
-                    self.discarded_nucleus_runs.items()
+                for host_id, runs in sorted(
+                    self.discarded_host_runs.items()
                 )
             }
-        if self._moved_parasites:
-            payload["moved_parasites"] = sorted(
-                int(v) for v in self._moved_parasites
+        if self.moved_targets:
+            payload["moved_targets"] = sorted(
+                int(v) for v in self.moved_targets
             )
-        if self._moved_parasite_origins:
-            payload["moved_parasite_origins"] = {
-                str(int(parasite_id)): [float(x), float(y)]
-                for parasite_id, (x, y) in sorted(
-                    self._moved_parasite_origins.items()
+        if self.moved_target_origins:
+            payload["moved_target_origins"] = {
+                str(int(target_id)): [float(x), float(y)]
+                for target_id, (x, y) in sorted(
+                    self.moved_target_origins.items()
                 )
             }
         return payload
 
     @classmethod
     def from_dict(
-        cls, payload: Any, config: Optional[ConfigValues] = None
+        cls, payload: Any, profile: ReviewProfile
     ) -> "ReviewState":
         """Parse and validate a persisted review payload at the trust boundary."""
         if not isinstance(payload, dict):
             raise ValueError("Review data must be a JSON object.")
+        payload = _migrate_legacy_review_payload(payload, profile)
 
         territories_raw = _parse_id_map(
             _require_field(payload, "territories"), "territories"
         )
         territories = {
-            nucleus_id: _parse_review_points(points, f"territories[{nucleus_id}]")
-            for nucleus_id, points in territories_raw.items()
+            host_id: _parse_review_points(points, f"territories[{host_id}]")
+            for host_id, points in territories_raw.items()
         }
 
         locked_raw = _parse_id_map(
-            _require_field(payload, "locked_nucleus_states"),
-            "locked_nucleus_states",
+            _require_field(payload, "locked_host_states"),
+            "locked_host_states",
         )
         locked_states: dict[
             int, tuple[Optional[str], Optional[str], bool, bool]
         ] = {}
-        for nucleus_id, entry in locked_raw.items():
-            label = f"locked_nucleus_states[{nucleus_id}]"
+        for host_id, entry in locked_raw.items():
+            label = f"locked_host_states[{host_id}]"
             entry = _parse_review_object(entry, label)
             border_state = _require_field(entry, "border_state", label)
             if border_state is not None and border_state not in _BORDER_STATES:
                 raise ValueError(
                     f"Review '{label}.border_state' must be 'in', 'out', or null."
                 )
-            reason = _require_field(entry, "border_uncertain_reason", label)
+            reason = _require_field(entry, "uncertainty_reason", label)
             if reason is not None and (
                 not isinstance(reason, str) or not reason
             ):
                 raise ValueError(
-                    f"Review '{label}.border_uncertain_reason' must be a "
+                    f"Review '{label}.uncertainty_reason' must be a "
                     "non-empty string or null."
                 )
             membrane_unknown = _parse_review_bool(
@@ -471,7 +572,7 @@ class ReviewState:
                 _require_field(entry, "included", label),
                 f"{label}.included",
             )
-            locked_states[nucleus_id] = (
+            locked_states[host_id] = (
                 border_state,
                 reason,
                 membrane_unknown,
@@ -483,91 +584,91 @@ class ReviewState:
             "pre_discard_count_states",
         )
         pre_states: dict[int, Optional[str]] = {}
-        for parasite_id, state in pre_raw.items():
+        for target_id, state in pre_raw.items():
             if state is not None and state not in _COUNT_STATES:
                 raise ValueError(
                     "Review 'pre_discard_count_states"
-                    f"[{parasite_id}]' has an invalid count state."
+                    f"[{target_id}]' has an invalid count state."
                 )
-            pre_states[parasite_id] = state
+            pre_states[target_id] = state
 
-        next_nucleus = _parse_review_int(
-            _require_field(payload, "next_nucleus_id"), "next_nucleus_id"
+        next_host = _parse_review_int(
+            _require_field(payload, "next_host_id"), "next_host_id"
         )
-        if next_nucleus < 1:
-            raise ValueError("Review 'next_nucleus_id' must be >= 1.")
-        next_parasite = _parse_review_int(
-            _require_field(payload, "next_parasite_id"), "next_parasite_id"
+        if next_host < 1:
+            raise ValueError("Review 'next_host_id' must be >= 1.")
+        next_target = _parse_review_int(
+            _require_field(payload, "next_target_id"), "next_target_id"
         )
-        if next_parasite < 1:
-            raise ValueError("Review 'next_parasite_id' must be >= 1.")
+        if next_target < 1:
+            raise ValueError("Review 'next_target_id' must be >= 1.")
 
         pending_raw = payload.get("pending_edits", 0)
         pending_edits = _parse_review_int(pending_raw, "pending_edits")
         if pending_edits < 0:
             raise ValueError("Review 'pending_edits' must be >= 0.")
 
-        discarded_nuclei = _parse_id_list(payload, "discarded_nuclei")
-        discarded_nucleus_runs = (
-            _parse_discarded_nucleus_runs(
-                payload["discarded_nucleus_runs"], discarded_nuclei
+        discarded_hosts = _parse_id_list(payload, "discarded_hosts")
+        discarded_host_runs = (
+            _parse_discarded_host_runs(
+                payload["discarded_host_runs"], discarded_hosts
             )
-            if "discarded_nucleus_runs" in payload
+            if "discarded_host_runs" in payload
             else {}
         )
-        moved_parasites = (
-            _parse_id_list(payload, "moved_parasites")
-            if "moved_parasites" in payload
+        moved_targets = (
+            _parse_id_list(payload, "moved_targets")
+            if "moved_targets" in payload
             else set()
         )
-        moved_parasite_origins = (
-            _parse_moved_parasite_origins(payload["moved_parasite_origins"])
-            if "moved_parasite_origins" in payload
+        moved_target_origins = (
+            _parse_moved_target_origins(payload["moved_target_origins"])
+            if "moved_target_origins" in payload
             else {}
         )
 
         return cls(
-            config=config if config is not None else DEFAULT_CONFIG,
+            profile=profile,
             pending_edits=pending_edits,
-            excluded_nuclei=_parse_id_list(payload, "excluded_nuclei"),
-            discarded_nuclei=discarded_nuclei,
-            discarded_nucleus_runs=discarded_nucleus_runs,
-            discarded_parasites=_parse_id_list(payload, "discarded_parasites"),
-            created_nuclei=_parse_id_list(payload, "created_nuclei"),
-            created_parasites=_parse_id_list(payload, "created_parasites"),
+            excluded_hosts=_parse_id_list(payload, "excluded_hosts"),
+            discarded_hosts=discarded_hosts,
+            discarded_host_runs=discarded_host_runs,
+            discarded_targets=_parse_id_list(payload, "discarded_targets"),
+            created_hosts=_parse_id_list(payload, "created_hosts"),
+            created_targets=_parse_id_list(payload, "created_targets"),
             territories=territories,
-            locked_nuclei=_parse_id_list(payload, "locked_nuclei"),
-            geometry_locked_nuclei=_parse_id_list(
-                payload, "geometry_locked_nuclei"
+            locked_hosts=_parse_id_list(payload, "locked_hosts"),
+            geometry_locked_hosts=_parse_id_list(
+                payload, "geometry_locked_hosts"
             ),
-            locked_parasites=_parse_id_list(payload, "locked_parasites"),
-            _next_nucleus_id=next_nucleus,
-            _next_parasite_id=next_parasite,
-            _unassigned_ids=_parse_id_list(payload, "unassigned_parasites"),
-            _manual_kind_ids=_parse_id_list(payload, "manual_kind_parasites"),
-            _explicit_owner_ids=_parse_id_list(
-                payload, "explicit_owner_parasites"
+            locked_targets=_parse_id_list(payload, "locked_targets"),
+            next_host_id=next_host,
+            next_target_id=next_target,
+            unassigned_targets=_parse_id_list(payload, "unassigned_targets"),
+            manual_kind_targets=_parse_id_list(payload, "manual_kind_targets"),
+            explicit_owner_targets=_parse_id_list(
+                payload, "explicit_owner_targets"
             ),
-            _moved_parasites=moved_parasites,
-            _moved_parasite_origins=moved_parasite_origins,
-            _locked_nucleus_state=locked_states,
-            _pre_discard_count_state=pre_states,
+            moved_targets=moved_targets,
+            moved_target_origins=moved_target_origins,
+            locked_host_states=locked_states,
+            pre_discard_count_states=pre_states,
         )
 
     def validate_against(self, result: Any) -> None:
         """Validate that every referenced ID exists in the loaded analysis result."""
-        nucleus_ids = {int(nucleus.id) for nucleus in result.nuclei}
-        nucleus_ids.update(int(b.id) for b in result.border_nuclei)
-        parasite_ids = {int(p.id) for p in result.parasites}
+        nucleus_ids = {int(nucleus.id) for nucleus in result.hosts}
+        nucleus_ids.update(int(b.id) for b in result.border_hosts)
+        parasite_ids = {int(p.id) for p in result.targets}
 
         nucleus_refs = (
-            ("excluded_nuclei", self.excluded_nuclei),
-            ("discarded_nuclei", self.discarded_nuclei),
-            ("created_nuclei", self.created_nuclei),
-            ("locked_nuclei", self.locked_nuclei),
-            ("geometry_locked_nuclei", self.geometry_locked_nuclei),
+            ("excluded_hosts", self.excluded_hosts),
+            ("discarded_hosts", self.discarded_hosts),
+            ("created_hosts", self.created_hosts),
+            ("locked_hosts", self.locked_hosts),
+            ("geometry_locked_hosts", self.geometry_locked_hosts),
             ("territories", set(self.territories)),
-            ("locked_nucleus_states", set(self._locked_nucleus_state)),
+            ("locked_nucleus_states", set(self.locked_host_states)),
         )
         for label, ids in nucleus_refs:
             missing = sorted(ids - nucleus_ids)
@@ -577,17 +678,17 @@ class ReviewState:
                 )
 
         parasite_refs = (
-            ("discarded_parasites", self.discarded_parasites),
-            ("created_parasites", self.created_parasites),
-            ("locked_parasites", self.locked_parasites),
-            ("unassigned_parasites", self._unassigned_ids),
-            ("manual_kind_parasites", self._manual_kind_ids),
-            ("explicit_owner_parasites", self._explicit_owner_ids),
-            ("moved_parasites", self._moved_parasites),
-            ("moved_parasite_origins", set(self._moved_parasite_origins)),
+            ("discarded_targets", self.discarded_targets),
+            ("created_targets", self.created_targets),
+            ("locked_targets", self.locked_targets),
+            ("unassigned_parasites", self.unassigned_targets),
+            ("manual_kind_parasites", self.manual_kind_targets),
+            ("explicit_owner_parasites", self.explicit_owner_targets),
+            ("moved_parasites", self.moved_targets),
+            ("moved_parasite_origins", set(self.moved_target_origins)),
             (
                 "pre_discard_count_states",
-                set(self._pre_discard_count_state),
+                set(self.pre_discard_count_states),
             ),
         )
         for label, ids in parasite_refs:
@@ -598,7 +699,7 @@ class ReviewState:
                 )
 
         stray_locked = sorted(
-            set(self._locked_nucleus_state) - self.locked_nuclei
+            set(self.locked_host_states) - self.locked_hosts
         )
         if stray_locked:
             raise ValueError(
@@ -606,7 +707,7 @@ class ReviewState:
                 f"ID(s): {stray_locked}."
             )
         stray_origins = sorted(
-            set(self._moved_parasite_origins) - self._moved_parasites
+            set(self.moved_target_origins) - self.moved_targets
         )
         if stray_origins:
             raise ValueError(
@@ -614,7 +715,7 @@ class ReviewState:
                 f"are not moved: {stray_origins}."
             )
         fake_origins = sorted(
-            set(self._moved_parasite_origins) & self.created_parasites
+            set(self.moved_target_origins) & self.created_targets
         )
         if fake_origins:
             raise ValueError(
@@ -622,7 +723,7 @@ class ReviewState:
                 f"parasite ID(s): {fake_origins}."
             )
         stray_discarded = sorted(
-            set(self._pre_discard_count_state) - self.discarded_parasites
+            set(self.pre_discard_count_states) - self.discarded_targets
         )
         if stray_discarded:
             raise ValueError(
@@ -631,26 +732,26 @@ class ReviewState:
             )
 
         stray_archived = sorted(
-            set(self.discarded_nucleus_runs) - self.discarded_nuclei
+            set(self.discarded_host_runs) - self.discarded_hosts
         )
         if stray_archived:
             raise ValueError(
-                "Review 'discarded_nucleus_runs' contains nucleus ID(s) that "
+                "Review 'discarded_host_runs' contains nucleus ID(s) that "
                 f"are not discarded: {stray_archived}."
             )
         shape = field_shape(result)
-        if self.discarded_nucleus_runs and shape is None:
+        if self.discarded_host_runs and shape is None:
             raise ValueError(
-                "Review 'discarded_nucleus_runs' requires an image shape."
+                "Review 'discarded_host_runs' requires an image shape."
             )
         if shape is not None:
             height, width = shape
             for nucleus_id, runs in sorted(
-                self.discarded_nucleus_runs.items()
+                self.discarded_host_runs.items()
             ):
                 if not runs:
                     raise ValueError(
-                        "Review 'discarded_nucleus_runs"
+                        "Review 'discarded_host_runs"
                         f"[{nucleus_id}]' must contain at least one run."
                     )
                 for row, start, end in runs:
@@ -658,7 +759,7 @@ class ReviewState:
                         0 <= row < height and 0 <= start < end <= width
                     ):
                         raise ValueError(
-                            "Review 'discarded_nucleus_runs"
+                            "Review 'discarded_host_runs"
                             f"[{nucleus_id}]' run ({row}, {start}, {end}) "
                             f"is outside the image ({height}, {width})."
                         )
@@ -672,10 +773,10 @@ class ReviewState:
     # ------------------------------------------------------------------ lookups
 
     def _find_nucleus(self, result: Any, nucleus_id: int) -> HostObject:
-        for nucleus in result.nuclei:
+        for nucleus in result.hosts:
             if int(nucleus.id) == int(nucleus_id):
                 return nucleus
-        for blocker in result.border_nuclei:
+        for blocker in result.border_hosts:
             if int(blocker.id) == int(nucleus_id):
                 return blocker
         if int(nucleus_id) < 0:
@@ -683,7 +784,7 @@ class ReviewState:
         raise ValueError(f"Nucleus #{nucleus_id} not found.")
 
     def _find_parasite(self, result: Any, parasite_id: int) -> TargetObject:
-        for parasite in result.parasites:
+        for parasite in result.targets:
             if int(parasite.id) == int(parasite_id):
                 return parasite
         raise ValueError(f"Parasite #{parasite_id} not found.")
@@ -692,6 +793,10 @@ class ReviewState:
         self, result: Any, selection: Any, expected: Optional[str] = None
     ) -> tuple[str, int, Any]:
         kind, object_id = _parse_selection(selection)
+        if expected == "host":
+            expected = "nucleus"
+        elif expected == "target":
+            expected = "parasite"
         if expected is not None and kind != expected:
             if expected == "nucleus":
                 raise ValueError("Select a nucleus.")
@@ -702,8 +807,8 @@ class ReviewState:
 
     def _parasite_locked(self, parasite: TargetObject) -> bool:
         return (
-            int(parasite.id) in self.locked_parasites
-            or parasite.assigned_cell_id in self.locked_nuclei
+            int(parasite.id) in self.locked_targets
+            or parasite.host_id in self.locked_hosts
         )
 
     def is_locked(self, selection: Any, result: Any) -> bool:
@@ -713,17 +818,17 @@ class ReviewState:
         except ValueError:
             return False
         if kind == "nucleus":
-            exists = any(int(n.id) == object_id for n in result.nuclei) or any(
-                int(b.id) == object_id for b in result.border_nuclei
+            exists = any(int(n.id) == object_id for n in result.hosts) or any(
+                int(b.id) == object_id for b in result.border_hosts
             )
-            return exists and object_id in self.locked_nuclei
+            return exists and object_id in self.locked_hosts
         parasite = next(
-            (p for p in result.parasites if int(p.id) == object_id), None
+            (p for p in result.targets if int(p.id) == object_id), None
         )
         if parasite is None:
             return False
-        return object_id in self.locked_parasites or (
-            parasite.assigned_cell_id in self.locked_nuclei
+        return object_id in self.locked_targets or (
+            parasite.host_id in self.locked_hosts
         )
 
     def is_geometry_locked(self, selection: Any, result: Any) -> bool:
@@ -738,38 +843,43 @@ class ReviewState:
             return False
         if kind != "nucleus":
             return False
-        exists = any(int(n.id) == object_id for n in result.nuclei) or any(
-            int(b.id) == object_id for b in result.border_nuclei
+        exists = any(int(n.id) == object_id for n in result.hosts) or any(
+            int(b.id) == object_id for b in result.border_hosts
         )
         return exists and (
-            object_id in self.locked_nuclei
-            or object_id in self.geometry_locked_nuclei
+            object_id in self.locked_hosts
+            or object_id in self.geometry_locked_hosts
         )
 
     def _nucleus_locked(self, nucleus_id: int) -> bool:
         return (
-            int(nucleus_id) in self.locked_nuclei
-            or int(nucleus_id) in self.geometry_locked_nuclei
+            int(nucleus_id) in self.locked_hosts
+            or int(nucleus_id) in self.geometry_locked_hosts
         )
 
     def _peek_new_nucleus_id(self, result: Any) -> int:
         highest = max(
-            (int(n.id) for n in result.nuclei if int(n.id) > 0), default=0
+            (int(n.id) for n in result.hosts if int(n.id) > 0), default=0
         )
-        return max(int(self._next_nucleus_id), highest + 1)
+        return max(int(self.next_host_id), highest + 1)
 
     def _new_parasite_id(self, result: Any) -> int:
         highest = max(
-            (int(p.id) for p in result.parasites if int(p.id) > 0), default=0
+            (int(p.id) for p in result.targets if int(p.id) > 0), default=0
         )
-        new_id = max(int(self._next_parasite_id), highest + 1)
-        self._next_parasite_id = new_id + 1
+        new_id = max(int(self.next_target_id), highest + 1)
+        self.next_target_id = new_id + 1
         return new_id
+
+    def _ensure_target_editable(
+        self, parasite: TargetObject, action: str
+    ) -> None:
+        self._ensure_parasite_editable(parasite, action)
 
     def _ensure_parasite_editable(
         self, parasite: TargetObject, action: str
     ) -> None:
-        if int(parasite.id) in self.discarded_parasites:
+        if int(parasite.id) in self.discarded_targets:
             raise ValueError(
                 f"Restore the discarded parasite before {action}."
             )
@@ -781,9 +891,9 @@ class ReviewState:
     def _ensure_nucleus_active(
         self, nucleus: HostObject, action: str, *, check_locked: bool = True
     ) -> None:
-        if int(nucleus.id) in self.discarded_nuclei:
+        if int(nucleus.id) in self.discarded_hosts:
             raise ValueError(f"Restore the discarded nucleus before {action}.")
-        if check_locked and int(nucleus.id) in self.locked_nuclei:
+        if check_locked and int(nucleus.id) in self.locked_hosts:
             raise ValueError(
                 f"The nucleus is locked; unlock it with K before {action}."
             )
@@ -791,7 +901,7 @@ class ReviewState:
     def _ensure_nucleus_geometry_editable(
         self, nucleus: HostObject, action: str
     ) -> None:
-        if int(nucleus.id) in self.discarded_nuclei:
+        if int(nucleus.id) in self.discarded_hosts:
             raise ValueError(f"Restore the discarded nucleus before {action}.")
         if self._nucleus_locked(int(nucleus.id)):
             raise ValueError(
@@ -883,17 +993,17 @@ class ReviewState:
         if own_points is not None and (
             restoring
             or (
-                owner not in self.discarded_nuclei
+                owner not in self.discarded_hosts
                 and owner not in self.territories_needing_repair
             )
         ):
-            ignored = self.discarded_nuclei - {owner} if restoring else self.discarded_nuclei
+            ignored = self.discarded_hosts - {owner} if restoring else self.discarded_hosts
             self._validate_territory_polygon(labels, owner, own_points, ignored)
         for other, points in sorted(self.territories.items()):
             if (
                 other == owner
                 or other <= 0
-                or other in self.discarded_nuclei
+                or other in self.discarded_hosts
                 or other in self.territories_needing_repair
             ):
                 continue
@@ -918,18 +1028,18 @@ class ReviewState:
         if not self.territories:
             self.territories_needing_repair.clear()
             return self.territories_needing_repair
-        labels = result.ensure_nuclei_labels(self.config)
+        labels = result.ensure_host_labels(self._resolve_config(None, result))
         arr = np.asarray(labels) if labels is not None else None
         active_nuclei = {
             int(nucleus.id)
-            for nucleus in result.nuclei
-            if int(nucleus.id) not in self.discarded_nuclei
+            for nucleus in result.hosts
+            if int(nucleus.id) not in self.discarded_hosts
         }
-        ignored = {int(v) for v in self.discarded_nuclei}
+        ignored = {int(v) for v in self.discarded_hosts}
         flagged: set[int] = set()
         for owner_id, points in sorted(self.territories.items()):
             owner = int(owner_id)
-            if owner in self.discarded_nuclei:
+            if owner in self.discarded_hosts:
                 continue
             if (
                 owner not in active_nuclei
@@ -962,39 +1072,56 @@ class ReviewState:
         ``ValueError`` with a user-readable English message.
         """
         name = str(command or "")
-        if name == "draw_nucleus":
+        normalizer = _policy_hook(self.profile, "normalize_command")
+        if normalizer is not None:
+            name = normalizer(name)
+        if name == "draw_host":
             return self._draw_nucleus(result, payload)
-        if name in _ADD_KINDS:
-            return self._add_parasite(result, _ADD_KINDS[name], payload)
+        if name == "add_target" or name.startswith("add_target:"):
+            class_id = (
+                name.split(":", 1)[1]
+                if ":" in name and name.split(":", 1)[1]
+                else selection
+            )
+            if not isinstance(class_id, str) or not class_id:
+                class_id = "target"
+            return self._add_parasite(result, str(class_id), payload)
         if name == "draw_territory":
             return self._draw_territory(result, selection, payload)
         if name == "delete_territory":
             return self._delete_territory(result, selection)
-        if name == "move_parasite":
+        if name == "move_target":
             return self._move_parasite(result, selection, payload)
-        if name in _RECLASSIFY_KINDS:
-            return self._reclassify(result, selection, _RECLASSIFY_KINDS[name])
-        if name == "assign":
+        if name == "reclassify_target" or name.startswith("reclassify_target:"):
+            class_id = (
+                name.split(":", 1)[1]
+                if ":" in name and name.split(":", 1)[1]
+                else payload
+            )
+            if not isinstance(class_id, str) or not class_id:
+                raise ValueError("reclassify_target requires a class_id")
+            return self._reclassify(result, selection, str(class_id))
+        if name == "assign_host":
             return self._assign(result, selection, payload)
-        if name == "unassign":
+        if name == "unassign_host":
             return self._unassign(result, selection)
-        if name == "exclude":
+        if name in ("exclude", "exclude_host", "exclude_target"):
             return self._exclude(result, selection)
-        if name == "discard":
+        if name in ("discard", "discard_host", "discard_target"):
             return self._discard(result, selection)
-        if name == "delete":
+        if name in ("delete", "delete_host", "delete_target"):
             return self._delete(result, selection)
-        if name == "lock":
+        if name in ("lock", "unlock"):
             return self._lock(result, selection)
-        if name == "lock_geometry":
+        if name in ("lock_geometry", "unlock_geometry"):
             return self._lock_geometry(result, selection)
         raise ValueError(f"Unknown review command: {name}")
 
     def copy_active_nuclei_labels(self, labels: np.ndarray) -> np.ndarray:
         """Return a private int32 label copy with all discarded IDs cleared."""
         copied = np.asarray(labels, dtype=np.int32).copy()
-        if self.discarded_nuclei:
-            discarded = tuple(int(v) for v in self.discarded_nuclei)
+        if self.discarded_hosts:
+            discarded = tuple(int(v) for v in self.discarded_hosts)
             copied[np.isin(copied, discarded)] = 0
         return copied
 
@@ -1004,21 +1131,21 @@ class ReviewState:
         if previous is not None:
             previous_labels = np.asarray(previous)
             for nucleus_id in sorted(
-                int(v) for v in self.discarded_nuclei
+                int(v) for v in self.discarded_hosts
             ):
-                if nucleus_id in self.discarded_nucleus_runs:
+                if nucleus_id in self.discarded_host_runs:
                     continue
                 mask = previous_labels == nucleus_id
                 if not bool(mask.any()):
                     continue
-                self.discarded_nucleus_runs[nucleus_id] = _mask_to_runs(mask)
-        result.nuclei_labels = labels
+                self.discarded_host_runs[nucleus_id] = _mask_to_runs(mask)
+        result.host_labels = labels
 
     def discarded_nucleus_mask(
         self, nucleus_id: int
     ) -> Optional[tuple[np.ndarray, int, int]]:
         """Return (cropped binary uint8 mask, x0, y0) for an archived nucleus."""
-        runs = self.discarded_nucleus_runs.get(int(nucleus_id))
+        runs = self.discarded_host_runs.get(int(nucleus_id))
         if not runs:
             return None
         y0 = min(row for row, _, _ in runs)
@@ -1036,8 +1163,8 @@ class ReviewState:
         if shape is None:
             raise ValueError("No image is loaded to draw the nucleus.")
         height, width = shape
-        previous_labels = result.nuclei_labels
-        original = result.ensure_nuclei_labels(self.config)
+        previous_labels = result.host_labels
+        original = result.ensure_host_labels(self._resolve_config(None, result))
         if original is None:
             raise ValueError("No image is loaded to draw the nucleus.")
         labels = self.copy_active_nuclei_labels(original)
@@ -1064,15 +1191,6 @@ class ReviewState:
             np.any((ys == 0) | (ys == height - 1) | (xs == 0) | (xs == width - 1))
         )
         nucleus_id = self._peek_new_nucleus_id(result)
-        labels[free] = nucleus_id
-        # Reject before touching the result, ID watermark, or model.
-        try:
-            self.validate_nucleus_territories(labels, nucleus_id)
-        except ValueError:
-            if result.nuclei_labels is not previous_labels:
-                result.nuclei_labels = previous_labels
-            raise
-        self._next_nucleus_id = nucleus_id + 1
         nucleus = HostObject(
             id=nucleus_id,
             geometry=Geometry(
@@ -1088,9 +1206,21 @@ class ReviewState:
             manual=True,
             border_state="in",
         )
-        result.nuclei.append(nucleus)
+        self._validate_drawn_host(
+            nucleus, result, self._resolve_config(None, result)
+        )
+        labels[free] = nucleus_id
+        # Reject before touching the result, ID watermark, or model.
+        try:
+            self.validate_nucleus_territories(labels, nucleus_id)
+        except ValueError:
+            if result.host_labels is not previous_labels:
+                result.host_labels = previous_labels
+            raise
+        self.next_host_id = nucleus_id + 1
+        result.hosts.append(nucleus)
         self.commit_nuclei_labels(result, labels)
-        self.created_nuclei.add(nucleus_id)
+        self.created_hosts.add(nucleus_id)
         return True
 
     def _add_parasite(self, result: Any, kind: str, payload: Any) -> bool:
@@ -1109,9 +1239,9 @@ class ReviewState:
             measurements={"tail_length": 0.0, "aspect_ratio": 1.0},
             manual=True,
         )
-        self._manual_kind_ids.add(parasite_id)
-        result.parasites.append(parasite)
-        self.created_parasites.add(parasite_id)
+        self.manual_kind_targets.add(parasite_id)
+        result.targets.append(parasite)
+        self.created_targets.add(parasite_id)
         return True
 
     def _draw_territory(
@@ -1125,29 +1255,29 @@ class ReviewState:
             )
         self._ensure_nucleus_geometry_editable(nucleus, "drawing its territory")
         points = _normalize_points(payload, "territory")
-        previous_labels = result.nuclei_labels
-        labels = result.ensure_nuclei_labels(self.config)
+        previous_labels = result.host_labels
+        labels = result.ensure_host_labels(self._resolve_config(None, result))
         if labels is None:
             raise ValueError("No image is loaded to draw the territory.")
         arr = np.asarray(labels)
         if arr.ndim != 2:
             raise ValueError("No valid label map is loaded to draw the territory.")
-        ignored = {int(v) for v in self.discarded_nuclei}
+        ignored = {int(v) for v in self.discarded_hosts}
         try:
             self._validate_territory_polygon(
                 arr, int(nucleus_id), points, ignored
             )
         except ValueError:
-            if result.nuclei_labels is not previous_labels:
-                result.nuclei_labels = previous_labels
+            if result.host_labels is not previous_labels:
+                result.host_labels = previous_labels
             raise
         existing = self.territories.get(nucleus_id)
         if existing == points:
             if nucleus_id in self.territories_needing_repair:
                 self.territories_needing_repair.discard(nucleus_id)
                 return True
-            if result.nuclei_labels is not previous_labels:
-                result.nuclei_labels = previous_labels
+            if result.host_labels is not previous_labels:
+                result.host_labels = previous_labels
             return False
         self.territories[nucleus_id] = list(points)
         self.territories_needing_repair.discard(nucleus_id)
@@ -1189,69 +1319,69 @@ class ReviewState:
             return False
         parasite_id = int(parasite.id)
         if (
-            parasite_id not in self.created_parasites
-            and parasite_id not in self._moved_parasites
+            parasite_id not in self.created_targets
+            and parasite_id not in self.moved_targets
         ):
-            self._moved_parasite_origins[parasite_id] = (
+            self.moved_target_origins[parasite_id] = (
                 float(parasite.x),
                 float(parasite.y),
             )
         parasite.x = x
         parasite.y = y
-        self._moved_parasites.add(parasite_id)
+        self.moved_targets.add(parasite_id)
         return True
 
-    def _reclassify(self, result: Any, selection: Any, kind: str) -> bool:
-        _, parasite_id, parasite = self._require_selection(
-            result, selection, "parasite"
-        )
-        self._ensure_parasite_editable(parasite, "reclassifying it")
+    def _reclassify(
+        self, result: Any, selection: Any, class_id: str
+    ) -> bool:
+        spec = self._class_spec(class_id)
+        if spec is None:
+            raise ValueError(f"Unknown target class: {class_id}")
+        _, target_id, target = self._require_selection(result, selection, "target")
+        self._ensure_target_editable(target, "reclassifying it")
         before = (
-            parasite.kind,
-            bool(parasite.manual),
-            parasite.assigned_cell_id,
-            parasite.count_state,
-            bool(parasite.membrane_unknown),
-            parasite.border_uncertain_reason,
-            parasite_id in self._unassigned_ids,
-            parasite_id in self._explicit_owner_ids,
-            parasite_id in self._manual_kind_ids,
+            target.class_id,
+            bool(target.manual),
+            target.host_id,
+            target.count_state,
+            bool(target.membrane_unknown),
+            target.uncertainty_reason,
+            target_id in self.unassigned_targets,
+            target_id in self.explicit_owner_targets,
+            target_id in self.manual_kind_targets,
         )
-        if kind in ("trypomastigote", "extracellular"):
-            parasite.kind = kind  # type: ignore[assignment]
-            parasite.assigned_cell_id = None
-            self._unassigned_ids.discard(parasite_id)
-            self._explicit_owner_ids.discard(parasite_id)
-            parasite.count_state = None
-            parasite.manual = True
+        if not spec.assignable_to_host:
+            target.class_id = class_id
+            target.host_id = None
+            self.unassigned_targets.discard(target_id)
+            self.explicit_owner_targets.discard(target_id)
+            target.count_state = None
+            target.manual = True
         else:
-            had_manual = bool(parasite.manual)
-            parasite.kind = "amastigote"
-            self._unassigned_ids.discard(parasite_id)
-            if parasite.assigned_cell_id is not None:
-                valid_owners = {int(n.id) for n in result.nuclei}
-                valid_owners.update(int(b.id) for b in result.border_nuclei)
-                if parasite.assigned_cell_id not in valid_owners:
-                    parasite.assigned_cell_id = None
-            # A kind-only edit does not turn an automatic owner into a pin.
-            parasite.manual = bool(
-                had_manual or parasite.assigned_cell_id is None
-            )
-            if parasite.count_state in ("excluded_manual", "unassigned_manual"):
-                parasite.count_state = None
-        self._manual_kind_ids.add(parasite_id)
-        parasite.membrane_unknown = False
-        parasite.border_uncertain_reason = None
+            had_manual = bool(target.manual)
+            target.class_id = class_id
+            self.unassigned_targets.discard(target_id)
+            if target.host_id is not None:
+                valid_owners = {int(n.id) for n in result.hosts}
+                valid_owners.update(int(b.id) for b in result.border_hosts)
+                if target.host_id not in valid_owners:
+                    target.host_id = None
+            target.manual = bool(had_manual or target.host_id is None)
+            if target.count_state in ("excluded_manual", "unassigned_manual"):
+                target.count_state = None
+        self.manual_kind_targets.add(target_id)
+        target.membrane_unknown = False
+        target.uncertainty_reason = None
         after = (
-            parasite.kind,
-            bool(parasite.manual),
-            parasite.assigned_cell_id,
-            parasite.count_state,
-            bool(parasite.membrane_unknown),
-            parasite.border_uncertain_reason,
-            parasite_id in self._unassigned_ids,
-            parasite_id in self._explicit_owner_ids,
-            parasite_id in self._manual_kind_ids,
+            target.class_id,
+            bool(target.manual),
+            target.host_id,
+            target.count_state,
+            bool(target.membrane_unknown),
+            target.uncertainty_reason,
+            target_id in self.unassigned_targets,
+            target_id in self.explicit_owner_targets,
+            target_id in self.manual_kind_targets,
         )
         return before != after
 
@@ -1260,51 +1390,46 @@ class ReviewState:
             result, selection, "parasite"
         )
         self._ensure_parasite_editable(parasite, "assigning it")
-        if parasite.kind != "amastigote":
-            raise ValueError("Only amastigotes can be assigned.")
+        if not self._is_assignable(parasite.class_id):
+            raise ValueError("Only host-assignable targets can be assigned.")
         owner_id = _owner_id(payload)
         if owner_id < 0:
             owner = next(
-                (b for b in result.border_nuclei if int(b.id) == owner_id), None
+                (b for b in result.border_hosts if int(b.id) == owner_id), None
             )
             if owner is None:
                 raise ValueError("Select a valid target nucleus.")
-            if (
-                float(owner.area) < self.config.border_blocker_min_area
-                or float(owner.solidity) < self.config.nuclei_min_solidity
-            ):
-                raise ValueError(
-                    "The border blocker does not meet production eligibility "
-                    "to be a host."
-                )
+            self._can_assign_host(
+                owner, parasite, result, self._resolve_config(None, result)
+            )
         else:
             owner = next(
-                (n for n in result.nuclei if int(n.id) == owner_id), None
+                (n for n in result.hosts if int(n.id) == owner_id), None
             )
             if owner is None:
                 raise ValueError("Select a valid target nucleus.")
-        if owner_id in self.discarded_nuclei:
+        if owner_id in self.discarded_hosts:
             raise ValueError("The target nucleus is discarded.")
-        if owner_id in self.locked_nuclei:
+        if owner_id in self.locked_hosts:
             raise ValueError("The target nucleus is locked.")
         changed = (
-            parasite.assigned_cell_id != owner_id
+            parasite.host_id != owner_id
             or not parasite.manual
-            or parasite_id in self._unassigned_ids
+            or parasite_id in self.unassigned_targets
             or parasite.count_state is not None
             or bool(parasite.membrane_unknown)
-            or parasite.border_uncertain_reason is not None
-            or parasite_id not in self._explicit_owner_ids
-            or parasite_id not in self._manual_kind_ids
+            or parasite.uncertainty_reason is not None
+            or parasite_id not in self.explicit_owner_targets
+            or parasite_id not in self.manual_kind_targets
         )
-        parasite.assigned_cell_id = owner_id
+        parasite.host_id = owner_id
         parasite.manual = True
-        self._unassigned_ids.discard(parasite_id)
-        self._explicit_owner_ids.add(parasite_id)
-        self._manual_kind_ids.add(parasite_id)
+        self.unassigned_targets.discard(parasite_id)
+        self.explicit_owner_targets.add(parasite_id)
+        self.manual_kind_targets.add(parasite_id)
         parasite.count_state = None
         parasite.membrane_unknown = False
-        parasite.border_uncertain_reason = None
+        parasite.uncertainty_reason = None
         return changed
 
     def _unassign(self, result: Any, selection: Any) -> bool:
@@ -1312,26 +1437,26 @@ class ReviewState:
             result, selection, "parasite"
         )
         self._ensure_parasite_editable(parasite, "unassigning it")
-        if parasite.kind != "amastigote":
-            raise ValueError("Only amastigotes can be unassigned.")
+        if not self._is_assignable(parasite.class_id):
+            raise ValueError("Only host-assignable targets can be unassigned.")
         changed = (
-            parasite.assigned_cell_id is not None
+            parasite.host_id is not None
             or not parasite.manual
-            or parasite_id not in self._unassigned_ids
+            or parasite_id not in self.unassigned_targets
             or parasite.count_state != "unassigned_manual"
             or bool(parasite.membrane_unknown)
-            or parasite.border_uncertain_reason is not None
-            or parasite_id in self._explicit_owner_ids
-            or parasite_id not in self._manual_kind_ids
+            or parasite.uncertainty_reason is not None
+            or parasite_id in self.explicit_owner_targets
+            or parasite_id not in self.manual_kind_targets
         )
-        parasite.assigned_cell_id = None
+        parasite.host_id = None
         parasite.manual = True
-        self._unassigned_ids.add(parasite_id)
-        self._explicit_owner_ids.discard(parasite_id)
-        self._manual_kind_ids.add(parasite_id)
+        self.unassigned_targets.add(parasite_id)
+        self.explicit_owner_targets.discard(parasite_id)
+        self.manual_kind_targets.add(parasite_id)
         parasite.count_state = "unassigned_manual"
         parasite.membrane_unknown = False
-        parasite.border_uncertain_reason = None
+        parasite.uncertainty_reason = None
         return changed
 
     def _exclude(self, result: Any, selection: Any) -> bool:
@@ -1339,18 +1464,18 @@ class ReviewState:
             result, selection, "nucleus"
         )
         self._ensure_nucleus_active(nucleus, "changing its inclusion")
-        if nucleus_id in self.excluded_nuclei:
-            self.excluded_nuclei.remove(nucleus_id)
+        if nucleus_id in self.excluded_hosts:
+            self.excluded_hosts.remove(nucleus_id)
         else:
-            self.excluded_nuclei.add(nucleus_id)
+            self.excluded_hosts.add(nucleus_id)
         return True
 
     def _discard(self, result: Any, selection: Any) -> bool:
         kind, object_id, target = self._require_selection(result, selection)
         if kind == "nucleus":
-            if object_id in self.discarded_nuclei:
-                archived = self.discarded_nucleus_runs.get(object_id)
-                original = result.ensure_nuclei_labels(self.config)
+            if object_id in self.discarded_hosts:
+                archived = self.discarded_host_runs.get(object_id)
+                original = result.ensure_host_labels(self._resolve_config(None, result))
                 candidate: Optional[np.ndarray] = None
                 if archived:
                     if original is not None:
@@ -1364,7 +1489,7 @@ class ReviewState:
                                 or x0 + mask.shape[1] > width
                             ):
                                 raise ValueError(
-                                    "Review 'discarded_nucleus_runs' footprint "
+                                    "Review 'discarded_host_runs' footprint "
                                     "does not fit the current image."
                                 )
                             region = labels[
@@ -1403,20 +1528,20 @@ class ReviewState:
                     )
                 if archived and candidate is not None:
                     self.commit_nuclei_labels(result, candidate)
-                self.discarded_nucleus_runs.pop(object_id, None)
-                self.discarded_nuclei.remove(object_id)
+                self.discarded_host_runs.pop(object_id, None)
+                self.discarded_hosts.remove(object_id)
                 self.territories_needing_repair.discard(object_id)
                 return True
             self._ensure_nucleus_geometry_editable(target, "discarding it")
-            for parasite in result.parasites:
-                if parasite.assigned_cell_id == object_id and self.is_locked(
+            for parasite in result.targets:
+                if parasite.host_id == object_id and self.is_locked(
                     ("parasite", int(parasite.id)), result
                 ):
                     raise ValueError(
                         "The nucleus has locked parasites; "
                         "unlock them with K before discarding it."
                     )
-            self.discarded_nuclei.add(object_id)
+            self.discarded_hosts.add(object_id)
             # Territory geometry stays saved with the same owner but is
             # suspended; active repair flags only describe active owners.
             self.territories_needing_repair.discard(object_id)
@@ -1424,40 +1549,40 @@ class ReviewState:
             # association.  Automatic owner links are released and stay
             # relinkable; explicit links (including manual owners from legacy
             # sessions) keep their owner ID and become valid again on restore.
-            for parasite in result.parasites:
+            for parasite in result.targets:
                 if (
-                    parasite.assigned_cell_id == object_id
-                    and int(parasite.id) not in self.discarded_parasites
+                    parasite.host_id == object_id
+                    and int(parasite.id) not in self.discarded_targets
                 ):
-                    if int(parasite.id) in self._explicit_owner_ids:
-                        if parasite.kind == "amastigote":
+                    if int(parasite.id) in self.explicit_owner_targets:
+                        if self._is_assignable(parasite.class_id):
                             parasite.count_state = None
                             parasite.membrane_unknown = False
-                            parasite.border_uncertain_reason = None
+                            parasite.uncertainty_reason = None
                         continue
-                    parasite.assigned_cell_id = None
-                    if parasite.kind == "amastigote":
+                    parasite.host_id = None
+                    if self._is_assignable(parasite.class_id):
                         parasite.count_state = None
                         parasite.membrane_unknown = False
-                        parasite.border_uncertain_reason = None
+                        parasite.uncertainty_reason = None
             return True
 
         parasite_id = object_id
-        if parasite_id in self.discarded_parasites:
-            self.discarded_parasites.remove(parasite_id)
-            previous = self._pre_discard_count_state.pop(parasite_id, _MISSING)
+        if parasite_id in self.discarded_targets:
+            self.discarded_targets.remove(parasite_id)
+            previous = self.pre_discard_count_states.pop(parasite_id, _MISSING)
             target.count_state = (
                 None if previous is _MISSING else previous  # type: ignore[assignment]
             )
             return True
         self._ensure_parasite_editable(target, "discarding it")
-        self.discarded_parasites.add(parasite_id)
-        self._pre_discard_count_state[parasite_id] = target.count_state
+        self.discarded_targets.add(parasite_id)
+        self.pre_discard_count_states[parasite_id] = target.count_state
         # Keep kind and assigned_cell_id intact for a faithful restore, but
         # remove the parasite from all counts without reclassifying it.
         target.count_state = "excluded_manual"
         target.membrane_unknown = False
-        target.border_uncertain_reason = None
+        target.uncertainty_reason = None
         return True
 
     def _delete(self, result: Any, selection: Any) -> bool:
@@ -1467,223 +1592,217 @@ class ReviewState:
                 raise ValueError(
                     "The nucleus is locked; unlock it with K before deleting it."
                 )
-            if any(p.assigned_cell_id == object_id for p in result.parasites):
+            if any(p.host_id == object_id for p in result.targets):
                 raise ValueError(
                     "The nucleus has associated parasites; discard it to "
                     "release them or delete the parasites first."
                 )
-            if object_id not in self.created_nuclei:
+            if object_id not in self.created_hosts:
                 raise ValueError(
                     "Only nuclei you created can be deleted; discard imported "
                     "or detected nuclei instead."
                 )
-            if target in result.border_nuclei:
-                result.border_nuclei.remove(target)
+            if target in result.border_hosts:
+                result.border_hosts.remove(target)
             else:
-                result.nuclei.remove(target)
-            if result.nuclei_labels is not None:
-                labels = np.asarray(result.nuclei_labels, dtype=np.int32).copy()
+                result.hosts.remove(target)
+            if result.host_labels is not None:
+                labels = np.asarray(result.host_labels, dtype=np.int32).copy()
                 labels[labels == object_id] = 0
-                result.nuclei_labels = labels
-            self.excluded_nuclei.discard(object_id)
-            self.discarded_nuclei.discard(object_id)
-            self.discarded_nucleus_runs.pop(object_id, None)
-            self.locked_nuclei.discard(object_id)
-            self.geometry_locked_nuclei.discard(object_id)
-            self._locked_nucleus_state.pop(object_id, None)
+                result.host_labels = labels
+            self.excluded_hosts.discard(object_id)
+            self.discarded_hosts.discard(object_id)
+            self.discarded_host_runs.pop(object_id, None)
+            self.locked_hosts.discard(object_id)
+            self.geometry_locked_hosts.discard(object_id)
+            self.locked_host_states.pop(object_id, None)
             self.territories.pop(object_id, None)
             self.territories_needing_repair.discard(object_id)
-            self.created_nuclei.discard(object_id)
+            self.created_hosts.discard(object_id)
             return True
 
         if self._parasite_locked(target):
             raise ValueError(
                 "The parasite is locked; unlock it with K before deleting it."
             )
-        if object_id not in self.created_parasites:
+        if object_id not in self.created_targets:
             raise ValueError(
                 "Only parasites you created can be deleted; discard imported "
                 "or detected parasites instead."
             )
-        result.parasites.remove(target)
-        self.discarded_parasites.discard(object_id)
-        self.locked_parasites.discard(object_id)
-        self._unassigned_ids.discard(object_id)
-        self._manual_kind_ids.discard(object_id)
-        self._explicit_owner_ids.discard(object_id)
-        self._moved_parasites.discard(object_id)
-        self._moved_parasite_origins.pop(object_id, None)
-        self._pre_discard_count_state.pop(object_id, None)
-        self.created_parasites.discard(object_id)
+        result.targets.remove(target)
+        self.discarded_targets.discard(object_id)
+        self.locked_targets.discard(object_id)
+        self.unassigned_targets.discard(object_id)
+        self.manual_kind_targets.discard(object_id)
+        self.explicit_owner_targets.discard(object_id)
+        self.moved_targets.discard(object_id)
+        self.moved_target_origins.pop(object_id, None)
+        self.pre_discard_count_states.pop(object_id, None)
+        self.created_targets.discard(object_id)
         return True
 
     def _lock(self, result: Any, selection: Any) -> bool:
         kind, object_id, target = self._require_selection(result, selection)
         if kind == "nucleus":
-            if object_id in self.discarded_nuclei:
+            if object_id in self.discarded_hosts:
                 raise ValueError(
                     "Restore the discarded nucleus before locking or unlocking it."
                 )
-            if object_id in self.locked_nuclei:
-                self.locked_nuclei.remove(object_id)
-                self._locked_nucleus_state.pop(object_id, None)
+            if object_id in self.locked_hosts:
+                self.locked_hosts.remove(object_id)
+                self.locked_host_states.pop(object_id, None)
                 return True
             included = (
-                object_id not in self.excluded_nuclei
+                object_id not in self.excluded_hosts
                 and effective_border_state(target) != "out"
             )
-            self._locked_nucleus_state[object_id] = (
+            self.locked_host_states[object_id] = (
                 target.border_state,
-                target.border_uncertain_reason,
+                target.uncertainty_reason,
                 bool(target.membrane_unknown),
                 bool(included),
             )
-            self.locked_nuclei.add(object_id)
+            self.locked_hosts.add(object_id)
             return True
 
         parasite_id = object_id
-        if parasite_id in self.discarded_parasites:
+        if parasite_id in self.discarded_targets:
             raise ValueError(
                 "Restore the discarded parasite before locking or unlocking it."
             )
-        host_locked = target.assigned_cell_id in self.locked_nuclei
-        if parasite_id in self.locked_parasites:
+        host_locked = target.host_id in self.locked_hosts
+        if parasite_id in self.locked_targets:
             if host_locked:
                 raise ValueError(
                     "The parasite is locked by its host nucleus; "
                     "unlock the nucleus first."
                 )
-            self.locked_parasites.remove(parasite_id)
+            self.locked_targets.remove(parasite_id)
             return True
         if host_locked:
             raise ValueError(
                 "The parasite is already locked by its host nucleus."
             )
-        self.locked_parasites.add(parasite_id)
+        self.locked_targets.add(parasite_id)
         return True
 
     def _lock_geometry(self, result: Any, selection: Any) -> bool:
-        """Toggle a nucleus geometry-only lock (CH1) without touching full locks."""
+        """Toggle a host geometry-only lock without touching full locks."""
         _, object_id, _ = self._require_selection(result, selection, "nucleus")
-        if object_id in self.discarded_nuclei:
+        if object_id in self.discarded_hosts:
             raise ValueError(
                 "Restore the discarded nucleus before locking or unlocking it."
             )
-        if object_id in self.geometry_locked_nuclei:
-            self.geometry_locked_nuclei.remove(object_id)
+        if object_id in self.geometry_locked_hosts:
+            self.geometry_locked_hosts.remove(object_id)
         else:
-            self.geometry_locked_nuclei.add(object_id)
+            self.geometry_locked_hosts.add(object_id)
         return True
 
     # ------------------------------------------------------------- derived state
 
     def _locked_inclusion(self, nucleus: HostObject) -> bool:
-        frozen = self._locked_nucleus_state.get(int(nucleus.id))
+        frozen = self.locked_host_states.get(int(nucleus.id))
         if frozen is not None:
             return bool(frozen[3])
         return effective_border_state(nucleus) != "out"
 
     def _refresh_count_states(self, result: Any) -> None:
-        nuclei_by_id = {int(n.id): n for n in result.nuclei}
-        blockers_by_id = {int(b.id): b for b in result.border_nuclei}
+        nuclei_by_id = {int(n.id): n for n in result.hosts}
+        blockers_by_id = {int(b.id): b for b in result.border_hosts}
 
         def set_normal(parasite: TargetObject) -> None:
             parasite.count_state = None
             parasite.membrane_unknown = False
-            parasite.border_uncertain_reason = None
+            parasite.uncertainty_reason = None
 
         def set_excluded_manual(parasite: TargetObject) -> None:
             parasite.count_state = "excluded_manual"
             parasite.membrane_unknown = False
-            parasite.border_uncertain_reason = None
+            parasite.uncertainty_reason = None
 
         def set_unassigned(parasite: TargetObject) -> None:
             parasite.count_state = "unassigned_manual"
             parasite.membrane_unknown = False
-            parasite.border_uncertain_reason = None
+            parasite.uncertainty_reason = None
 
-        for parasite in result.parasites:
+        cfg = self._resolve_config(None, result)
+        for parasite in result.targets:
             parasite_id = int(parasite.id)
-            if parasite_id in self.discarded_parasites:
+            if parasite_id in self.discarded_targets:
                 set_excluded_manual(parasite)
                 continue
-            if parasite.kind != "amastigote":
+            if not self._is_assignable(parasite.class_id):
                 set_normal(parasite)
                 continue
-            if parasite_id in self._unassigned_ids:
+            if parasite_id in self.unassigned_targets:
                 set_unassigned(parasite)
                 continue
 
-            owner_id = parasite.assigned_cell_id
+            owner_id = parasite.host_id
             if owner_id is None:
                 set_unassigned(parasite)
                 continue
-            if owner_id in self.discarded_nuclei:
+            if owner_id in self.discarded_hosts:
                 set_unassigned(parasite)
                 continue
-            if owner_id in self.excluded_nuclei:
+            if owner_id in self.excluded_hosts:
                 set_excluded_manual(parasite)
                 continue
 
             owner_nucleus = nuclei_by_id.get(owner_id)
-            if owner_id in self.locked_nuclei:
-                frozen = self._locked_nucleus_state.get(owner_id)
-                included = (
-                    bool(frozen[3]) if frozen is not None else False
-                )
+            owner_host = owner_nucleus or blockers_by_id.get(owner_id)
+            reason = self._exclusion_reason(parasite, owner_host, result, cfg)
+            if reason is not None:
+                parasite.count_state = reason
+                unknown, uncertainty = self._border_uncertainty(
+                    owner_host, result, cfg
+                ) if owner_host is not None else (False, None)
+                parasite.membrane_unknown = unknown
+                parasite.uncertainty_reason = uncertainty
+                continue
+            if owner_id in self.locked_hosts:
+                frozen = self.locked_host_states.get(owner_id)
+                included = bool(frozen[3]) if frozen is not None else False
                 if included:
                     set_normal(parasite)
                 else:
                     parasite.count_state = "excluded_border"
                     if frozen is not None:
-                        parasite.border_uncertain_reason = frozen[1]
+                        parasite.uncertainty_reason = frozen[1]
                         parasite.membrane_unknown = bool(frozen[2])
                     else:
-                        parasite.membrane_unknown = bool(result.membrane_unknown)
-                        parasite.border_uncertain_reason = (
-                            BORDER_UNCERTAIN_REASON
-                            if result.membrane_unknown
-                            else None
-                        )
+                        unknown, uncertainty = self._border_uncertainty(
+                            owner_host, result, cfg
+                        ) if owner_host is not None else (False, None)
+                        parasite.membrane_unknown = unknown
+                        parasite.uncertainty_reason = uncertainty
                 continue
 
-            owner_blocker = blockers_by_id.get(owner_id)
-            if owner_blocker is not None:
-                if effective_border_state(owner_blocker) == "out":
-                    parasite.count_state = "excluded_border"
-                    parasite.membrane_unknown = bool(result.membrane_unknown)
-                    parasite.border_uncertain_reason = (
-                        BORDER_UNCERTAIN_REASON if result.membrane_unknown else None
-                    )
-                else:
-                    set_normal(parasite)
-                continue
-
-            if owner_nucleus is None:
+            if owner_host is None:
                 set_unassigned(parasite)
                 continue
-            if owner_id in self.excluded_nuclei:
-                set_excluded_manual(parasite)
-                continue
-            if effective_border_state(owner_nucleus) == "out":
+            if effective_border_state(owner_host) == "out":
                 parasite.count_state = "excluded_border"
-                parasite.membrane_unknown = bool(result.membrane_unknown)
-                parasite.border_uncertain_reason = (
-                    BORDER_UNCERTAIN_REASON if result.membrane_unknown else None
+                unknown, uncertainty = self._border_uncertainty(
+                    owner_host, result, cfg
                 )
+                parasite.membrane_unknown = unknown
+                parasite.uncertainty_reason = uncertainty
             else:
                 set_normal(parasite)
 
     def _compute_authoritative_stats(self, result: Any):
         shadow_nuclei: list[HostObject] = []
-        for nucleus in result.nuclei:
+        for nucleus in result.hosts:
             nucleus_id = int(nucleus.id)
-            if nucleus_id in self.discarded_nuclei:
+            if nucleus_id in self.discarded_hosts:
                 continue
-            if nucleus_id in self.excluded_nuclei:
+            if nucleus_id in self.excluded_hosts:
                 continue
             clone = copy.copy(nucleus)
-            if nucleus_id in self.locked_nuclei:
+            if nucleus_id in self.locked_hosts:
                 clone.border_state = (
                     "in" if self._locked_inclusion(nucleus) else "out"
                 )
@@ -1692,14 +1811,14 @@ class ReviewState:
             shadow_nuclei.append(clone)
 
         shadow_borders: list[HostObject] = []
-        for blocker in result.border_nuclei:
+        for blocker in result.border_hosts:
             blocker_id = int(blocker.id)
-            if blocker_id in self.discarded_nuclei:
+            if blocker_id in self.discarded_hosts:
                 continue
-            if blocker_id in self.excluded_nuclei:
+            if blocker_id in self.excluded_hosts:
                 continue
             clone = copy.copy(blocker)
-            if blocker_id in self.locked_nuclei:
+            if blocker_id in self.locked_hosts:
                 clone.border_state = (
                     "in" if self._locked_inclusion(blocker) else "out"
                 )
@@ -1708,47 +1827,98 @@ class ReviewState:
             shadow_borders.append(clone)
 
         shadow_parasites: list[TargetObject] = []
-        for parasite in result.parasites:
+        for parasite in result.targets:
             parasite_id = int(parasite.id)
-            if parasite_id in self.discarded_parasites:
+            if parasite_id in self.discarded_targets:
                 continue
             if parasite.count_state in ("excluded_manual", "unassigned_manual"):
                 continue
-            if parasite.kind == "amastigote":
-                owner = parasite.assigned_cell_id
+            if self._is_assignable(parasite.class_id):
+                owner = parasite.host_id
                 if owner is None:
                     continue
-                if owner in self.excluded_nuclei or owner in self.discarded_nuclei:
+                if owner in self.excluded_hosts or owner in self.discarded_hosts:
                     continue
             shadow_parasites.append(parasite)
 
-        stats = compute_stats(
-            shadow_nuclei,
-            shadow_parasites,
-            border_hosts=shadow_borders,
-        )
+        cfg = self._resolve_config(None, result)
+        hook = _policy_hook(self.profile, "compute_stats")
+        if hook is not None:
+            stats = hook(
+                shadow_nuclei,
+                shadow_parasites,
+                shadow_borders,
+                cfg,
+            )
+        else:
+            per_host: dict[int, int] = {}
+            included = 0
+            for parasite in shadow_parasites:
+                if self._is_assignable(parasite.class_id) and parasite.host_id is not None:
+                    included += 1
+                    per_host[int(parasite.host_id)] = (
+                        per_host.get(int(parasite.host_id), 0) + 1
+                    )
+            stats = FieldStats(
+                values={
+                    "total_targets": len(shadow_parasites),
+                    "included_targets": included,
+                },
+                per_host_counts=per_host,
+            )
         result.stats = stats
         return stats
 
     def update_stats(self, result: Any):
-        """Refresh derived parasite count states and authoritative stats only.
+        """Refresh derived target count states and authoritative stats only.
 
         Border states and assignments are not recomputed here.  Excluded and
-        discarded objects never collapse into the extracellular class.
+        discarded objects keep their class unchanged.
         """
         self._refresh_count_states(result)
         return self._compute_authoritative_stats(result)
 
     # -------------------------------------------------------------- association
 
+    def _associate(
+        self,
+        result: Any,
+        hosts: list[HostObject],
+        targets: list[TargetObject],
+        config: ConfigValues,
+        *,
+        labels: Optional[np.ndarray],
+        borders: list[HostObject],
+        shape: Optional[tuple[int, int]],
+    ) -> AssociationResult:
+        field = LoadedField(
+            image_set=getattr(result, "image_set", None),
+            channels={},
+        )
+        empty_diag = StageDiagnostics(stage_id="review", duration_ms=0.0)
+        return self.profile.strategies.associator.associate(
+            field,
+            HostDetectionResult(
+                hosts=hosts,
+                border_hosts=borders,
+                labels=labels,
+                diagnostics=empty_diag,
+            ),
+            TargetClassificationResult(
+                targets=targets,
+                diagnostics=empty_diag,
+            ),
+            config,
+        )
+
     def _association_labels(
         self, result: Any, config: ConfigValues, shape: Optional[tuple[int, int]]
     ) -> Optional[np.ndarray]:
-        if result.nuclei_labels is not None:
-            labels = self.copy_active_nuclei_labels(result.nuclei_labels)
+        if result.host_labels is not None:
+            labels = self.copy_active_nuclei_labels(result.host_labels)
         elif shape is not None:
             raster = rasterize_nuclei_labels(
-                result.nuclei, result.border_nuclei, shape, config
+                result.hosts, result.border_hosts, shape, config
             )
             if raster is None:
                 return None
@@ -1758,8 +1928,8 @@ class ReviewState:
 
         active_ids = {
             int(n.id)
-            for n in result.nuclei
-            if int(n.id) not in self.discarded_nuclei
+            for n in result.hosts
+            if int(n.id) not in self.discarded_hosts
         }
         # Territories are estimated association geometry, never measured
         # membranes: paint them only onto a private association label copy and
@@ -1813,46 +1983,47 @@ class ReviewState:
         untouched.  ``border_ids`` lets a regional merge derive border fields
         for newly added nuclei/blockers only.
         """
-        cfg = config or self.config or DEFAULT_CONFIG
+        cfg = self._resolve_config(config, result)
         writeback_ids = parasite_ids
         border_write_ids = border_ids if writeback_ids is not None else None
         if writeback_ids is None:
             self.config = copy.deepcopy(cfg)
+            result.applied_config = copy.deepcopy(cfg)
         shape = field_shape(result)
-        discarded_nuclei = set(self.discarded_nuclei)
-        discarded_parasites = set(self.discarded_parasites)
-        locked_nuclei = set(self.locked_nuclei)
-        locked_parasites = set(self.locked_parasites)
+        discarded_hosts = set(self.discarded_hosts)
+        discarded_targets = set(self.discarded_targets)
+        locked_hosts = set(self.locked_hosts)
+        locked_targets = set(self.locked_targets)
 
         active_nuclei = [
-            n for n in result.nuclei if int(n.id) not in discarded_nuclei
+            n for n in result.hosts if int(n.id) not in discarded_hosts
         ]
         active_parasites = [
-            p for p in result.parasites if int(p.id) not in discarded_parasites
+            p for p in result.targets if int(p.id) not in discarded_targets
         ]
         orig_parasites = {int(p.id): p for p in active_parasites}
         orig_manual = {int(p.id): bool(p.manual) for p in active_parasites}
         # An existing manual owner link from the input/previous edit is an
         # explicit pin; auto-selected owners are written back with manual=False.
-        explicit_owner_ids = set(self._explicit_owner_ids) | {
+        explicit_owner_ids = set(self.explicit_owner_targets) | {
             int(p.id)
             for p in active_parasites
             if bool(p.manual)
-            and p.assigned_cell_id is not None
-            and int(p.id) not in self._unassigned_ids
+            and p.host_id is not None
+            and int(p.id) not in self.unassigned_targets
         }
 
         explicit_unassigned = {
             int(p.id)
             for p in active_parasites
-            if p.kind == "amastigote" and int(p.id) in self._unassigned_ids
+            if self._is_assignable(p.class_id) and int(p.id) in self.unassigned_targets
         }
         locked_unassigned = {
             int(p.id)
             for p in active_parasites
-            if p.kind == "amastigote"
-            and p.assigned_cell_id is None
-            and int(p.id) in locked_parasites
+            if self._is_assignable(p.class_id)
+            and p.host_id is None
+            and int(p.id) in locked_targets
         }
         # Explicit editor links to a temporarily discarded host keep their
         # owner ID and are skipped during association and writeback until the
@@ -1860,8 +2031,8 @@ class ReviewState:
         explicit_discarded_host = {
             int(p.id)
             for p in active_parasites
-            if int(p.id) in self._explicit_owner_ids
-            and p.assigned_cell_id in discarded_nuclei
+            if int(p.id) in self.explicit_owner_targets
+            and p.host_id in discarded_hosts
         }
         excluded_from_association = (
             explicit_unassigned | locked_unassigned | explicit_discarded_host
@@ -1873,8 +2044,8 @@ class ReviewState:
             nucleus.contour_xy = None
         work_borders = [
             copy.deepcopy(b)
-            for b in result.border_nuclei
-            if int(b.id) not in discarded_nuclei
+            for b in result.border_hosts
+            if int(b.id) not in discarded_hosts
         ]
         for blocker in work_borders:
             blocker.contour_xy = None
@@ -1887,8 +2058,8 @@ class ReviewState:
         forced_manual_ids: set[int] = set()
         for work in work_parasites:
             original = orig_parasites[int(work.id)]
-            frozen_member = original.assigned_cell_id in locked_nuclei
-            frozen_parasite = int(work.id) in locked_parasites
+            frozen_member = original.host_id in locked_hosts
+            frozen_parasite = int(work.id) in locked_targets
             explicit_owner = int(work.id) in explicit_owner_ids
             if frozen_member or frozen_parasite or explicit_owner:
                 work.manual = True
@@ -1897,92 +2068,95 @@ class ReviewState:
         # First pass identifies auto parasites that would newly enter a locked
         # nucleus.  A second pass computes the final deterministic border/R_mem
         # state after those parasites are redirected to unlocked hosts.
-        _, diag = associate_parasites_to_cells(
+        assoc = self._associate(
+            result,
             work_nuclei,
             work_parasites,
             cfg,
-            nuclei_labels=association_labels,
-            border_nuclei=work_borders,
-            return_diagnostics=True,
-            image_shape=shape,
+            labels=association_labels,
+            borders=work_borders,
+            shape=shape,
         )
+        diag = assoc.diagnostics
 
         stolen = [
             work
             for work in work_parasites
-            if work.assigned_cell_id in locked_nuclei
+            if work.host_id in locked_hosts
             and not (
-                orig_parasites[int(work.id)].assigned_cell_id
-                == work.assigned_cell_id
+                orig_parasites[int(work.id)].host_id
+                == work.host_id
                 and int(work.id) not in explicit_unassigned
-                and orig_parasites[int(work.id)].assigned_cell_id in locked_nuclei
+                and orig_parasites[int(work.id)].host_id in locked_hosts
             )
         ]
         manual_after_redirection: dict[int, bool] = {}
         if stolen:
-            unlocked_nuclei = [
+            unlocked_hosts = [
                 copy.deepcopy(n)
                 for n in active_nuclei
-                if int(n.id) not in locked_nuclei
+                if int(n.id) not in locked_hosts
             ]
-            for nucleus in unlocked_nuclei:
+            for nucleus in unlocked_hosts:
                 nucleus.contour_xy = None
             unlocked_borders = [
                 copy.deepcopy(b)
-                for b in result.border_nuclei
-                if int(b.id) not in locked_nuclei
-                and int(b.id) not in discarded_nuclei
+                for b in result.border_hosts
+                if int(b.id) not in locked_hosts
+                and int(b.id) not in discarded_hosts
             ]
             for blocker in unlocked_borders:
                 blocker.contour_xy = None
             unlocked_labels: Optional[np.ndarray]
             if association_labels is not None:
                 unlocked_labels = association_labels.copy()
-                for nucleus_id in locked_nuclei:
+                for nucleus_id in locked_hosts:
                     unlocked_labels[unlocked_labels == int(nucleus_id)] = 0
             else:
                 unlocked_labels = None
-            associate_parasites_to_cells(
-                unlocked_nuclei,
+            self._associate(
+                result,
+                unlocked_hosts,
                 stolen,
                 cfg,
-                nuclei_labels=unlocked_labels,
-                border_nuclei=unlocked_borders,
-                image_shape=shape,
+                labels=unlocked_labels,
+                borders=unlocked_borders,
+                shape=shape,
             )
             for work in stolen:
                 manual_after_redirection[int(work.id)] = bool(work.manual)
                 # Preserve the redirected owner/kind on the final full pass.
                 work.manual = True
-            _, diag = associate_parasites_to_cells(
+            assoc = self._associate(
+                result,
                 work_nuclei,
                 work_parasites,
                 cfg,
-                nuclei_labels=association_labels,
-                border_nuclei=work_borders,
-                return_diagnostics=True,
-                image_shape=shape,
+                labels=association_labels,
+                borders=work_borders,
+                shape=shape,
             )
+            diag = assoc.diagnostics
 
         # Locked membership is closed: restore any member that production
         # association dropped or redirected (for example after R_mem changes).
         for work in work_parasites:
             original = orig_parasites[int(work.id)]
-            if original.assigned_cell_id in locked_nuclei:
-                work.kind = original.kind
-                work.assigned_cell_id = original.assigned_cell_id
+            if original.host_id in locked_hosts:
+                work.class_id = original.class_id
+                work.host_id = original.host_id
                 work.manual = True
 
-        # A manually chosen kind is preserved even when production demotes an
-        # ownerless amastigote to extracellular; only explicit owners pin links.
+        # A manually chosen kind is preserved even when production reassigns an
+        # ownerless target; only explicit owners pin links.
         for work in work_parasites:
             parasite_id = int(work.id)
-            if parasite_id not in self._manual_kind_ids:
+            if parasite_id not in self.manual_kind_targets:
                 continue
             original = orig_parasites[parasite_id]
-            work.kind = original.kind
-            if original.kind != "amastigote":
-                work.assigned_cell_id = None
+            work.class_id = original.class_id
+            if not self._is_assignable(original.class_id):
+                work.host_id = None
 
         # Derived border fields mirror production association, but locked
         # nuclei keep their frozen border fields/inclusion.  Scoped association
@@ -1991,26 +2165,23 @@ class ReviewState:
         if writeback_ids is None or border_write_ids is not None:
             if shape is not None:
                 height, width = shape
-                for nucleus in result.nuclei:
+                for nucleus in result.hosts:
                     nucleus_id = int(nucleus.id)
                     if (
                         writeback_ids is not None
                         and nucleus_id not in border_write_ids
                     ):
                         continue
-                    if nucleus_id in discarded_nuclei or nucleus_id in locked_nuclei:
+                    if nucleus_id in discarded_hosts or nucleus_id in locked_hosts:
                         continue
                     edge = edge_distance(
                         float(nucleus.x), float(nucleus.y), width, height
                     )
                     nucleus.border_state = "in" if edge >= diag.r_mem_px else "out"
-                    nucleus.membrane_unknown = bool(diag.membrane_unknown)
-                    nucleus.border_uncertain_reason = (
-                        BORDER_UNCERTAIN_REASON
-                        if diag.membrane_unknown and nucleus.border_state == "out"
-                        else None
-                    )
-                for blocker in result.border_nuclei:
+                    unknown, reason = self._border_uncertainty(nucleus, result, cfg)
+                    nucleus.membrane_unknown = unknown
+                    nucleus.uncertainty_reason = reason
+                for blocker in result.border_hosts:
                     blocker_id = int(blocker.id)
                     if (
                         writeback_ids is not None
@@ -2018,22 +2189,19 @@ class ReviewState:
                     ):
                         continue
                     if (
-                        blocker_id in discarded_nuclei
-                        or blocker_id in locked_nuclei
+                        blocker_id in discarded_hosts
+                        or blocker_id in locked_hosts
                     ):
                         continue
                     edge = edge_distance(
                         float(blocker.x), float(blocker.y), width, height
                     )
                     blocker.border_state = "in" if edge >= diag.r_mem_px else "out"
-                    blocker.membrane_unknown = bool(diag.membrane_unknown)
-                    blocker.border_uncertain_reason = (
-                        BORDER_UNCERTAIN_REASON
-                        if diag.membrane_unknown and blocker.border_state == "out"
-                        else None
-                    )
+                    unknown, reason = self._border_uncertainty(blocker, result, cfg)
+                    blocker.membrane_unknown = unknown
+                    blocker.uncertainty_reason = reason
             else:
-                for nucleus in result.nuclei:
+                for nucleus in result.hosts:
                     nucleus_id = int(nucleus.id)
                     if (
                         writeback_ids is not None
@@ -2041,14 +2209,14 @@ class ReviewState:
                     ):
                         continue
                     if (
-                        nucleus_id in discarded_nuclei
-                        or nucleus_id in locked_nuclei
+                        nucleus_id in discarded_hosts
+                        or nucleus_id in locked_hosts
                     ):
                         continue
                     nucleus.border_state = "in"
                     nucleus.membrane_unknown = False
-                    nucleus.border_uncertain_reason = None
-                for blocker in result.border_nuclei:
+                    nucleus.uncertainty_reason = None
+                for blocker in result.border_hosts:
                     blocker_id = int(blocker.id)
                     if (
                         writeback_ids is not None
@@ -2056,13 +2224,13 @@ class ReviewState:
                     ):
                         continue
                     if (
-                        blocker_id in discarded_nuclei
-                        or blocker_id in locked_nuclei
+                        blocker_id in discarded_hosts
+                        or blocker_id in locked_hosts
                     ):
                         continue
                     blocker.border_state = "out"
                     blocker.membrane_unknown = False
-                    blocker.border_uncertain_reason = None
+                    blocker.uncertainty_reason = None
 
         if writeback_ids is None:
             result.r_mem_px = float(diag.r_mem_px)
@@ -2072,24 +2240,23 @@ class ReviewState:
             result.border_warning = diag.border_warning
 
         work_by_id = {int(p.id): p for p in work_parasites}
-        for parasite in result.parasites:
+        for parasite in result.targets:
             parasite_id = int(parasite.id)
-            if parasite_id in discarded_parasites:
+            if parasite_id in discarded_targets:
                 continue
             if writeback_ids is not None and parasite_id not in writeback_ids:
                 continue
             if parasite_id in explicit_unassigned:
-                parasite.assigned_cell_id = None
-                parasite.kind = "amastigote"
+                parasite.host_id = None
                 continue
             if parasite_id in locked_unassigned:
                 continue
             work = work_by_id.get(parasite_id)
             if work is None:
                 continue
-            parasite.kind = work.kind
-            parasite.assigned_cell_id = work.assigned_cell_id
-            parasite.distance_to_nucleus = work.distance_to_nucleus
+            parasite.class_id = work.class_id
+            parasite.host_id = work.host_id
+            parasite.distance_to_host = work.distance_to_host
             if parasite_id in manual_after_redirection:
                 parasite.manual = manual_after_redirection[parasite_id]
             elif parasite_id in forced_manual_ids:
@@ -2098,7 +2265,7 @@ class ReviewState:
                 parasite.manual = bool(work.manual)
             parasite.count_state = work.count_state
             parasite.membrane_unknown = work.membrane_unknown
-            parasite.border_uncertain_reason = work.border_uncertain_reason
+            parasite.uncertainty_reason = work.uncertainty_reason
 
         stats = self.update_stats(result)
         if writeback_ids is None:
@@ -2107,581 +2274,6 @@ class ReviewState:
 
     def is_empty(self) -> bool:
         """Return True when this review state holds no decisions or watermarks."""
-        return self == ReviewState(config=copy.deepcopy(self.config))
-
-    def _protected_parasite_ids(self, result: Any) -> set[int]:
-        """IDs of parasites backed by locks or any human edit."""
-        protected: set[int] = set()
-        for parasite in result.parasites:
-            pid = int(parasite.id)
-            if (
-                pid in self.locked_parasites
-                or parasite.assigned_cell_id in self.locked_nuclei
-                or pid in self.created_parasites
-                or pid in self.discarded_parasites
-                or pid in self._manual_kind_ids
-                or pid in self._explicit_owner_ids
-                or pid in self._unassigned_ids
-                or pid in self._moved_parasites
-                or bool(parasite.manual)
-            ):
-                protected.add(pid)
-        return protected
-
-    def _protected_nucleus_ids(self, result: Any) -> set[int]:
-        """IDs of nuclei/border blockers backed by locks, edits, or pinned hosts."""
-        protected: set[int] = set()
-        pinned_hosts: set[int] = set()
-        for parasite in result.parasites:
-            pid = int(parasite.id)
-            owner = parasite.assigned_cell_id
-            if owner is None:
-                continue
-            if (
-                pid in self._explicit_owner_ids
-                or pid in self.locked_parasites
-                or pid in self.discarded_parasites
-                or int(owner) in self.locked_nuclei
-                or (bool(parasite.manual) and pid not in self._unassigned_ids)
-            ):
-                pinned_hosts.add(int(owner))
-
-        for nucleus in (*result.nuclei, *result.border_nuclei):
-            nid = int(nucleus.id)
-            if (
-                nid in self.locked_nuclei
-                or nid in self.geometry_locked_nuclei
-                or nid in self.created_nuclei
-                or nid in self.excluded_nuclei
-                or nid in self.discarded_nuclei
-                or nid in self.territories
-                or nid in pinned_hosts
-                or bool(nucleus.manual)
-                or nucleus.contour_xy is not None
-            ):
-                protected.add(nid)
-        return protected
-
-    def _active_valid_territory_mask(
-        self, shape: tuple[int, int]
-    ) -> Optional[np.ndarray]:
-        """Boolean union mask of active, valid estimated territories."""
-        mask: Optional[np.ndarray] = None
-        for owner_id, points in self.territories.items():
-            if (
-                owner_id in self.discarded_nuclei
-                or owner_id in self.territories_needing_repair
-            ):
-                continue
-            raster = rasterize_polygon_crop(points, shape)
-            if raster is None:
-                continue
-            crop, x0, y0 = raster
-            if mask is None:
-                mask = np.zeros(shape, dtype=bool)
-            mask[y0 : y0 + crop.shape[0], x0 : x0 + crop.shape[1]] |= crop
-        return mask
-
-    def _merge_ch1(
-        self,
-        result: Any,
-        old_cfg: ConfigValues,
-        new_cfg: ConfigValues,
-        fresh_nuclei: list[HostObject],
-        fresh_border_nuclei: list[HostObject],
-        fresh_nuclei_labels: Optional[np.ndarray],
-        image_shape: Optional[tuple[int, int]],
-        region: Optional[np.ndarray] = None,
-    ) -> None:
-        protected_ids = self._protected_nucleus_ids(result)
-        had_decisions = not self.is_empty()
-        if image_shape is not None:
-            result.image_height = int(image_shape[0])
-            result.image_width = int(image_shape[1])
-
-        if not protected_ids and region is None:
-            result.nuclei = [copy.deepcopy(n) for n in fresh_nuclei]
-            result.border_nuclei = [copy.deepcopy(b) for b in fresh_border_nuclei]
-            result.nuclei_labels = (
-                np.asarray(fresh_nuclei_labels, dtype=np.int32).copy()
-                if fresh_nuclei_labels is not None
-                else None
-            )
-            if had_decisions:
-                highest = max(
-                    (int(n.id) for n in result.nuclei if int(n.id) > 0), default=0
-                )
-                self._next_nucleus_id = max(int(self._next_nucleus_id), highest + 1)
-            valid_ids = {int(n.id) for n in result.nuclei} | {
-                int(b.id) for b in result.border_nuclei
-            }
-            for parasite in result.parasites:
-                if (
-                    parasite.assigned_cell_id is not None
-                    and int(parasite.assigned_cell_id) not in valid_ids
-                ):
-                    parasite.assigned_cell_id = None
-            return
-
-        old_labels = result.ensure_nuclei_labels(old_cfg)
-        if fresh_nuclei_labels is not None:
-            fresh_labels = np.asarray(fresh_nuclei_labels, dtype=np.int32)
-            shape = (int(fresh_labels.shape[0]), int(fresh_labels.shape[1]))
-        elif image_shape is not None:
-            shape = (int(image_shape[0]), int(image_shape[1]))
-            fresh_labels = rasterize_nuclei_labels(
-                fresh_nuclei, fresh_border_nuclei, shape, new_cfg
-            )
-            if fresh_labels is None:
-                fresh_labels = np.zeros(shape, dtype=np.int32)
-        elif old_labels is not None:
-            shape = (int(old_labels.shape[0]), int(old_labels.shape[1]))
-            fresh_labels = rasterize_nuclei_labels(
-                fresh_nuclei, fresh_border_nuclei, shape, new_cfg
-            )
-            if fresh_labels is None:
-                fresh_labels = np.zeros(shape, dtype=np.int32)
-        else:
-            raise ValueError("Cannot merge CH1 detections without an image shape.")
-
-        if old_labels is not None and old_labels.shape != shape:
-            raise ValueError(
-                f"Re-detected CH1 shape {shape} does not match existing field shape {old_labels.shape}."
-            )
-
-        height, width = shape
-        merged_labels = np.zeros(shape, dtype=np.int32)
-        protected_mask = np.zeros(shape, dtype=bool)
-
-        if region is not None:
-            if region.shape != shape:
-                raise ValueError(
-                    f"Redetection region shape {region.shape} does not match "
-                    f"image shape {shape}."
-                )
-            # Selection is center-based, matching canvas lasso selection:
-            # objects centered outside the region stay untouched in full, while
-            # selected objects centered inside are replaced even when the
-            # lasso boundary cuts their existing mask or an outside parasite
-            # links to them.  Manual/explicit host pins are already protected
-            # by _protected_nucleus_ids; automatic outside links are rebound
-            # to matching replacement objects below instead of blocking
-            # redetection of the selected host.
-            for existing in (*result.nuclei, *result.border_nuclei):
-                if not center_in_region(
-                    region,
-                    float(existing.x),
-                    float(existing.y),
-                    height,
-                    width,
-                ):
-                    protected_ids.add(int(existing.id))
-
-        kept_nuclei = [
-            copy.deepcopy(n) for n in result.nuclei if int(n.id) in protected_ids
-        ]
-        kept_borders = [
-            copy.deepcopy(b)
-            for b in result.border_nuclei
-            if int(b.id) in protected_ids
-        ]
-
-        # Seed kept masks if the legacy result lacked a cached label map.
-        if old_labels is None:
-            old_labels = rasterize_nuclei_labels(
-                kept_nuclei, kept_borders, shape, old_cfg
-            )
-
-        linked_removed_hosts: set[int] = set()
-        if region is not None:
-            existing_ids = {
-                int(obj.id) for obj in (*result.nuclei, *result.border_nuclei)
-            }
-            linked_removed_hosts = {
-                int(parasite.assigned_cell_id)
-                for parasite in result.parasites
-                if parasite.assigned_cell_id is not None
-                and int(parasite.assigned_cell_id) in existing_ids
-                and int(parasite.assigned_cell_id) not in protected_ids
-            }
-        old_host_counts: dict[int, int] = {}
-        if linked_removed_hosts and old_labels is not None:
-            old_label_values, old_label_counts = np.unique(
-                old_labels, return_counts=True
-            )
-            old_host_counts = {
-                int(value): int(count)
-                for value, count in zip(old_label_values, old_label_counts)
-                if int(value) in linked_removed_hosts
-            }
-        best_host_matches: dict[int, tuple[float, int]] = {}
-
-        def _track_host_rebind(mask: np.ndarray, new_id: int) -> None:
-            if not old_host_counts or old_labels is None:
-                return
-            values, counts = np.unique(old_labels[mask], return_counts=True)
-            new_total = int(np.count_nonzero(mask))
-            for value, count in zip(values.tolist(), counts.tolist()):
-                old_id = int(value)
-                old_total = old_host_counts.get(old_id)
-                if old_total is None:
-                    continue
-                overlap = int(count)
-                denom = min(old_total, new_total)
-                ratio = overlap / float(max(denom, 1))
-                if ratio > best_host_matches.get(old_id, (0.0, -1))[0]:
-                    best_host_matches[old_id] = (ratio, int(new_id))
-
-        # Copy active protected masks first, preserving exact IDs and footprints.
-        if old_labels is not None:
-            for nid in sorted(protected_ids - self.discarded_nuclei):
-                mask = old_labels == nid
-                if np.any(mask):
-                    merged_labels[mask] = nid
-                    protected_mask |= mask
-        # Suppress fresh re-detection over discarded footprints and preserve
-        # unarchived discarded masks so Restore still recovers exact pixels.
-        for nid in sorted(protected_ids & self.discarded_nuclei):
-            archived = self.discarded_nucleus_mask(nid)
-            if archived is not None:
-                crop, x0, y0 = archived
-                y1 = min(height, y0 + crop.shape[0])
-                x1 = min(width, x0 + crop.shape[1])
-                if y1 > y0 and x1 > x0:
-                    protected_mask[y0:y1, x0:x1] |= (
-                        crop[: y1 - y0, : x1 - x0] != 0
-                    )
-            elif old_labels is not None:
-                dmask = old_labels == nid
-                if np.any(dmask):
-                    protected_mask |= dmask
-                    merged_labels[dmask & (merged_labels == 0)] = nid
-        territory_mask = self._active_valid_territory_mask(shape)
-        next_pos_id = max(
-            int(self._next_nucleus_id),
-            max((int(n.id) for n in result.nuclei if int(n.id) > 0), default=0) + 1,
+        return self == ReviewState(
+            profile=self.profile, config=copy.deepcopy(self.config)
         )
-        next_neg_id = (
-            min((int(b.id) for b in result.border_nuclei if int(b.id) < 0), default=0) - 1
-        )
-        dilate_kernel = np.ones((3, 3), dtype=np.uint8)
-
-        def _candidate_mask(cand: HostObject) -> Optional[np.ndarray]:
-            cx = int(round(float(cand.x)))
-            cy = int(round(float(cand.y)))
-            if region is not None and not (
-                0 <= cy < height
-                and 0 <= cx < width
-                and bool(region[cy, cx])
-            ):
-                return None
-            if 0 <= cy < height and 0 <= cx < width and protected_mask[cy, cx]:
-                return None
-            fmask = fresh_labels == int(cand.id)
-            total_px = int(np.count_nonzero(fmask))
-            if total_px == 0:
-                return None
-            overlap_px = int(np.count_nonzero(fmask & protected_mask))
-            if overlap_px / float(total_px) >= 0.25:
-                return None
-            clipped = fmask & (merged_labels == 0) & (~protected_mask)
-            if not np.any(clipped):
-                return None
-            # Keep only the largest connected component after clipping.
-            num_cc, cc_map = cv2.connectedComponents(
-                clipped.astype(np.uint8), connectivity=8
-            )
-            if num_cc > 2:
-                counts = np.bincount(cc_map.ravel())
-                counts[0] = 0
-                clipped = cc_map == int(np.argmax(counts))
-            if territory_mask is not None and np.any(clipped & territory_mask):
-                return None
-            return clipped
-
-        added_nuclei: list[HostObject] = []
-        min_interior_area = int(new_cfg.nuclei_min_area)
-        max_interior_area = int(new_cfg.nuclei_max_area)
-        min_solidity = float(new_cfg.nuclei_min_solidity)
-        for cand in fresh_nuclei:
-            clipped = _candidate_mask(cand)
-            if clipped is None:
-                continue
-            ys, xs = np.nonzero(clipped)
-            area = int(xs.size)
-            if area < min_interior_area or area > max_interior_area:
-                continue
-            x, y = float(xs.mean()), float(ys.mean())
-            if not center_in_region(region, x, y, height, width):
-                continue
-            binary = clipped.astype(np.uint8)
-            solidity = float(regionprops(binary)[0].solidity)
-            if solidity < min_solidity:
-                continue
-            fresh_copy = copy.deepcopy(cand)
-            fresh_copy.id = next_pos_id
-            next_pos_id += 1
-            fresh_copy.x, fresh_copy.y = x, y
-            fresh_copy.area = area
-            fresh_copy.equiv_radius = float(math.sqrt(area / math.pi))
-            fresh_copy.solidity = solidity
-            fresh_copy.contour_xy = None
-            fresh_copy.manual = False
-            merged_labels[clipped] = fresh_copy.id
-            _track_host_rebind(clipped, fresh_copy.id)
-            added_nuclei.append(fresh_copy)
-
-        added_borders: list[HostObject] = []
-        for cand in fresh_border_nuclei:
-            clipped = _candidate_mask(cand)
-            if clipped is None:
-                continue
-            ys, xs = np.nonzero(clipped)
-            area = int(xs.size)
-            if area < int(new_cfg.border_blocker_min_area):
-                continue
-            x, y = float(xs.mean()), float(ys.mean())
-            if not center_in_region(region, x, y, height, width):
-                continue
-            binary = clipped.astype(np.uint8)
-            solidity = float(regionprops(binary)[0].solidity)
-            if solidity < float(new_cfg.nuclei_min_solidity):
-                continue
-            # Production association groups 8-adjacent negative labels together.
-            adjacent = cv2.dilate(binary, dilate_kernel)
-            if np.any((adjacent != 0) & (merged_labels < 0)):
-                continue
-            fresh_copy = copy.deepcopy(cand)
-            fresh_copy.id = next_neg_id
-            next_neg_id -= 1
-            fresh_copy.x, fresh_copy.y = x, y
-            fresh_copy.area = area
-            fresh_copy.equiv_radius = float(
-                min(math.sqrt(area / math.pi), float(new_cfg.border_blocker_max_radius_px))
-            )
-            fresh_copy.solidity = solidity
-            fresh_copy.contour_xy = None
-            fresh_copy.manual = False
-            merged_labels[clipped] = fresh_copy.id
-            _track_host_rebind(clipped, fresh_copy.id)
-            added_borders.append(fresh_copy)
-
-        result.nuclei = kept_nuclei + added_nuclei
-        result.border_nuclei = kept_borders + added_borders
-        result.nuclei_labels = merged_labels
-        self._next_nucleus_id = max(int(self._next_nucleus_id), next_pos_id)
-
-        host_rebind = {
-            old_id: new_id
-            for old_id, (ratio, new_id) in best_host_matches.items()
-            if ratio >= 0.5
-        }
-        if host_rebind:
-            for parasite in result.parasites:
-                owner = parasite.assigned_cell_id
-                if owner is not None and int(owner) in host_rebind:
-                    parasite.assigned_cell_id = host_rebind[int(owner)]
-
-        # Clear stale automatic owner references to replaced unprotected nuclei.
-        valid_ids = {int(n.id) for n in result.nuclei} | {
-            int(b.id) for b in result.border_nuclei
-        }
-        for parasite in result.parasites:
-            if (
-                parasite.assigned_cell_id is not None
-                and int(parasite.assigned_cell_id) not in valid_ids
-            ):
-                parasite.assigned_cell_id = None
-        self.refresh_territories_needing_repair(result)
-
-    def _merge_ch2(
-        self,
-        result: Any,
-        new_cfg: ConfigValues,
-        fresh_parasites: list[TargetObject],
-        region: Optional[np.ndarray] = None,
-    ) -> None:
-        protected_ids = self._protected_parasite_ids(result)
-        had_decisions = not self.is_empty()
-        height = width = 0
-        if region is not None:
-            shape = field_shape(result)
-            if shape is None:
-                shape = (int(region.shape[0]), int(region.shape[1]))
-            if region.shape != shape:
-                raise ValueError(
-                    f"Redetection region shape {region.shape} does not match "
-                    f"image shape {shape}."
-                )
-            height, width = shape
-            for parasite in result.parasites:
-                if not center_in_region(
-                    region,
-                    float(parasite.x),
-                    float(parasite.y),
-                    height,
-                    width,
-                ):
-                    protected_ids.add(int(parasite.id))
-        if not protected_ids and region is None:
-            result.parasites = [copy.deepcopy(p) for p in fresh_parasites]
-            if had_decisions:
-                highest = max(
-                    (int(p.id) for p in result.parasites if int(p.id) > 0), default=0
-                )
-                self._next_parasite_id = max(int(self._next_parasite_id), highest + 1)
-            return
-
-        kept_parasites = [
-            copy.deepcopy(p) for p in result.parasites if int(p.id) in protected_ids
-        ]
-        dedup_targets: list[tuple[float, float, float]] = []
-        for kp in kept_parasites:
-            radius = min(
-                16.0,
-                max(
-                    float(new_cfg.parasite_split_min_distance),
-                    math.sqrt(max(float(kp.core_area), 1.0) / math.pi) + 2.0,
-                    6.0,
-                ),
-            )
-            dedup_targets.append((float(kp.x), float(kp.y), radius))
-            origin = self._moved_parasite_origins.get(int(kp.id))
-            if origin is not None:
-                dedup_targets.append((float(origin[0]), float(origin[1]), radius))
-        next_pid = max(
-            int(self._next_parasite_id),
-            max((int(p.id) for p in result.parasites if int(p.id) > 0), default=0) + 1,
-        )
-        added_parasites: list[TargetObject] = []
-        for cand in fresh_parasites:
-            fx, fy = float(cand.x), float(cand.y)
-            if region is not None and not center_in_region(
-                region, fx, fy, height, width
-            ):
-                continue
-            if any(
-                math.hypot(fx - kx, fy - ky) <= radius
-                for kx, ky, radius in dedup_targets
-            ):
-                continue
-            fresh_copy = copy.deepcopy(cand)
-            fresh_copy.id = next_pid
-            next_pid += 1
-            fresh_copy.assigned_cell_id = None
-            fresh_copy.manual = False
-            added_parasites.append(fresh_copy)
-
-        result.parasites = kept_parasites + added_parasites
-        self._next_parasite_id = max(int(self._next_parasite_id), next_pid)
-
-    def merge_redetection(
-        self,
-        result: Any,
-        config: ConfigValues,
-        *,
-        fresh_nuclei: Optional[list[HostObject]] = None,
-        fresh_border_nuclei: Optional[list[HostObject]] = None,
-        fresh_nuclei_labels: Optional[np.ndarray] = None,
-        fresh_parasites: Optional[list[TargetObject]] = None,
-        image_shape: Optional[tuple[int, int]] = None,
-        region: Optional[np.ndarray] = None,
-    ):
-        """Merge fresh CH1/CH2 detections while preserving locks and human edits.
-
-        Any stage passed as ``None`` is left untouched.  When ``region`` is a
-        boolean image-shape mask, existing objects centered outside it stay
-        protected, fresh objects must be centered inside it (selected CH1
-        objects keep their full fresh mask), and only regional parasites are
-        re-associated.  Always finishes with deterministic :meth:`recalculate`
-        and :meth:`validate_against`.
-        """
-        if region is not None:
-            if (
-                not isinstance(region, np.ndarray)
-                or region.dtype != np.bool_
-                or region.ndim != 2
-            ):
-                raise ValueError(
-                    "Redetection region must be a 2D boolean numpy mask."
-                )
-            shape_candidates: list[tuple[int, int]] = []
-            if image_shape is not None:
-                shape_candidates.append((int(image_shape[0]), int(image_shape[1])))
-            existing_shape = field_shape(result)
-            if existing_shape is not None:
-                shape_candidates.append(existing_shape)
-            if fresh_nuclei_labels is not None:
-                labels_array = np.asarray(fresh_nuclei_labels)
-                if labels_array.ndim == 2:
-                    shape_candidates.append(
-                        (int(labels_array.shape[0]), int(labels_array.shape[1]))
-                    )
-            if not shape_candidates:
-                raise ValueError(
-                    "Cannot merge a redetection region without an image shape."
-                )
-            for candidate in shape_candidates:
-                if tuple(region.shape) != candidate:
-                    raise ValueError(
-                        f"Redetection region shape {region.shape} does not match "
-                        f"image shape {candidate}."
-                    )
-        old_cfg = copy.deepcopy(self.config)
-        new_cfg = copy.deepcopy(config)
-        added_nucleus_ids: set[int] = set()
-        if fresh_nuclei is not None:
-            if region is not None:
-                before_nucleus_ids = {
-                    int(n.id) for n in (*result.nuclei, *result.border_nuclei)
-                }
-            self._merge_ch1(
-                result,
-                old_cfg,
-                new_cfg,
-                fresh_nuclei,
-                list(fresh_border_nuclei or []),
-                fresh_nuclei_labels,
-                image_shape,
-                region,
-            )
-            if region is not None:
-                added_nucleus_ids = {
-                    int(n.id) for n in (*result.nuclei, *result.border_nuclei)
-                } - before_nucleus_ids
-        if fresh_parasites is not None:
-            self._merge_ch2(result, new_cfg, fresh_parasites, region)
-        if image_shape is not None and (
-            int(getattr(result, "image_height", 0) or 0) <= 0
-            or int(getattr(result, "image_width", 0) or 0) <= 0
-        ):
-            result.image_height = int(image_shape[0])
-            result.image_width = int(image_shape[1])
-        if region is not None:
-            shape = field_shape(result)
-            if shape is None:
-                raise ValueError(
-                    "Cannot merge a redetection region without an image shape."
-                )
-            height, width = shape
-            regional_ids = {
-                int(parasite.id)
-                for parasite in result.parasites
-                if center_in_region(
-                    region,
-                    float(parasite.x),
-                    float(parasite.y),
-                    height,
-                    width,
-                )
-            }
-            stats = self.recalculate(
-                result,
-                new_cfg,
-                parasite_ids=regional_ids,
-                border_ids=added_nucleus_ids,
-            )
-        else:
-            stats = self.recalculate(result, new_cfg)
-        self.validate_against(result)
-        return stats

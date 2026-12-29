@@ -70,9 +70,9 @@ def _overlay_inputs(item):
     state = getattr(item, "review_state", None)
     if state is None:
         return item.nuclei, item.parasites
-    discarded_nuclei = {int(v) for v in state.discarded_nuclei}
-    discarded_parasites = {int(v) for v in state.discarded_parasites}
-    unavailable_hosts = discarded_nuclei | {int(v) for v in state.excluded_nuclei}
+    discarded_nuclei = {int(v) for v in state.discarded_hosts}
+    discarded_parasites = {int(v) for v in state.discarded_targets}
+    unavailable_hosts = discarded_nuclei | {int(v) for v in state.excluded_hosts}
     nuclei = [n for n in item.nuclei if int(n.id) not in discarded_nuclei]
     parasites = []
     for parasite in item.parasites:

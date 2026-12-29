@@ -42,7 +42,8 @@ from biocounter.gui import BiocounterMainWindow
 from biocounter.review_canvas import ContourCanvas
 from biocounter.review_editor import ReviewEditor
 from biocounter.radial_menu import RadialMenu
-from biocounter.review_state import ReviewState
+from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
+from biocounter.review.api import ReviewState
 
 
 WIDTH = 520
@@ -135,7 +136,7 @@ def _make_field(tmp_path: Path, sample_id: str, background: int = 30) -> ImageAn
         reviewed=False,
         image_width=WIDTH,
         image_height=HEIGHT,
-        review_state=ReviewState(),
+        review_state=ReviewState(TCRUZI_PROFILE),
     )
     result.stats = compute_stats(result.nuclei, result.parasites)
     return result
@@ -978,14 +979,14 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
         QTest.keyClick(canvas, Qt.Key_E)
         qapp.processEvents()
         assert result.stats.n_cells_total == 2
-        assert nucleus.id in state.excluded_nuclei
+        assert nucleus.id in state.excluded_hosts
         QTest.keyClick(canvas, Qt.Key_R)
         qapp.processEvents()
         assert result.stats.n_cells_total == 2
         QTest.keyClick(canvas, Qt.Key_E)
         qapp.processEvents()
         assert result.stats.n_cells_total == 3
-        assert nucleus.id not in state.excluded_nuclei
+        assert nucleus.id not in state.excluded_hosts
 
         QTest.keyClick(canvas, Qt.Key_1)
         qapp.processEvents()
@@ -993,22 +994,22 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
         canvas.setFocus()
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.geometry_locked_nuclei == {nucleus.id}
-        assert state.locked_nuclei == set()
+        assert state.geometry_locked_hosts == {nucleus.id}
+        assert state.locked_hosts == set()
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.geometry_locked_nuclei == set()
+        assert state.geometry_locked_hosts == set()
         QTest.keyClick(canvas, Qt.Key_2)
         qapp.processEvents()
         _select_parasite(win, 3, qapp)
         canvas.setFocus()
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.locked_parasites == {3}
-        assert state.locked_nuclei == set()
+        assert state.locked_targets == {3}
+        assert state.locked_hosts == set()
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.locked_parasites == set()
+        assert state.locked_targets == set()
         QTest.keyClick(canvas, Qt.Key_3)
         qapp.processEvents()
         _select_nucleus(win, nucleus.id, qapp)
@@ -1018,22 +1019,22 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
             for key in (Qt.Key_L, Qt.Key_S, Qt.Key_E, Qt.Key_K, Qt.Key_R):
                 links = _button(win, "review_links").isChecked()
                 mask = _button(win, "review_mask").isChecked()
-                excluded = set(state.excluded_nuclei)
+                excluded = set(state.excluded_hosts)
                 locks = (
-                    set(state.locked_nuclei),
-                    set(state.geometry_locked_nuclei),
-                    set(state.locked_parasites),
+                    set(state.locked_hosts),
+                    set(state.geometry_locked_hosts),
+                    set(state.locked_targets),
                 )
                 stats = result.stats.to_dict()
                 QTest.keyClick(canvas, key, Qt.AltModifier)
                 QTest.qWait(130)
                 assert _button(win, "review_links").isChecked() == links
                 assert _button(win, "review_mask").isChecked() == mask
-                assert set(state.excluded_nuclei) == excluded
+                assert set(state.excluded_hosts) == excluded
                 assert (
-                    set(state.locked_nuclei),
-                    set(state.geometry_locked_nuclei),
-                    set(state.locked_parasites),
+                    set(state.locked_hosts),
+                    set(state.geometry_locked_hosts),
+                    set(state.locked_targets),
                 ) == locks
                 assert result.stats.to_dict() == stats
     finally:
@@ -1748,7 +1749,7 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
         assert dist(move) > 0.0
 
         _click_radial(win, "review_radial_lock", qapp)
-        assert added.id in state.locked_parasites
+        assert added.id in state.locked_targets
         assert canvas.armed_command == "lock"
         assert "lock / unlock (k)" in _tool_target_text(win).lower()
         assert result.stats.to_dict() == before_stats
@@ -1760,7 +1761,7 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
         assert lock.property("iconKind") == "lock_closed"
         assert lock.toolTip().lower() == "unlock"
         _click_radial(win, "review_radial_lock", qapp)
-        assert added.id not in state.locked_parasites
+        assert added.id not in state.locked_targets
         assert canvas.armed_command == "lock"
 
         # Escape drops the armed action so ordinary left-click selects again.
@@ -1777,9 +1778,9 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
         _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
         assert _visible_widgets(win, QPushButton, "review_radial_lock")
         _click_radial(win, "review_radial_lock", qapp)
-        assert added.id in state.locked_parasites
-        assert state.geometry_locked_nuclei == set()
-        assert state.locked_nuclei == set()
+        assert added.id in state.locked_targets
+        assert state.geometry_locked_hosts == set()
+        assert state.locked_hosts == set()
         assert result.stats.to_dict() == before_stats
     finally:
         _close_window(win, qapp)
@@ -1886,9 +1887,9 @@ def test_ch1_geometry_lock_isolated_from_assigned_parasite_and_undo(tmp_path: Pa
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
 
-        assert state.geometry_locked_nuclei == {1}
-        assert state.locked_nuclei == set()
-        assert state.locked_parasites == set()
+        assert state.geometry_locked_hosts == {1}
+        assert state.locked_hosts == set()
+        assert state.locked_targets == set()
         assert state.is_geometry_locked(("nucleus", 1), result)
         assert not state.is_geometry_locked(("parasite", 1), result)
         assert result.stats.n_amas == 2
@@ -1906,7 +1907,7 @@ def test_ch1_geometry_lock_isolated_from_assigned_parasite_and_undo(tmp_path: Pa
         qapp.processEvents()
         _select_nucleus(win, 1, qapp)
         _apply_action(win, "lock", qapp)
-        assert 1 in state.locked_nuclei
+        assert 1 in state.locked_hosts
         _select_parasite(win, 1, qapp)
         _tool(win, "move_parasite", qapp)
         before = (p1.x, p1.y)
@@ -1915,7 +1916,7 @@ def test_ch1_geometry_lock_isolated_from_assigned_parasite_and_undo(tmp_path: Pa
 
         _undo(win, qapp)
         state = _review_state(win)
-        assert 1 not in state.locked_nuclei and 1 in state.geometry_locked_nuclei
+        assert 1 not in state.locked_hosts and 1 in state.geometry_locked_hosts
         p1 = next(p for p in result.parasites if p.id == 1)
         assert abs(p1.x - 200.0) <= 2.0 and abs(p1.y - 150.0) <= 2.0
         _undo(win, qapp)
@@ -1925,8 +1926,8 @@ def test_ch1_geometry_lock_isolated_from_assigned_parasite_and_undo(tmp_path: Pa
         assert p1.assigned_cell_id == 1
         _undo(win, qapp)
         state = _review_state(win)
-        assert state.geometry_locked_nuclei == set()
-        assert state.locked_nuclei == set()
+        assert state.geometry_locked_hosts == set()
+        assert state.locked_hosts == set()
         assert result.stats.per_host_counts[1] == 2
     finally:
         _close_window(win, qapp)
@@ -1943,23 +1944,23 @@ def test_ch1_geometry_lock_and_parasite_lock_undo_steps(tmp_path: Path, qapp):
         _select_nucleus(win, 1, qapp)
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.geometry_locked_nuclei == {1}
+        assert state.geometry_locked_hosts == {1}
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.geometry_locked_nuclei == set()
+        assert state.geometry_locked_hosts == set()
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.geometry_locked_nuclei == {1}
+        assert state.geometry_locked_hosts == {1}
         _undo(win, qapp)
         state = _review_state(win)
-        assert state.geometry_locked_nuclei == set()
+        assert state.geometry_locked_hosts == set()
         assert not state.is_geometry_locked(("nucleus", 1), result)
         _undo(win, qapp)
         state = _review_state(win)
-        assert state.geometry_locked_nuclei == {1}
+        assert state.geometry_locked_hosts == {1}
         _undo(win, qapp)
         state = _review_state(win)
-        assert state.geometry_locked_nuclei == set()
+        assert state.geometry_locked_hosts == set()
 
         QTest.keyClick(canvas, Qt.Key_2)
         qapp.processEvents()
@@ -1969,19 +1970,19 @@ def test_ch1_geometry_lock_and_parasite_lock_undo_steps(tmp_path: Path, qapp):
         assert canvas.selection == ("parasite", 3)
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.locked_parasites == {3}
-        assert state.geometry_locked_nuclei == set()
-        assert state.locked_nuclei == set()
+        assert state.locked_targets == {3}
+        assert state.geometry_locked_hosts == set()
+        assert state.locked_hosts == set()
         assert result.stats.to_dict() == before
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.locked_parasites == set()
+        assert state.locked_targets == set()
         QTest.keyClick(canvas, Qt.Key_K)
         qapp.processEvents()
-        assert state.locked_parasites == {3}
+        assert state.locked_targets == {3}
         _undo(win, qapp)
         state = _review_state(win)
-        assert state.locked_parasites == set()
+        assert state.locked_targets == set()
     finally:
         _close_window(win, qapp)
 
@@ -2573,8 +2574,8 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
 
         state_a = field_a.review_state
         assert state_a is not None
-        assert state_a.discarded_parasites == {3}
-        assert state_a.excluded_nuclei == {2}
+        assert state_a.discarded_targets == {3}
+        assert state_a.excluded_hosts == {2}
         assert state_a.pending_edits > 0
         pending_saved = state_a.pending_edits
         assert win._dirty is True
@@ -2608,8 +2609,8 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
         # Named save persists the per-field pending counter and decisions.
         assert field_a.review_state is state_a
         assert field_a.review_state.pending_edits == pending_saved
-        assert field_a.review_state.discarded_parasites == {3}
-        assert field_a.review_state.excluded_nuclei == {2}
+        assert field_a.review_state.discarded_targets == {3}
+        assert field_a.review_state.excluded_hosts == {2}
 
         # Reload the named session through the production load flow.
         monkeypatch.setattr(
@@ -2624,8 +2625,8 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
         assert len(win.session.results) == 2
         reloaded_a, reloaded_b = win.session.results
         assert reloaded_a.review_state is not None
-        assert reloaded_a.review_state.discarded_parasites == {3}
-        assert reloaded_a.review_state.excluded_nuclei == {2}
+        assert reloaded_a.review_state.discarded_targets == {3}
+        assert reloaded_a.review_state.excluded_hosts == {2}
         assert reloaded_a.review_state.pending_edits == pending_saved
         assert reloaded_a.stats.n_tripos == 0
         assert reloaded_a.stats.n_cells_total == 2
@@ -2640,8 +2641,8 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
         current = win.current_result()
         assert current is reloaded_a
         assert current.review_state is not None
-        assert current.review_state.discarded_parasites == {3}
-        assert current.review_state.excluded_nuclei == {2}
+        assert current.review_state.discarded_targets == {3}
+        assert current.review_state.excluded_hosts == {2}
     finally:
         _close_window(win, qapp)
 
@@ -2665,7 +2666,7 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
         reviewed=False,
         image_width=WIDTH,
         image_height=HEIGHT,
-        review_state=ReviewState(),
+        review_state=ReviewState(TCRUZI_PROFILE),
     )
     field.stats = compute_stats(field.nuclei, field.parasites)
     original_labels = field.ensure_nuclei_labels()
@@ -2690,7 +2691,7 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
         _select_nucleus(win, 1, qapp)
         _apply_action(win, "discard", qapp)
         state = _review_state(win)
-        assert state.discarded_nuclei == {1}
+        assert state.discarded_hosts == {1}
         assert merged in result.nuclei
         assert result.stats.n_cells_total == 0
 
@@ -2706,8 +2707,8 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
             f"got ids {sorted(n.id for n in result.nuclei)}"
         )
         assert first.id in new_ids and second.id in new_ids and first.id != second.id
-        assert state.created_nuclei == new_ids
-        assert state.discarded_nuclei == {1}
+        assert state.created_hosts == new_ids
+        assert state.discarded_hosts == {1}
         assert merged in result.nuclei
         assert result.stats.n_cells_total == 2
         assert result.stats.n_cells_uninfected == 2
@@ -2741,7 +2742,7 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
         _select_nucleus(win, 1, qapp)
         _apply_action(win, "discard", qapp)
         assert "overlap" in win.status_bar.currentMessage().lower()
-        assert _review_state(win).discarded_nuclei == {1}
+        assert _review_state(win).discarded_hosts == {1}
         assert result.stats.n_cells_total == 2
         np.testing.assert_array_equal(result.nuclei_labels, labels)
 
@@ -2761,7 +2762,7 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
         _undo(win, qapp)
         _undo(win, qapp)
         assert {n.id for n in result.nuclei} == {1}
-        assert _review_state(win).discarded_nuclei == {1}
+        assert _review_state(win).discarded_hosts == {1}
         np.testing.assert_array_equal(result.nuclei_labels, original_labels)
 
         # Restore must also work in a reopened session with no undo history.
@@ -2777,7 +2778,7 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
         _select_nucleus(win, 1, qapp)
         _apply_action(win, "discard", qapp)
         assert loaded.stats.n_cells_total == 1
-        assert _review_state(win).discarded_nuclei == {first.id}
+        assert _review_state(win).discarded_hosts == {first.id}
         np.testing.assert_array_equal(loaded.nuclei_labels, original_labels)
 
         # A discarded enclosing mask must not hide a smaller archived contour.
@@ -2785,7 +2786,7 @@ def test_draw_two_nuclei_inside_discarded_detection(tmp_path: Path, qapp):
         _apply_action(win, "discard", qapp)
         _select_nucleus(win, first.id, qapp)
         _apply_action(win, "discard", qapp)
-        assert _review_state(win).discarded_nuclei == {1}
+        assert _review_state(win).discarded_hosts == {1}
         np.testing.assert_array_equal(loaded.nuclei_labels == first.id, first_mask)
     finally:
         _close_window(win, qapp)
@@ -3308,14 +3309,14 @@ def test_batch_failure_rolls_back_atomically_and_mixed_toggle_is_omitted(tmp_pat
         assert {p.id: p.assigned_cell_id for p in result.parasites} == base_owners
         assert result.stats.to_dict() == base_stats
         assert _review_state(win).pending_edits == base_pending
-        assert "only amastigotes" in win.statusBar().currentMessage().lower()
+        assert "host-assignable" in win.statusBar().currentMessage().lower()
 
         # A mixed toggle (one locked, one unlocked) is omitted, not applied to
         # only the eligible subset, and records no undo step.
         _select_parasite(win, 1, qapp)
         _apply_action(win, "lock", qapp)
         state = _review_state(win)
-        assert state.locked_parasites == {1}
+        assert state.locked_targets == {1}
         assert state.pending_edits == base_pending + 1
         locked_stats = result.stats.to_dict()
         canvas.batch_command_requested.emit(
@@ -3323,7 +3324,7 @@ def test_batch_failure_rolls_back_atomically_and_mixed_toggle_is_omitted(tmp_pat
         )
         qapp.processEvents()
         state = _review_state(win)
-        assert state.locked_parasites == {1}
+        assert state.locked_targets == {1}
         assert state.pending_edits == base_pending + 1
         assert result.stats.to_dict() == locked_stats
         assert "mixed" in win.statusBar().currentMessage().lower()
@@ -3332,7 +3333,7 @@ def test_batch_failure_rolls_back_atomically_and_mixed_toggle_is_omitted(tmp_pat
         # neither failed batch command left a phantom snapshot behind.
         _undo(win, qapp)
         state = _review_state(win)
-        assert state.locked_parasites == set()
+        assert state.locked_targets == set()
         assert state.pending_edits == base_pending
         _undo(win, qapp)
         assert added not in [p.id for p in result.parasites]
@@ -3581,7 +3582,7 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         _select_parasite(win, 4, qapp)
         _apply_action(win, "lock", qapp)
         state = _review_state(win)
-        assert state.locked_parasites == {4}
+        assert state.locked_targets == {4}
         base_stats = result.stats.to_dict()
         base_pending = state.pending_edits
         base_ids = {p.id for p in result.parasites}
@@ -3639,7 +3640,7 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         kept_manual = next(p for p in result.parasites if p.id == manual_id)
         assert kept_manual.kind == base_manual_kind
         assert kept_manual.manual is True
-        assert state.locked_parasites == {4}
+        assert state.locked_targets == {4}
         locked = next(p for p in result.parasites if p.id == 4)
         assert locked.kind == "extracellular" and locked.assigned_cell_id is None
         assert result.stats.to_dict() != base_stats
@@ -3649,7 +3650,7 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         assert {p.id for p in result.parasites} == base_ids
         assert {n.id for n in result.nuclei} == base_nuc_ids
         assert result.stats.to_dict() == base_stats
-        assert _review_state(win).locked_parasites == {4}
+        assert _review_state(win).locked_targets == {4}
         assert result.applied_config == make_config()
 
         # CH2-only scope runs only the parasite stage and adds only inside.

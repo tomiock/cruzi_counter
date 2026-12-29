@@ -1,5 +1,6 @@
 """Public headless API of Biocounter core."""
 
+from .association import effective_border_state
 from .config import (
     ConfigFieldSpec,
     ConfigGroupSpec,
@@ -32,7 +33,15 @@ from .errors import (
     ProfileContractError,
     StageError,
 )
-from .geometry import compact_polygon, rasterize_nuclei_labels
+from .geometry import (
+    center_in_region,
+    compact_polygon,
+    edge_distance,
+    field_shape,
+    rasterize_host_labels,
+    rasterize_nuclei_labels,
+    rasterize_polygon_crop,
+)
 from .io import (
     load_rgb_image,
     make_merged_rgb,
@@ -105,14 +114,20 @@ __all__ = [
     "TargetObject",
     "TargetClassifier",
     "analyze_image_set",
+    "center_in_region",
     "changed_stages",
     "compact_polygon",
+    "edge_distance",
+    "field_shape",
     "detect_image_stages",
+    "effective_border_state",
     "estimate_background_and_illumination",
     "load_config_file",
     "load_rgb_image",
     "make_merged_rgb",
+    "rasterize_host_labels",
     "rasterize_nuclei_labels",
+    "rasterize_polygon_crop",
     "read_microscope_metadata",
     "run_batch",
     "save_config_file",
