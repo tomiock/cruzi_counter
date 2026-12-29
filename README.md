@@ -206,7 +206,21 @@ You can also auto-count an entire folder headlessly (emitting compact JSON to st
 
 ---
 
-## 6. Troubleshooting
+## 6. Architecture (Developers)
+
+Biocounter keeps the headless engine independent of the Qt desktop layer:
+
+- **`biocounter.core`** — generic detection, association, geometry/raster, configuration, storage, evaluation, data-layer codecs and the public API (`biocounter.core.api`). No Qt or profile-specific imports.
+- **`biocounter.review`** — review state, merge/recompute service, session v4 storage and generic Excel/overlay export (`biocounter.review.api`).
+- **`biocounter.ui`** — PySide6 widgets, canvas and radial editor built over the public core/review APIs. Qt lives only in this package and `biocounter.composition.gui`.
+- **`biocounter.profiles.tcruzi`** — the T. cruzi profile: configuration schema/defaults, channel discovery, detection/classification/association strategies, review policy, UI labels/icons/palette, Excel layout hooks and legacy session/data adapters.
+- **`biocounter.composition`** — the only layer that wires concrete profiles: `registry.py` (static registry), `engine.py` (headless `biocounter-engine` CLI) and `gui.py` (desktop entrypoint).
+
+`pip install .` installs the headless engine; install the desktop extra with `pip install ".[gui]"`. Import direction and profile isolation are enforced by `tests/test_architecture.py`. The exported Excel workbook and numeric results remain identical to the previous release.
+
+---
+
+## 7. Troubleshooting
 
 - **"No matched CH1/CH2 TIFF pairs found":** Make sure filenames end with `_CH1.tif` and `_CH2.tif` (matching prefixes, e.g., `4hpi_1_CH1.tif` and `4hpi_1_CH2.tif`).
 - **Dim nuclei near the corners aren't detected:** Boost **CH1 Gain** to inspect them, then slightly lower **Nuclei → SNR threshold** in the **Parameters** tab and click **Apply Parameters to Current Image**.

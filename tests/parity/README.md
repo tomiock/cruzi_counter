@@ -43,8 +43,8 @@ Synthetic fixtures are generated deterministically in temporary directories
 7. `review_state` - human edits (exclude, discard, add, assign, lock) applied
    through the public `ReviewState` API and recalculated.
 
-Each numeric snapshot captures metadata, full nuclei/border nuclei/parasite
-dataclass fields, full raw `ImageStats` (including unrounded infection fields and
+Each numeric snapshot captures metadata, full host/border-host/target
+dataclass fields, full raw `FieldStats` (including unrounded infection fields and
 `per_cell_ama_counts`), association/border diagnostics, applied config, optional
 review state, and a SHA-256 digest of the int32 rasterized nuclei label array
 (not the base64 label payload). Case descriptors store fixture identity,
