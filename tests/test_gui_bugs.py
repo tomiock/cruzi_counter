@@ -1053,7 +1053,7 @@ def test_gui_added_amastigote_without_cells_stays_unassigned_manual(
     assert p.count_state == "unassigned_manual"
     assert res.stats.n_cells_total == 0
     assert res.stats.n_amas == 0
-    assert res.stats.n_extracellular == 0
+    assert res.stats.n_extracellular == 1
 
 
 def test_gui_discard_imported_nucleus_suspends_legacy_manual_link_and_undo_restores(
@@ -1089,10 +1089,11 @@ def test_gui_discard_imported_nucleus_suspends_legacy_manual_link_and_undo_resto
     assert res.parasites[0].assigned_cell_id == 1
     assert res.parasites[0].count_state == "unassigned_manual"
     assert res.stats.n_amas == 0
-    assert res.stats.n_extracellular == 0
+    assert res.stats.n_extracellular == 1
     assert window.editor.recalculate() is True
     assert res.parasites[0].assigned_cell_id == 1
     assert res.stats.n_amas == 0
+    assert res.stats.n_extracellular == 1
 
     assert window.editor.undo() is True
     assert res.review_state is not None

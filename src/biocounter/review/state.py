@@ -370,6 +370,20 @@ class ReviewState(MergeMixin):
         spec = self._class_spec(class_id)
         return bool(spec is not None and spec.assignable_to_host)
 
+    def _manual_assignment_class(self, class_id: Optional[str]) -> Optional[str]:
+        spec = self._class_spec(class_id)
+        if spec is None:
+            return None
+        if spec.assignable_to_host:
+            return str(spec.id)
+        target_class = getattr(spec, "manual_assign_class", None)
+        if not target_class:
+            return None
+        target_spec = self._class_spec(str(target_class))
+        if target_spec is None or not target_spec.assignable_to_host:
+            return None
+        return str(target_spec.id)
+
     profile: ReviewProfile = field(compare=False, repr=False)
     excluded_hosts: set[int] = field(default_factory=set)
     discarded_hosts: set[int] = field(default_factory=set)
@@ -1402,7 +1416,8 @@ class ReviewState(MergeMixin):
             result, selection, "parasite"
         )
         self._ensure_parasite_editable(parasite, "assigning it")
-        if not self._is_assignable(parasite.class_id):
+        assignment_class = self._manual_assignment_class(parasite.class_id)
+        if assignment_class is None:
             raise ValueError("Only host-assignable targets can be assigned.")
         owner_id = _owner_id(payload)
         if owner_id < 0:
@@ -1425,7 +1440,8 @@ class ReviewState(MergeMixin):
         if owner_id in self.locked_hosts:
             raise ValueError("The target nucleus is locked.")
         changed = (
-            parasite.host_id != owner_id
+            parasite.class_id != assignment_class
+            or parasite.host_id != owner_id
             or not parasite.manual
             or parasite_id in self.unassigned_targets
             or parasite.count_state is not None
@@ -1434,6 +1450,7 @@ class ReviewState(MergeMixin):
             or parasite_id not in self.explicit_owner_targets
             or parasite_id not in self.manual_kind_targets
         )
+        parasite.class_id = assignment_class
         parasite.host_id = owner_id
         parasite.manual = True
         self.unassigned_targets.discard(parasite_id)
@@ -1849,14 +1866,17 @@ class ReviewState(MergeMixin):
             parasite_id = int(parasite.id)
             if parasite_id in self.discarded_targets:
                 continue
-            if parasite.count_state in ("excluded_manual", "unassigned_manual"):
+            if parasite.count_state == "excluded_manual":
                 continue
+            owner = parasite.host_id
             if self._is_assignable(parasite.class_id):
-                owner = parasite.host_id
-                if owner is None:
+                if owner in self.excluded_hosts:
                     continue
-                if owner in self.excluded_hosts or owner in self.discarded_hosts:
-                    continue
+                if parasite.count_state == "unassigned_manual" and owner is not None:
+                    # A stranded manual link still represents an orphan
+                    # parasite; keep it visible in the free-parasite count.
+                    parasite = copy.copy(parasite)
+                    parasite.host_id = None
             shadow_parasites.append(parasite)
 
         cfg = self._resolve_config(config, result)

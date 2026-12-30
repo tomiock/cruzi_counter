@@ -611,7 +611,7 @@ def test_manual_override_and_unassign_survive_recalculation(tmp_path: Path, qapp
         assert p1.assigned_cell_id is None
         assert p1.count_state == "unassigned_manual"
         assert result.stats.n_amas == 1
-        assert result.stats.n_extracellular == 1
+        assert result.stats.n_extracellular == 2
         assert result.stats.per_host_counts.get(1) == 1
         assert result.stats.per_host_counts.get(2, 0) == 0
 
@@ -621,10 +621,126 @@ def test_manual_override_and_unassign_survive_recalculation(tmp_path: Path, qapp
         assert p1.assigned_cell_id is None
         assert p1.count_state == "unassigned_manual"
         assert result.stats.n_amas == 1
-        assert result.stats.n_extracellular == 1
+        assert result.stats.n_extracellular == 2
         assert result.stats.n_cells_total == 3
         assert result.stats.per_host_counts.get(1) == 1
         assert result.stats.n_cells_infected == 1
+    finally:
+        _close_window(win, qapp)
+
+
+def test_assign_extracellular_via_radial_key_and_undo(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        state = _review_state(win)
+        p4 = next(p for p in result.parasites if p.id == 4)
+        n2 = next(n for n in result.nuclei if n.id == 2)
+        assert p4.kind == "extracellular"
+        assert result.stats.n_amas == 2
+        assert result.stats.n_extracellular == 1
+        assert result.stats.n_total_parasites == 3
+        base_stats = result.stats.to_dict()
+        base_pending = state.pending_edits
+
+        _select_parasite(win, 4, qapp)
+        _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QPushButton, "review_radial_assign")
+        assert not _visible_widgets(win, QPushButton, "review_radial_unassign")
+        _click_radial(win, "review_radial_assign", qapp)
+        _scene_click(canvas, n2.x, n2.y, qapp)
+        p4 = next(p for p in result.parasites if p.id == 4)
+        assert p4.kind == "amastigote"
+        assert p4.assigned_cell_id == 2
+        assert p4.manual is True
+        assert p4.count_state is None
+        assert result.stats.n_amas == 3
+        assert result.stats.n_extracellular == 0
+        assert result.stats.n_total_parasites == 4
+        assert result.stats.per_host_counts[2] == 1
+        assert state.pending_edits == base_pending + 1
+
+        _ctrl_z(win, qapp)
+        p4 = next(p for p in result.parasites if p.id == 4)
+        assert p4.kind == "extracellular"
+        assert p4.assigned_cell_id is None
+        assert result.stats.to_dict() == base_stats
+        assert _review_state(win).pending_edits == base_pending
+
+        _select_parasite(win, 4, qapp)
+        _tool(win, "assign", qapp)
+        _scene_click(canvas, n2.x, n2.y, qapp)
+        p4 = next(p for p in result.parasites if p.id == 4)
+        assert p4.kind == "amastigote"
+        assert p4.assigned_cell_id == 2
+        _recalculate(win, qapp)
+        p4 = next(p for p in result.parasites if p.id == 4)
+        assert p4.kind == "amastigote"
+        assert p4.assigned_cell_id == 2
+        assert result.stats.n_amas == 3
+        assert result.stats.n_extracellular == 0
+        assert result.stats.per_host_counts[2] == 1
+        assert 4 in _review_state(win).manual_kind_targets
+        assert 4 in _review_state(win).explicit_owner_targets
+    finally:
+        _close_window(win, qapp)
+
+
+def test_lasso_group_assign_converts_extracellular_and_undo_restores(
+    tmp_path: Path, qapp
+):
+    win = _make_window(tmp_path, qapp)
+    try:
+        result = win.current_result()
+        canvas = _canvas(win)
+        _tool(win, "add_extracellular", qapp)
+        _scene_click(canvas, 300, 160, qapp)
+        extra = max(result.parasites, key=lambda p: p.id)
+        assert extra.kind == "extracellular" and extra.assigned_cell_id is None
+        [ama_id] = _add_amas(win, canvas, qapp, ((340, 170),))
+        ama = next(p for p in result.parasites if p.id == ama_id)
+        assert ama.kind == "amastigote" and ama.assigned_cell_id is None
+        state = _review_state(win)
+        assert result.stats.n_amas == 2
+        assert result.stats.n_extracellular == 3
+        base_stats = result.stats.to_dict()
+        base_pending = state.pending_edits
+        base_manual_kind = set(state.manual_kind_targets)
+
+        _lasso_scene(canvas, qapp, _LASSO_CLUSTER)
+        group = canvas.lasso_selection
+        assert set(group) == {
+            ("parasite", extra.id),
+            ("parasite", ama.id),
+        }
+        assert _lasso_count_text(win) == "2 marks"
+
+        _scene_click(canvas, 320, 300, qapp, button=Qt.RightButton)
+        assert _visible_widgets(win, QPushButton, "review_radial_assign")
+        assert not _visible_widgets(win, QPushButton, "review_radial_unassign")
+        _click_radial(win, "review_radial_assign", qapp)
+        _scene_click(canvas, 240, 90, qapp)
+        extra = next(p for p in result.parasites if p.id == extra.id)
+        ama = next(p for p in result.parasites if p.id == ama.id)
+        assert extra.kind == "amastigote" and extra.assigned_cell_id == 2
+        assert ama.kind == "amastigote" and ama.assigned_cell_id == 2
+        assert result.stats.n_amas == 4
+        assert result.stats.n_extracellular == 1
+        assert result.stats.per_host_counts[2] == 2
+        assert state.pending_edits == base_pending + 1
+        assert extra.id in state.manual_kind_targets
+        assert ama.id in state.manual_kind_targets
+
+        _ctrl_z(win, qapp)
+        extra = next(p for p in result.parasites if p.id == extra.id)
+        ama = next(p for p in result.parasites if p.id == ama.id)
+        assert extra.kind == "extracellular" and extra.assigned_cell_id is None
+        assert ama.kind == "amastigote" and ama.assigned_cell_id is None
+        assert result.stats.to_dict() == base_stats
+        restored_state = _review_state(win)
+        assert restored_state.pending_edits == base_pending
+        assert restored_state.manual_kind_targets == base_manual_kind
     finally:
         _close_window(win, qapp)
 
@@ -665,7 +781,7 @@ def test_manual_class_survives_without_explicit_owner(tmp_path: Path, qapp):
         _recalculate(win, qapp)
         assert ama.kind == "amastigote"
         assert ama.assigned_cell_id is None
-        assert result.stats.n_extracellular == 1
+        assert result.stats.n_extracellular == 2
     finally:
         _close_window(win, qapp)
 
@@ -777,7 +893,7 @@ def test_discard_excludes_reversibly_and_releases_nucleus_parasites(tmp_path: Pa
         assert result.stats.n_amas == 0
         assert result.stats.n_cells_infected == 0
         assert result.stats.n_cells_uninfected == 2
-        assert result.stats.n_extracellular == 1
+        assert result.stats.n_extracellular == 3
         assert result.stats.n_total_parasites == 1
         for parasite in (p1, p2):
             assert parasite.kind == "amastigote"
@@ -1744,7 +1860,7 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
         assert lock.property("lockState") == "unlocked"
         assert lock.property("iconKind") == "lock_open"
         assert delete.property("danger") == "true"
-        assert not _visible_widgets(win, QPushButton, "review_radial_assign")
+        assert _visible_widgets(win, QPushButton, "review_radial_assign")
         menu_center = menu.rect().center()
 
         def dist(button):

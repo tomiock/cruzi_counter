@@ -501,6 +501,7 @@ UI_METADATA = UiMetadata(
         }
     ),
     classes=TCRUZI_CLASS_UI,
+    manual_assign_classes=("amastigote", "extracellular"),
     canvas_palette=TCRUZI_CANVAS_PALETTE,
     radial=UiRadialSpec(
         glyphs=RADIAL_GLYPHS,

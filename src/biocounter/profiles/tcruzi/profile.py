@@ -36,7 +36,13 @@ CLASSES: tuple[ClassSpec, ...] = (
         counted=True,
     ),
     ClassSpec("trypomastigote", "Trypomastigote", "Trypomastigote", counted=True),
-    ClassSpec("extracellular", "Extracellular", "Extracellular", counted=True),
+    ClassSpec(
+        "extracellular",
+        "Extracellular",
+        "Extracellular",
+        counted=True,
+        manual_assign_class="amastigote",
+    ),
 )
 
 COUNTS: tuple[CountSpec, ...] = (

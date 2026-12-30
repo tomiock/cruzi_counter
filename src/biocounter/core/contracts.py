@@ -50,6 +50,10 @@ class ClassSpec:
     assignable_to_host: bool = False
     allow_unassign: bool = False
     counted: bool = True
+    # Host-assignable class adopted when this non-host class is manually
+    # assigned to a nucleus (for example a free parasite becoming an
+    # intracellular one).
+    manual_assign_class: Optional[str] = None
 
 
 @dataclass(frozen=True)

@@ -346,6 +346,11 @@ class ContourCanvas(QGraphicsView):
         self._review_label_color = QColor(*cp.review_label)
         self._class_keys = tuple(ui_metadata.classes.keys())
         self._primary_class = self._class_keys[0] if self._class_keys else ""
+        manual_assign = tuple(ui_metadata.manual_assign_classes)
+        self._assignable_classes = frozenset(
+            manual_assign
+            or ((self._primary_class,) if self._primary_class else ())
+        )
         self._hit_radii = {k: float(v.hit_radius) for k, v in ui_metadata.classes.items()}
         self._default_hit_radius = max(self._hit_radii.values(), default=8.0)
         self._uncertain_hit_radius = float(ui_metadata.uncertain_hit_radius)
@@ -585,6 +590,9 @@ class ContourCanvas(QGraphicsView):
         if parasite is None:
             return False
         return getattr(parasite, "assigned_cell_id", None) in self._locked_nuclei
+
+    def _is_assignable_kind(self, kind: Optional[str]) -> bool:
+        return kind is not None and kind in self._assignable_classes
 
     def _armed_target_applicable(
         self, command: str, target: Optional[tuple[str, int]]
@@ -2247,7 +2255,19 @@ class ContourCanvas(QGraphicsView):
         if not scope_is_combined(self._scope, self._ui_metadata):
             return False
         kinds = self._group_parasite_kinds(targets)
-        return kinds is not None and all(kind == self._primary_class for kind in kinds)
+        return kinds is not None and all(
+            self._is_assignable_kind(kind) for kind in kinds
+        )
+
+    def _group_unassign_applicable(
+        self, targets: tuple[tuple[str, int], ...]
+    ) -> bool:
+        if not scope_is_combined(self._scope, self._ui_metadata):
+            return False
+        kinds = self._group_parasite_kinds(targets)
+        return kinds is not None and all(
+            kind == self._primary_class for kind in kinds
+        )
 
     def _group_exclude_state(
         self, targets: tuple[tuple[str, int], ...]
@@ -2414,6 +2434,7 @@ class ContourCanvas(QGraphicsView):
             actions.append(
                 ("review_radial_assign", "Assign", self._arm_group_host_pick)
             )
+        if self._group_unassign_applicable(targets):
             actions.append(
                 (
                     "review_radial_unassign",
@@ -2806,19 +2827,19 @@ class ContourCanvas(QGraphicsView):
                     lambda: emit_tool("move_parasite"),
                 ),
             ]
-            if parasite_kind == self._primary_class and scope_is_combined(
-                self._scope, self._ui_metadata
-            ):
-                actions.extend(
-                    (
-                        ("review_radial_assign", "Assign", lambda: emit_tool("assign")),
+            if scope_is_combined(self._scope, self._ui_metadata):
+                if self._is_assignable_kind(parasite_kind):
+                    actions.append(
+                        ("review_radial_assign", "Assign", lambda: emit_tool("assign"))
+                    )
+                if parasite_kind == self._primary_class:
+                    actions.append(
                         (
                             "review_radial_unassign",
                             "Unassign",
                             lambda: arm_review_command("unassign"),
-                        ),
+                        )
                     )
-                )
             actions.extend(
                 [
                     (

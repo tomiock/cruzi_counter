@@ -1448,9 +1448,10 @@ class ReviewEditor(QWidget):
                             if target in state.discarded_targets
                             else []
                         )
-                    flags += (
-                        ["excluded from count"] if obj.count_state else []
-                    )
+                    if obj.count_state in ("excluded_manual", "excluded_border"):
+                        flags += ["excluded from count"]
+                    elif obj.count_state == "unassigned_manual":
+                        flags += ["unassigned · counted as free"]
                     owner = (
                         f"{self._ui.host_ref} #{obj.assigned_cell_id}"
                         if obj.assigned_cell_id is not None

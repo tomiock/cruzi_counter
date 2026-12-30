@@ -206,6 +206,7 @@ def _reference_margin(
     targets: list[TargetObject],
     params: AssociationParams,
     image_shape: Optional[tuple[int, int]],
+    max_manual_distance: float,
 ) -> tuple[float, dict[str, Any], str, bool, Optional[str]]:
     """Compute image-local reference margin from pre-border accepted links."""
     accepted_by_id = {h.id: h for h in hosts if h.id > 0}
@@ -219,9 +220,10 @@ def _reference_margin(
         owner = target.host_id
         host = accepted_by_id.get(owner) if owner is not None else None
         if host is not None:
-            distances.setdefault(owner, []).append(
-                float(np.hypot(target.x - host.x, target.y - host.y))
-            )
+            distance = float(np.hypot(target.x - host.x, target.y - host.y))
+            if target.manual and distance > max_manual_distance:
+                continue
+            distances.setdefault(owner, []).append(distance)
 
     width = height = None
     if image_shape is not None:
@@ -433,7 +435,7 @@ def associate(
     if shape is None and owner_labels is not None:
         shape = (int(owner_labels.shape[0]), int(owner_labels.shape[1]))
     r_mem, reference_info, eval_state, membrane_unknown, warning = _reference_margin(
-        hosts, targets, params, shape
+        hosts, targets, params, shape, eff_max
     )
 
     if shape is not None:

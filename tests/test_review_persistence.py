@@ -198,7 +198,7 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
     assert loaded_result.stats.n_cells_infected == 1
     assert loaded_result.stats.n_amas == 1
     assert loaded_result.stats.n_tripos == 0
-    assert loaded_result.stats.n_extracellular == 1
+    assert loaded_result.stats.n_extracellular == 3
     assert loaded_result.parasites[1].assigned_cell_id == 2
     assert loaded_result.parasites[1].count_state == "excluded_manual"
 
@@ -237,6 +237,83 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
         recalc_result, "add_amastigote", None, (160, 170)
     )
     assert recalc_result.parasites[-1].id == 8
+
+
+def test_assign_extracellular_converts_and_orphan_amastigotes_count_as_extracellular(
+    tmp_path,
+):
+    cfg = make_config()
+    result = _make_result(tmp_path, reviewed=True)
+    state = ReviewState(TCRUZI_PROFILE)
+    result.review_state = state
+    state.update_stats(result)
+    by_id = {int(p.id): p for p in result.parasites}
+    p2, p4 = by_id[2], by_id[4]
+    assert p4.kind == "extracellular"
+    assert result.stats.n_amas == 3
+    assert result.stats.n_extracellular == 1
+    assert result.stats.n_total_parasites == 4
+
+    assert state.apply(result, "assign", ("parasite", 4), 1)
+    state.update_stats(result)
+    assert p4.kind == "amastigote"
+    assert p4.assigned_cell_id == 1
+    assert p4.manual is True
+    assert p4.count_state is None
+    assert 4 in state.manual_kind_targets
+    assert 4 in state.explicit_owner_targets
+    assert 4 not in state.unassigned_targets
+    assert result.stats.n_amas == 4
+    assert result.stats.n_extracellular == 0
+    assert result.stats.n_total_parasites == 5
+    assert result.stats.per_host_counts[1] == 2
+
+    state.recalculate(result, cfg)
+    state.update_stats(result)
+    assert p4.kind == "amastigote"
+    assert p4.assigned_cell_id == 1
+    assert result.stats.n_amas == 4
+    assert result.stats.n_extracellular == 0
+    assert result.stats.per_host_counts[1] == 2
+
+    assert state.apply(result, "unassign", ("parasite", 2))
+    state.update_stats(result)
+    assert p2.kind == "amastigote"
+    assert p2.assigned_cell_id is None
+    assert p2.count_state == "unassigned_manual"
+    assert result.stats.n_amas == 3
+    assert result.stats.n_extracellular == 1
+    assert result.stats.n_total_parasites == 4
+    assert result.stats.per_host_counts[2] == 0
+
+    state.recalculate(result, cfg)
+    state.update_stats(result)
+    assert p2.assigned_cell_id is None
+    assert p2.count_state == "unassigned_manual"
+    assert result.stats.n_extracellular == 1
+
+    assert state.apply(result, "exclude", ("nucleus", 1))
+    state.update_stats(result)
+    assert result.stats.n_amas == 1
+    assert result.stats.n_extracellular == 1
+    assert p4.count_state == "excluded_manual"
+
+    fresh = [
+        _parasite(101, 100, 94),
+        _parasite(102, 250, 94),
+        _parasite(103, 180, 230, kind="trypomastigote"),
+        _parasite(104, 470, 60, kind="extracellular"),
+        _parasite(105, 430, 260),
+    ]
+    state.merge_redetection(result, cfg, fresh_targets=fresh)
+    state.update_stats(result)
+    assert p4.kind == "amastigote"
+    assert p4.assigned_cell_id == 1
+    assert p4.manual is True
+    assert p4.count_state == "excluded_manual"
+    assert not any(p.kind == "extracellular" for p in result.parasites)
+    assert result.stats.n_amas == 1
+    assert result.stats.n_extracellular == 1
 
 
 def test_review_optional_pending_edits_defaults_to_zero(tmp_path):

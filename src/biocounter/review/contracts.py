@@ -141,6 +141,9 @@ class UiMetadata:
     overlay: OverlaySpec
     branding: Mapping[str, str] = field(default_factory=dict)
     classes: Mapping[str, UiClassStyle] = field(default_factory=dict)
+    # Target classes that may be used as the source of a manual host
+    # assignment (the Assign action may convert them to a host class).
+    manual_assign_classes: tuple[str, ...] = ()
     canvas_palette: UiCanvasPalette = field(default_factory=UiCanvasPalette)
     radial: UiRadialSpec = field(default_factory=UiRadialSpec)
     tool_labels: Mapping[str, UiToolLabel] = field(default_factory=dict)
