@@ -174,7 +174,7 @@ def test_export_escapes_apostrophes_in_formula_refs_and_strips_edge_apostrophes(
 
     assert "Ana's-4hpi" in wb.sheetnames
     assert "'Ana''s-4hpi'" in str(wb["Summary"]["C2"].value)
-    assert wb["Summary"]["C2"].value == "='Ana''s-4hpi'!C13"
+    assert wb["Summary"]["C2"].value == "='Ana''s-4hpi'!C26"
 
 
 def test_export_writes_equals_prefixed_condition_and_labels_as_literals(tmp_path: Path):
@@ -203,7 +203,7 @@ def test_export_writes_equals_prefixed_condition_and_labels_as_literals(tmp_path
     # Embedded image block labels must be literal text too (not formulas).
     label_cells = [
         ws.cell(row=r, column=1)
-        for r in range(17, ws.max_row + 1)
+        for r in range(30, ws.max_row + 1)
         if ws.cell(row=r, column=1).value == label
     ]
     assert label_cells, "embedded image field_label cell not found in column A"
@@ -337,6 +337,166 @@ def test_export_image_blocks_respect_custom_image_width(tmp_path: Path):
     wb = openpyxl.load_workbook(out)
     ws = wb["Wide-Test"]
     _assert_image_blocks_non_overlapping(ws, image_width_px=500)
+
+
+# ---------------------------------------------------------------------------
+# Ticket 03: exact per-cell amastigote bins in detail and Summary
+# ---------------------------------------------------------------------------
+
+
+def test_export_writes_exact_amastigote_bins_in_detail_and_summary(tmp_path: Path):
+    fields = [
+        _result(
+            tmp_path / "f1",
+            "Bins",
+            "N1",
+            1,
+            stats=_stats(
+                n_amas=32,
+                n_tripos=1,
+                n_total_parasites=33,
+                n_cells_total=5,
+                per_host_counts={1: 0, 2: 1, 3: 2, 4: 14, 5: 15},
+            ),
+        ),
+        _result(
+            tmp_path / "f2",
+            "Bins",
+            "N2",
+            2,
+            stats=_stats(
+                n_amas=31,
+                n_tripos=0,
+                n_total_parasites=31,
+                n_cells_total=2,
+                per_host_counts={1: 15, 2: 16},
+            ),
+        ),
+    ]
+    out = export_to_excel(
+        fields,
+        tmp_path / "bins.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=False,
+    )
+    wb = openpyxl.load_workbook(out, data_only=False)
+    ws = wb["Bins"]
+
+    labels = [
+        "Uninfected",
+        *[f"With {count} ama" for count in range(1, 15)],
+        "With 15+ ama",
+        "Total",
+        "% Infected",
+        "Amas / Inf. Cell",
+    ]
+    assert [ws.cell(row=row, column=1).value for row in range(10, 29)] == labels
+
+    # Bins come from per_host_counts, not the aggregate stat fields.
+    assert ws["B11"].value == 1
+    assert ws["B12"].value == 1
+    assert ws["B13"].value == 0
+    assert ws["B24"].value == 1
+    assert ws["B25"].value == 1
+    assert ws["C24"].value == 0
+    assert ws["C25"].value == 2
+    assert ws["D25"].value == "=SUM(B25:C25)"
+
+    assert ws["B10"].value == "=B26-SUM(B11:B25)"
+    assert ws["C10"].value == "=C26-SUM(C11:C25)"
+    assert ws["D10"].value == "=SUM(B10:C10)"
+    assert ws["B26"].value == 5
+    assert ws["C26"].value == 2
+    assert ws["D26"].value == "=SUM(B26:C26)"
+    assert ws["B27"].value == "=IF(B26>0,(B26-B10)/B26,0)"
+    assert ws["D27"].value == "=IF(D26>0,(D26-D10)/D26,0)"
+    assert ws["B28"].value == "=IF((B26-B10)>0,B2/(B26-B10),0)"
+    assert ws["D28"].value == "=IF((D26-D10)>0,D2/(D26-D10),0)"
+
+    summary = wb["Summary"]
+    expected_headers = [
+        "Condition",
+        "Images",
+        "Total Cells",
+        "Uninfected",
+        *[f"With {count} ama" for count in range(1, 15)],
+        "With 15+ ama",
+        "Infected Cells",
+        "% Infected",
+        "Nº amas",
+        "Nº tripos",
+        "Total Parasites",
+        "Amas / Inf. Cell",
+    ]
+    assert [summary.cell(row=1, column=i).value for i in range(1, 26)] == expected_headers
+    assert summary.max_column == 25
+    assert summary["C2"].value == "='Bins'!D26"
+    assert summary["D2"].value == "='Bins'!D10"
+    assert summary["E2"].value == "='Bins'!D11"
+    assert summary["S2"].value == "='Bins'!D25"
+    assert summary["T2"].value == "=SUM(E2:S2)"
+    assert summary["U2"].value == "='Bins'!D27"
+    assert summary["V2"].value == "='Bins'!D2"
+    assert summary["W2"].value == "='Bins'!D3"
+    assert summary["X2"].value == "='Bins'!D4"
+    assert summary["Y2"].value == "='Bins'!D28"
+    assert summary["A2"].font.bold is True
+    assert summary["U2"].font.bold is True
+    assert summary["T2"].font.bold is not True
+
+
+def test_export_empty_cells_and_image_block_below_bins(tmp_path: Path):
+    empty = _result(
+        tmp_path / "empty",
+        "Empty-Bins",
+        "N1",
+        1,
+        stats=_stats(
+            n_amas=0,
+            n_tripos=0,
+            n_total_parasites=0,
+            n_cells_total=0,
+            n_cells_uninfected=0,
+            n_cells_1_ama=0,
+            n_cells_2plus_ama=0,
+            n_cells_infected=0,
+            pct_infected=0.0,
+            amas_per_infected_cell=0.0,
+            per_host_counts={},
+        ),
+    )
+    out = export_to_excel(
+        [empty],
+        tmp_path / "empty.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=True,
+    )
+    wb = openpyxl.load_workbook(out, data_only=False)
+    ws = wb["Empty-Bins"]
+
+    for row in range(11, 26):
+        assert ws.cell(row=row, column=2).value == 0
+    assert ws["B26"].value == 0
+    assert ws["B10"].value == "=B26-SUM(B11:B25)"
+    assert ws["B27"].value == "=IF(B26>0,(B26-B10)/B26,0)"
+    assert ws["B28"].value == "=IF((B26-B10)>0,B2/(B26-B10),0)"
+    assert ws["B30"].value == "Foto original"
+    assert ws["G30"].value == "Conteo"
+    merged = {str(rng) for rng in ws.merged_cells.ranges}
+    assert {"B30:E30", "G30:J30"} <= merged
+    assert "B17:E17" not in merged and "G17:J17" not in merged
+    assert min(_anchor_row_col(img.anchor)[0] for img in ws._images) == 32
+
+    out_no_images = export_to_excel(
+        [empty],
+        tmp_path / "empty_no_images.xlsx",
+        profile=TCRUZI_PROFILE,
+        embed_images=False,
+    )
+    wb_no_images = openpyxl.load_workbook(out_no_images, data_only=False)
+    ws_no_images = wb_no_images["Empty-Bins"]
+    assert not ws_no_images._images
+    assert not {str(rng) for rng in ws_no_images.merged_cells.ranges}
 
 
 # ---------------------------------------------------------------------------

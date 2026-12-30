@@ -30,6 +30,27 @@ _IMAGE_ROW_HEIGHT_PT = 15.0
 _IMAGE_ROW_PX = _IMAGE_ROW_HEIGHT_PT * 96.0 / 72.0
 _IMAGE_GAP_ROWS = 2
 
+_BIN_LABELS: tuple[str, ...] = tuple(
+    f"With {count} ama" for count in range(1, 15)
+) + ("With 15+ ama",)
+_DETAIL_UNINFECTED_ROW = 10
+_DETAIL_BIN_START_ROW = 11
+_DETAIL_BIN_END_ROW = _DETAIL_BIN_START_ROW + len(_BIN_LABELS) - 1
+_DETAIL_TOTAL_ROW = _DETAIL_BIN_END_ROW + 1
+_DETAIL_PCT_ROW = _DETAIL_TOTAL_ROW + 1
+_DETAIL_LOAD_ROW = _DETAIL_PCT_ROW + 1
+_DETAIL_IMAGE_HEADER_ROW = _DETAIL_LOAD_ROW + 2
+_DETAIL_IMAGE_START_ROW = _DETAIL_IMAGE_HEADER_ROW + 2
+
+
+def _cell_bin_counts(stats: Any) -> tuple[int, ...]:
+    """Count included hosts per amastigote-per-cell bin (1..14, 15+)."""
+    per_host = getattr(stats, "per_host_counts", {}) or {}
+    counts = [int(value) for value in per_host.values()]
+    return tuple(
+        sum(1 for value in counts if value == count) for count in range(1, 15)
+    ) + (sum(1 for value in counts if value >= 15),)
+
 
 def _style(
     *,
@@ -140,14 +161,28 @@ def _write_detail(
         writer.write(9, idx, item.field_label, style=orange_header)
     writer.write(9, total_col, "Total", style=orange_header)
 
-    cell_rows = (
-        (10, "Uninfected", _FILL_ORANGE_BAND1, False, False, None),
-        (11, "With 1 ama", _FILL_ORANGE_BAND2, False, False, None),
-        (12, "With 2 or more ama", _FILL_ORANGE_BAND1, False, False, None),
-        (13, "Total", _FILL_ORANGE_BAND2, True, True, None),
-        (14, "% Infected", _FILL_ORANGE_BAND1, True, True, "0.0%"),
-        (15, "Amas / Inf. Cell", _FILL_ORANGE_BAND2, False, False, "0.00"),
-    )
+    cell_rows: list[tuple[int, str, str, bool, bool, str | None]] = []
+    for row_num in range(_DETAIL_UNINFECTED_ROW, _DETAIL_LOAD_ROW + 1):
+        fill = (
+            _FILL_ORANGE_BAND1
+            if (row_num - _DETAIL_UNINFECTED_ROW) % 2 == 0
+            else _FILL_ORANGE_BAND2
+        )
+        if row_num == _DETAIL_UNINFECTED_ROW:
+            cell_rows.append((row_num, "Uninfected", fill, False, False, None))
+        elif row_num <= _DETAIL_BIN_END_ROW:
+            label = _BIN_LABELS[row_num - _DETAIL_BIN_START_ROW]
+            cell_rows.append((row_num, label, fill, False, False, None))
+        elif row_num == _DETAIL_TOTAL_ROW:
+            cell_rows.append((row_num, "Total", fill, True, True, None))
+        elif row_num == _DETAIL_PCT_ROW:
+            cell_rows.append((row_num, "% Infected", fill, True, True, "0.0%"))
+        else:
+            cell_rows.append((row_num, "Amas / Inf. Cell", fill, False, False, "0.00"))
+    bins_by_col = {
+        idx: _cell_bin_counts(item.stats)
+        for idx, item in enumerate(items, start=2)
+    }
     for row_num, label, fill, label_bold, data_bold, num_fmt in cell_rows:
         writer.write(
             row_num,
@@ -171,60 +206,60 @@ def _write_detail(
         )
         for idx, item in enumerate(items, start=2):
             col_l = column_letter(idx)
-            if row_num == 10:
+            infected = f"({col_l}{_DETAIL_TOTAL_ROW}-{col_l}{_DETAIL_UNINFECTED_ROW})"
+            if row_num == _DETAIL_UNINFECTED_ROW:
                 writer.write_formula(
                     row_num,
                     idx,
-                    f"={col_l}13-{col_l}12-{col_l}11",
+                    f"={col_l}{_DETAIL_TOTAL_ROW}"
+                    f"-SUM({col_l}{_DETAIL_BIN_START_ROW}:{col_l}{_DETAIL_BIN_END_ROW})",
                     style=data_style,
                 )
-            elif row_num == 11:
+            elif row_num <= _DETAIL_BIN_END_ROW:
                 writer.write(
                     row_num,
                     idx,
-                    _stat(item.stats, "n_cells_1_ama"),
+                    bins_by_col[idx][row_num - _DETAIL_BIN_START_ROW],
                     style=data_style,
                 )
-            elif row_num == 12:
-                writer.write(
-                    row_num,
-                    idx,
-                    _stat(item.stats, "n_cells_2plus_ama"),
-                    style=data_style,
-                )
-            elif row_num == 13:
+            elif row_num == _DETAIL_TOTAL_ROW:
                 writer.write(
                     row_num,
                     idx,
                     _stat(item.stats, "n_cells_total"),
                     style=data_style,
                 )
-            elif row_num == 14:
+            elif row_num == _DETAIL_PCT_ROW:
                 writer.write_formula(
                     row_num,
                     idx,
-                    f"=IF({col_l}13>0,({col_l}11+{col_l}12)/{col_l}13,0)",
+                    f"=IF({col_l}{_DETAIL_TOTAL_ROW}>0,"
+                    f"{infected}/{col_l}{_DETAIL_TOTAL_ROW},0)",
                     style=data_style,
                 )
             else:
                 writer.write_formula(
                     row_num,
                     idx,
-                    f"=IF(({col_l}11+{col_l}12)>0,{col_l}2/({col_l}11+{col_l}12),0)",
+                    f"=IF({infected}>0,{col_l}2/{infected},0)",
                     style=data_style,
                 )
-        if row_num in (10, 11, 12, 13):
+        if row_num <= _DETAIL_TOTAL_ROW:
             total_value = f"=SUM(B{row_num}:{last_letter}{row_num})"
-        elif row_num == 14:
-            total_value = (
-                f"=IF({total_letter}13>0,({total_letter}11+{total_letter}12)"
-                f"/{total_letter}13,0)"
-            )
         else:
-            total_value = (
-                f"=IF(({total_letter}11+{total_letter}12)>0,"
-                f"{total_letter}2/({total_letter}11+{total_letter}12),0)"
+            infected_total = (
+                f"({total_letter}{_DETAIL_TOTAL_ROW}"
+                f"-{total_letter}{_DETAIL_UNINFECTED_ROW})"
             )
+            if row_num == _DETAIL_PCT_ROW:
+                total_value = (
+                    f"=IF({total_letter}{_DETAIL_TOTAL_ROW}>0,"
+                    f"{infected_total}/{total_letter}{_DETAIL_TOTAL_ROW},0)"
+                )
+            else:
+                total_value = (
+                    f"=IF({infected_total}>0,{total_letter}2/{infected_total},0)"
+                )
         writer.write_formula(row_num, total_col, total_value, style=total_style)
 
     writer.set_column_width(1, 22)
@@ -242,9 +277,14 @@ def _write_detail(
         gap_width = 12.0 if total_col >= 6 else 13.0
         writer.set_column_width(6, gap_width)
 
-        writer.merge(17, 2, 17, 5)
+        writer.merge(
+            _DETAIL_IMAGE_HEADER_ROW,
+            2,
+            _DETAIL_IMAGE_HEADER_ROW,
+            5,
+        )
         writer.write(
-            17,
+            _DETAIL_IMAGE_HEADER_ROW,
             2,
             "Foto original",
             style=_style(
@@ -254,9 +294,14 @@ def _write_detail(
                 horizontal="center",
             ),
         )
-        writer.merge(17, 7, 17, 10)
+        writer.merge(
+            _DETAIL_IMAGE_HEADER_ROW,
+            7,
+            _DETAIL_IMAGE_HEADER_ROW,
+            10,
+        )
         writer.write(
-            17,
+            _DETAIL_IMAGE_HEADER_ROW,
             7,
             "Conteo",
             style=_style(
@@ -267,7 +312,7 @@ def _write_detail(
             ),
         )
 
-        cur_row = 19
+        cur_row = _DETAIL_IMAGE_START_ROW
         for item in items:
             original = item.original_image
             overlay = item.overlay_image
@@ -301,8 +346,7 @@ def _write_summary(
         "Images",
         "Total Cells",
         "Uninfected",
-        "With 1 ama",
-        "With 2+ ama",
+        *_BIN_LABELS,
         "Infected Cells",
         "% Infected",
         "Nº amas",
@@ -314,23 +358,31 @@ def _write_summary(
     for col_i, title in enumerate(headers, start=1):
         writer.write(1, col_i, title, style=header_style)
 
-    formats = [None, "0", "0", "0", "0", "0", "0", "0.0%", "0", "0", "0", "0.00"]
+    formats = (
+        [None, "0", "0", "0"]
+        + ["0"] * len(_BIN_LABELS)
+        + ["0", "0.0%", "0", "0", "0", "0.00"]
+    )
+    last_bin_letter = column_letter(4 + len(_BIN_LABELS))
+    pct_col = 4 + len(_BIN_LABELS) + 2
     for row_idx, group in enumerate(groups, start=2):
         sref = "'" + group.sheet_name.replace("'", "''") + "'"
         tot = group.total_letter
         values = [
             group.key,
             len(group.items),
-            f"={sref}!{tot}13",
-            f"={sref}!{tot}10",
-            f"={sref}!{tot}11",
-            f"={sref}!{tot}12",
-            f"={sref}!{tot}11+{sref}!{tot}12",
-            f"={sref}!{tot}14",
+            f"={sref}!{tot}{_DETAIL_TOTAL_ROW}",
+            f"={sref}!{tot}{_DETAIL_UNINFECTED_ROW}",
+            *[
+                f"={sref}!{tot}{_DETAIL_BIN_START_ROW + offset}"
+                for offset in range(len(_BIN_LABELS))
+            ],
+            f"=SUM(E{row_idx}:{last_bin_letter}{row_idx})",
+            f"={sref}!{tot}{_DETAIL_PCT_ROW}",
             f"={sref}!{tot}2",
             f"={sref}!{tot}3",
             f"={sref}!{tot}4",
-            f"={sref}!{tot}15",
+            f"={sref}!{tot}{_DETAIL_LOAD_ROW}",
         ]
         row_fill = _FILL_SUMMARY_ALT if row_idx % 2 == 1 else None
         for col_i, (value, fmt) in enumerate(
@@ -339,7 +391,7 @@ def _write_summary(
         ):
             style = _style(
                 fill_color=row_fill,
-                bold=col_i in (1, 8),
+                bold=col_i in (1, pct_col),
                 horizontal="left" if col_i == 1 else "center",
                 number_format=fmt,
             )

@@ -644,7 +644,7 @@ def _verify_workbook_snapshot(snapshot: dict) -> None:
     condition_sheets = sheets[1:]
     for sheet in condition_sheets:
         merged = set(sheet["merged_ranges"])
-        if not {"B17:E17", "G17:J17"}.issubset(merged):
+        if not {"B30:E30", "G30:J30"}.issubset(merged):
             raise ParityError(
                 f"Condition sheet {sheet['name']!r} is missing merged image headers"
             )
