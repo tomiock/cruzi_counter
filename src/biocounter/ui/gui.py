@@ -15,7 +15,7 @@ from PySide6.QtCore import (
     QThread,
     QTimer,
 )
-from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence
+from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -24,14 +24,17 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressDialog,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStatusBar,
@@ -59,6 +62,32 @@ from ..review.api import (
 )
 from .editor import ReviewEditor
 from .workers import BatchWorker, ExcelExportWorker
+
+
+class _ElidedLabel(QLabel):
+    """Single-line field name label that keeps its suffix visible."""
+
+    def __init__(self, text: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._full_text = text
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def refresh_text(self) -> None:
+        width = self.width()
+        if width > 0:
+            self.setText(
+                self.fontMetrics().elidedText(
+                    self._full_text, Qt.ElideMiddle, width
+                )
+            )
+        else:
+            self.setText(self._full_text)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self.refresh_text()
 
 
 class BiocounterMainWindow(QMainWindow):
@@ -245,6 +274,11 @@ class BiocounterMainWindow(QMainWindow):
         self.act_theme = QAction("Light Mode", self)
         self.act_theme.triggered.connect(self._on_toggle_theme)
         tb.addAction(self.act_theme)
+        tb.addSeparator()
+        self.act_exclude_photo = QAction("Excluir foto", self)
+        self.act_exclude_photo.setEnabled(False)
+        self.act_exclude_photo.triggered.connect(self._on_toggle_exclude_current)
+        tb.addAction(self.act_exclude_photo)
 
         splitter = QSplitter(Qt.Horizontal, self)
         self.setCentralWidget(splitter)
@@ -259,6 +293,10 @@ class BiocounterMainWindow(QMainWindow):
 
         self.list_images = QListWidget()
         self.list_images.currentRowChanged.connect(self._on_select_image)
+        self.list_images.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list_images.customContextMenuRequested.connect(
+            self._on_image_list_context_menu
+        )
         left_lay.addWidget(self.list_images)
         splitter.addWidget(left_w)
 
@@ -290,6 +328,10 @@ class BiocounterMainWindow(QMainWindow):
             "font-size: 13px; font-weight: bold; color: #ff7b72;"
         )
         stats_lay.addWidget(self.lbl_stats_banner)
+        self.btn_restore_excluded = QPushButton("Restaurar foto")
+        self.btn_restore_excluded.clicked.connect(self._on_toggle_exclude_current)
+        self.btn_restore_excluded.setVisible(False)
+        stats_lay.addWidget(self.btn_restore_excluded)
         self._stat_rows: list[tuple[UiStatRow, QLabel]] = []
         group_forms: dict[str, QFormLayout] = {}
         for spec in self._ui.stats_rows:
@@ -620,7 +662,11 @@ class BiocounterMainWindow(QMainWindow):
         self._populate_image_list()
         self._refresh_stats_panel()
         if session.results:
-            self.list_images.setCurrentRow(0)
+            first_included = next(
+                (idx for idx, res in enumerate(session.results) if not res.excluded),
+                0,
+            )
+            self.list_images.setCurrentRow(first_included)
 
     def _format_list_row(self, result: ReviewedField) -> str:
         formatter = self._ui.format_list_row
@@ -635,14 +681,74 @@ class BiocounterMainWindow(QMainWindow):
             return str(formatter(result))
         return f"{result.sample_id} ({result.condition} / {result.field_label})"
 
+    @staticmethod
+    def _make_eye_pixmap(excluded: bool) -> QPixmap:
+        pixmap = QPixmap(16, 16)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        color = QColor("#d98b8b") if excluded else QColor("#9db4d0")
+        painter.setPen(QPen(color, 1.8))
+        painter.drawArc(2, 4, 12, 8, 0, 180 * 16)
+        painter.drawArc(2, 4, 12, 8, 180 * 16, 180 * 16)
+        if excluded:
+            painter.drawLine(3, 13, 13, 3)
+        else:
+            painter.setBrush(QBrush(color))
+            painter.drawEllipse(6, 6, 4, 4)
+        painter.end()
+        return pixmap
+
+    def _apply_list_item_style(
+        self, item: QListWidgetItem, result: ReviewedField
+    ) -> None:
+        excluded = bool(getattr(result, "excluded", False))
+        text = self._format_list_row(result)
+        if excluded and "(excluida)" not in text:
+            text = f"{text} (excluida)"
+        item.setText(text)
+        item.setToolTip(self._format_list_tooltip(result))
+        item.setData(Qt.UserRole + 1, excluded)
+        font = item.font()
+        font.setStrikeOut(excluded)
+        item.setFont(font)
+        if excluded:
+            item.setForeground(QBrush(QColor("#808080")))
+        else:
+            item.setForeground(QBrush())
+        row_w = QWidget()
+        row_w.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        row_lay = QHBoxLayout(row_w)
+        row_lay.setContentsMargins(4, 0, 4, 0)
+        row_lay.setSpacing(4)
+        name = _ElidedLabel(text)
+        name.setObjectName("field_name_label")
+        name.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        name_font = name.font()
+        name_font.setStrikeOut(excluded)
+        name.setFont(name_font)
+        name.refresh_text()
+        if excluded:
+            name.setStyleSheet("color: #808080;")
+        row_lay.addWidget(name, 1)
+        eye = QLabel()
+        eye.setObjectName("field_eye_icon")
+        eye.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        eye.setPixmap(self._make_eye_pixmap(excluded))
+        eye_label = "Foto excluida" if excluded else "Foto incluida"
+        eye.setAccessibleName(eye_label)
+        eye.setToolTip(eye_label)
+        row_lay.addWidget(eye)
+        self.list_images.setItemWidget(item, row_w)
+
     def _populate_image_list(self) -> None:
         self.list_images.blockSignals(True)
         self.list_images.clear()
         if self.session:
             for result in self.session.results:
-                item = QListWidgetItem(self._format_list_row(result))
-                item.setToolTip(self._format_list_tooltip(result))
+                item = QListWidgetItem()
                 self.list_images.addItem(item)
+                self._apply_list_item_style(item, result)
         self.list_images.blockSignals(False)
         self._update_queue_header()
 
@@ -650,9 +756,13 @@ class BiocounterMainWindow(QMainWindow):
         if not self.session:
             self.lbl_queue.setText("Images (0 / 0 reviewed)")
             return
-        total = len(self.session.results)
-        done = sum(1 for result in self.session.results if result.reviewed)
-        self.lbl_queue.setText(f"Images ({done} / {total} reviewed)")
+        included = [r for r in self.session.results if not r.excluded]
+        done = sum(1 for r in included if r.reviewed)
+        excluded_count = len(self.session.results) - len(included)
+        text = f"Images ({done} / {len(included)} reviewed)"
+        if excluded_count > 0:
+            text += f" \u00b7 {excluded_count} excluidas"
+        self.lbl_queue.setText(text)
 
     def _update_current_list_item(self) -> None:
         result = self.current_result()
@@ -660,8 +770,7 @@ class BiocounterMainWindow(QMainWindow):
             return
         item = self.list_images.item(self.current_index)
         if item is not None:
-            item.setText(self._format_list_row(result))
-            item.setToolTip(self._format_list_tooltip(result))
+            self._apply_list_item_style(item, result)
         self._update_queue_header()
 
     def _restore_image_list_row(self, row: int) -> None:
@@ -714,6 +823,10 @@ class BiocounterMainWindow(QMainWindow):
             self.chk_reviewed.blockSignals(True)
             self.chk_reviewed.setChecked(False)
             self.chk_reviewed.blockSignals(False)
+            self.chk_reviewed.setEnabled(False)
+            self.act_exclude_photo.setEnabled(False)
+            self.act_exclude_photo.setText("Excluir foto")
+            self.btn_restore_excluded.setVisible(False)
             return
 
         formatter = getattr(
@@ -748,23 +861,116 @@ class BiocounterMainWindow(QMainWindow):
                         f"{val:.2f}" if isinstance(val, float) else str(val)
                     )
 
+        excluded = bool(getattr(result, "excluded", False))
+        if excluded:
+            banner = self.lbl_stats_banner.text()
+            if "Foto excluida" not in banner:
+                self.lbl_stats_banner.setText(
+                    f"Foto excluida \u2014 {banner}" if banner else "Foto excluida"
+                )
+        self.act_exclude_photo.setEnabled(True)
+        self.act_exclude_photo.setText(
+            "Restaurar foto" if excluded else "Excluir foto"
+        )
+        self.btn_restore_excluded.setVisible(excluded)
+        self.chk_reviewed.setEnabled(not excluded)
         self.chk_reviewed.blockSignals(True)
         self.chk_reviewed.setChecked(bool(result.reviewed))
         self.chk_reviewed.blockSignals(False)
         self._update_current_list_item()
 
+    def _find_next_included(self, start: int, delta: int) -> int:
+        if not self.session or not self.session.results or delta == 0:
+            return -1
+        step = 1 if delta > 0 else -1
+        idx = start + step
+        while 0 <= idx < len(self.session.results):
+            if not self.session.results[idx].excluded:
+                return idx
+            idx += step
+        return -1
+
+    @staticmethod
+    def _field_has_review_edits(result: ReviewedField) -> bool:
+        state = getattr(result, "review_state", None)
+        if state is None:
+            return False
+        return not state.is_empty() or getattr(state, "pending_edits", 0) > 0
+
+    def _confirm_exclude_field(self, result: ReviewedField) -> bool:
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Question)
+        msg.setWindowTitle("Excluir foto")
+        msg.setText(
+            f"La foto {result.sample_id} tiene ediciones de revisi\u00f3n.\n"
+            "\u00bfExcluirla de conteos y exportaci\u00f3n? Sus ediciones se conservar\u00e1n para restaurar."
+        )
+        btn_exclude = msg.addButton("Excluir", QMessageBox.AcceptRole)
+        msg.addButton("Cancelar", QMessageBox.RejectRole)
+        msg.exec()
+        return msg.clickedButton() is btn_exclude
+
+    def _set_field_excluded(self, row: int, excluded: bool) -> None:
+        if not self.session or not (0 <= row < len(self.session.results)):
+            return
+        result = self.session.results[row]
+        excluded = bool(excluded)
+        if bool(result.excluded) == excluded:
+            return
+        if excluded and self._field_has_review_edits(result):
+            if not self._confirm_exclude_field(result):
+                return
+        result.excluded = excluded
+        self._mark_dirty()
+        item = self.list_images.item(row)
+        if item is not None:
+            self._apply_list_item_style(item, result)
+        self._update_queue_header()
+        if row == self.current_index:
+            self.editor.refresh_field_exclusion()
+            self._refresh_stats_panel()
+            if excluded:
+                next_row = self._find_next_included(row, 1)
+                if next_row < 0:
+                    next_row = self._find_next_included(row, -1)
+                if next_row >= 0:
+                    self.list_images.setCurrentRow(next_row)
+
+    def _on_toggle_exclude_current(self) -> None:
+        result = self.current_result()
+        if result is None:
+            return
+        self._set_field_excluded(self.current_index, not result.excluded)
+
+    def _on_image_list_context_menu(self, pos: Any) -> None:
+        item = self.list_images.itemAt(pos)
+        if item is None or not self.session:
+            return
+        row = self.list_images.row(item)
+        if not (0 <= row < len(self.session.results)):
+            return
+        self.list_images.setCurrentRow(row)
+        result = self.session.results[row]
+        menu = QMenu(self)
+        label = "Restaurar foto" if result.excluded else "Excluir foto"
+        act = menu.addAction(label)
+        act.triggered.connect(
+            lambda _checked=False, r=row, exc=not result.excluded: self._set_field_excluded(
+                r, exc
+            )
+        )
+        menu.exec(self.list_images.viewport().mapToGlobal(pos))
+
     def _step_image(self, delta: int) -> None:
         if not self.session or not self.session.results:
             return
-        row = max(
-            0, min(len(self.session.results) - 1, self.current_index + delta)
-        )
-        if row != self.current_index:
+        row = self._find_next_included(self.current_index, delta)
+        if row >= 0 and row != self.current_index:
             self.list_images.setCurrentRow(row)
 
     def _on_toggle_reviewed(self) -> None:
         result = self.current_result()
-        if result is None:
+        if result is None or result.excluded:
             return
         result.reviewed = self.chk_reviewed.isChecked()
         self._mark_dirty()
@@ -773,6 +979,11 @@ class BiocounterMainWindow(QMainWindow):
     def _on_mark_reviewed_and_next(self) -> None:
         result = self.current_result()
         if result is None:
+            return
+        if result.excluded:
+            self.status_bar.showMessage(
+                "Foto excluida; rest\u00e1urala para marcarla como revisada."
+            )
             return
         result.reviewed = True
         self.chk_reviewed.blockSignals(True)
@@ -794,6 +1005,9 @@ class BiocounterMainWindow(QMainWindow):
     ) -> None:
         result = self.current_result()
         if result is None:
+            return
+        if result.excluded:
+            self.status_bar.showMessage("Foto excluida; restáurala para editar.")
             return
         if self.editor.is_interaction_blocked():
             return
@@ -1058,6 +1272,12 @@ class BiocounterMainWindow(QMainWindow):
             )
             self.status_bar.showMessage("A background task is already running.")
             return
+        included = [r for r in self.session.results if not r.excluded]
+        if not included:
+            QMessageBox.information(
+                self, "Export Excel", "No hay fotos incluidas para exportar"
+            )
+            return
         excel_name = self._branding.get("excel_file", "biocounter_results.xlsx")
         path, _ = QFileDialog.getSaveFileName(
             self, "Export Results to Excel", excel_name, "Excel Files (*.xlsx)"
@@ -1073,7 +1293,7 @@ class BiocounterMainWindow(QMainWindow):
             QMessageBox.Yes,
         )
         embed = ans == QMessageBox.Yes
-        snapshot = copy.deepcopy(self.session.results)
+        snapshot = copy.deepcopy(included)
 
         dlg = QProgressDialog("Generating Excel workbook...", None, 0, 0, self)
         dlg.setWindowTitle("Exporting Excel")

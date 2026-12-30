@@ -175,11 +175,11 @@ def invalidate_result_host_labels(result: Any) -> None:
 
 
 class ReviewedField:
-    """A pure core result paired with its review state and reviewed flag.
+    """A pure core result paired with its review state and review flags.
 
-    The canonical attributes are ``result``, ``review_state`` and ``reviewed``.
-    Compatibility accessors forward legacy flat-field names to ``result`` so
-    the phase-3 editor/GUI continue to work until phase 5.
+    The canonical attributes are ``result``, ``review_state``, ``reviewed`` and
+    ``excluded``. Compatibility accessors forward legacy flat-field names to
+    ``result`` so the phase-3 editor/GUI continue to work until phase 5.
     """
 
     def __init__(
@@ -187,6 +187,7 @@ class ReviewedField:
         result: ImageAnalysisResult,
         review_state: Optional["ReviewState"],
         reviewed: bool = False,
+        excluded: bool = False,
     ) -> None:
         if not isinstance(result, ImageAnalysisResult):
             raise TypeError(
@@ -196,6 +197,7 @@ class ReviewedField:
         self.result = result
         self.review_state = review_state
         self.reviewed = bool(reviewed)
+        self.excluded = bool(excluded)
         self._labels_geometry_key = None
         if result.host_labels is not None:
             self._labels_geometry_key = _geometry_signature(result)

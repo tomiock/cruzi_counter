@@ -161,7 +161,7 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
     save_session(session, session_path, TCRUZI_PROFILE)
 
     raw = json.loads(session_path.read_text(encoding="utf-8"))
-    assert raw["version"] == SESSION_VERSION == 4
+    assert raw["version"] == SESSION_VERSION == 5
     assert raw["profile_id"] == "tcruzi"
     assert raw["profile_version"] == 1
     review_payload = raw["results"][0]["review_state"]
@@ -786,7 +786,7 @@ def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_associa
         TCRUZI_PROFILE,
     )
     raw = json.loads(session_path.read_text(encoding="utf-8"))
-    assert raw["version"] == 4
+    assert raw["version"] == 5
     assert "territories_needing_repair" not in raw["results"][0]["review_state"]
     assert raw["results"][0]["review_state"]["territories"]["1"] == [
         [150.0, 150.0],

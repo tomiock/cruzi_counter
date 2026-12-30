@@ -160,6 +160,7 @@ class ReviewEditor(QWidget):
             tuple[str, tuple[tuple[str, int], ...]]
         ] = None
         self._stopped = False
+        self._field_excluded = False
 
         self._build_ui()
         self._connect_canvas()
@@ -689,6 +690,7 @@ class ReviewEditor(QWidget):
             self._service.reset_undo()
             self._service.set_config(session.config)
             self.current_index = -1
+            self._field_excluded = False
             self._update_inspector()
         finally:
             self._switching_field = False
@@ -713,6 +715,9 @@ class ReviewEditor(QWidget):
             channels = self._load_channels(result)
             self._channels = channels
             self.current_index = index
+            self._field_excluded = bool(getattr(result, "excluded", False))
+            if self._field_excluded:
+                self._set_tool("review")
             self._update_canvas_image(fit=fit)
             self._refresh_overlays()
             self._update_inspector()
@@ -720,6 +725,26 @@ class ReviewEditor(QWidget):
             return True
         finally:
             self._switching_field = False
+
+    def refresh_field_exclusion(self) -> None:
+        """Sync editor read-only state after toggling result.excluded."""
+        result = self.current_result()
+        excluded = bool(result is not None and getattr(result, "excluded", False))
+        self._field_excluded = excluded
+        if excluded:
+            self._auto_timer.stop()
+            try:
+                self.canvas.cancel_gesture()
+            except Exception:
+                pass
+            self._set_tool("review")
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+        elif (
+            result is not None
+            and self._auto_enabled
+            and self._pending(result) > 0
+        ):
+            self._schedule_auto(AUTO_RECALC_DELAY_MS)
 
     def _load_channels(self, result: ReviewedField) -> dict[str, np.ndarray]:
         img_set = result.image_set
@@ -867,6 +892,9 @@ class ReviewEditor(QWidget):
     def _set_tool(self, tool: str) -> None:
         if tool not in self._ui.tool_labels:
             return
+        if self._field_excluded and tool != "review":
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return
         selection = self.canvas.selection
         message = None
         if not scope_allows_action(self._scope, tool, self._ui):
@@ -939,6 +967,9 @@ class ReviewEditor(QWidget):
     # --------------------------------------------------------------- edits
 
     def _dispatch(self, command: str, payload: Any = None) -> None:
+        if self._field_excluded and command != "tool:review":
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return
         if command.startswith("tool:"):
             self._set_tool(command.removeprefix("tool:"))
             return
@@ -989,6 +1020,9 @@ class ReviewEditor(QWidget):
     def _dispatch_batch(
         self, command: str, targets: tuple[tuple[str, int], ...], payload: Any = None
     ) -> None:
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return
         if not self._is_batch_command(command) and command not in {
             "recalculate_selection",
             "redetect_area",
@@ -1081,6 +1115,9 @@ class ReviewEditor(QWidget):
         selections: tuple[tuple[str, int] | None, ...],
         payload: Any,
     ) -> None:
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return
         index = self.current_index
         outcome = self._service.apply_transaction(
             result, command, selections, payload
@@ -1088,6 +1125,9 @@ class ReviewEditor(QWidget):
         self._finish_edit(result, index, outcome)
 
     def _on_geometry_committed(self, host_id: int, contour: Any) -> None:
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return
         if not scope_allows_action(self._scope, "edit", self._ui):
             return
         result = self.current_result()
@@ -1102,6 +1142,9 @@ class ReviewEditor(QWidget):
     def _on_territory_geometry_committed(
         self, host_id: int, contour: Any
     ) -> None:
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return
         if self.canvas.selection != ("nucleus", int(host_id)):
             return
         if not scope_allows_action(self._scope, "draw_territory", self._ui):
@@ -1111,6 +1154,8 @@ class ReviewEditor(QWidget):
     # ------------------------------------------------------------- timer
 
     def _schedule_auto(self, delay_ms: int) -> None:
+        if self._field_excluded:
+            return
         if not self._auto_enabled or self._stopped:
             return
         result = self.current_result()
@@ -1123,6 +1168,8 @@ class ReviewEditor(QWidget):
             self._auto_timer.start(delay_ms)
 
     def _after_edit(self, index: int) -> None:
+        if self._field_excluded:
+            return
         if not self._auto_enabled:
             return
         result = self.current_result()
@@ -1137,6 +1184,8 @@ class ReviewEditor(QWidget):
             self._auto_timer.start(AUTO_RECALC_DELAY_MS)
 
     def _on_auto_timeout(self) -> None:
+        if self._field_excluded:
+            return
         if not self._auto_enabled:
             return
         result = self.current_result()
@@ -1205,6 +1254,9 @@ class ReviewEditor(QWidget):
         *,
         from_canvas: bool = False,
     ) -> bool:
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return False
         result = self.current_result()
         if result is None:
             return False
@@ -1224,6 +1276,9 @@ class ReviewEditor(QWidget):
 
     def relink_current(self) -> bool:
         """Recompute automatic links while preserving manual links, undoable."""
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return False
         result = self.current_result()
         if result is None:
             return False
@@ -1233,6 +1288,9 @@ class ReviewEditor(QWidget):
         return self._handle_recompute_outcome(result, outcome, prefix="Re-linked")
 
     def _redetect_area(self, points: tuple[tuple[float, float], ...]) -> None:
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return
         result = self.current_result()
         if result is None:
             return
@@ -1258,6 +1316,9 @@ class ReviewEditor(QWidget):
         prefix: str = "Re-detected",
     ) -> bool:
         """Merge fresh host/target detections and recalculate while preserving locks/edits."""
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return False
         result = self.current_result()
         if result is None:
             return False
@@ -1281,6 +1342,9 @@ class ReviewEditor(QWidget):
         )
 
     def undo(self, *, from_canvas: bool = False) -> bool:
+        if self._field_excluded:
+            self.status.showMessage("Foto excluida; restáurala para editar.")
+            return False
         result = self.current_result()
         if result is None:
             return False

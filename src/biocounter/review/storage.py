@@ -1,9 +1,10 @@
-"""Session persistence for review state, always written as profile-aware v4.
+"""Session persistence for review state, always written as profile-aware v5.
 
-Version 4 stores one pure core ``ImageAnalysisResult`` plus its generic
-``ReviewState`` per field, together with the profile identifier/version.
-Older v1-v3 profile-specific session files are delegated to the
-profile-declared legacy session adapters (``profile.legacy_sessions``).
+Version 5 stores one pure core ``ImageAnalysisResult`` plus its generic
+``ReviewState``, ``reviewed`` flag, and ``excluded`` flag per field, together
+with the profile identifier/version. Version 4 sessions remain readable with
+``excluded=False``. Older v1-v3 profile-specific session files are delegated
+to the profile-declared legacy session adapters (``profile.legacy_sessions``).
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ from ..core.api import (
 from .session import ReviewedField, SessionData
 from .state import ReviewState
 
-SESSION_VERSION = 4
-SUPPORTED_SESSION_VERSIONS = (1, 2, 3, SESSION_VERSION)
+SESSION_VERSION = 5
+SUPPORTED_SESSION_VERSIONS = (1, 2, 3, 4, SESSION_VERSION)
 
 
 def _require_mapping(value: Any, label: str) -> dict[str, Any]:
@@ -67,7 +68,7 @@ def _legacy_adapters(profile: Any) -> tuple[Any, ...]:
 
 
 def _supported_versions(profile: Any) -> list[int]:
-    versions = {SESSION_VERSION}
+    versions = {4, SESSION_VERSION}
     for adapter in _legacy_adapters(profile):
         adapter_versions = getattr(
             adapter, "supported_versions", getattr(adapter, "versions", ())
@@ -77,7 +78,7 @@ def _supported_versions(profile: Any) -> list[int]:
 
 
 def session_to_dict(session: SessionData, profile: Any) -> dict[str, Any]:
-    """Serialize a review session to the v4 JSON payload."""
+    """Serialize a review session to the v5 JSON payload."""
     if not isinstance(session, SessionData):
         raise ValueError(
             f"session must be a SessionData instance, got {type(session).__name__}"
@@ -109,6 +110,7 @@ def session_to_dict(session: SessionData, profile: Any) -> dict[str, Any]:
                 "result": result_to_dict(result),
                 "review_state": state.to_dict(),
                 "reviewed": bool(field.reviewed),
+                "excluded": bool(field.excluded),
             }
         )
     return {
@@ -123,7 +125,9 @@ def session_to_dict(session: SessionData, profile: Any) -> dict[str, Any]:
     }
 
 
-def _session_v4_from_dict(payload: dict[str, Any], profile: Any) -> SessionData:
+def _parse_session_payload(
+    payload: dict[str, Any], profile: Any, *, allow_excluded: bool
+) -> SessionData:
     profile_id = payload.get("profile_id")
     if not isinstance(profile_id, str) or not profile_id:
         raise ValueError("Session 'profile_id' must be a non-empty string")
@@ -175,6 +179,11 @@ def _session_v4_from_dict(payload: dict[str, Any], profile: Any) -> SessionData:
         reviewed = entry.get("reviewed", False)
         if not isinstance(reviewed, bool):
             raise ValueError(f"{label} 'reviewed' must be a boolean")
+        excluded = False
+        if allow_excluded:
+            excluded = entry.get("excluded", False)
+            if not isinstance(excluded, bool):
+                raise ValueError(f"{label} 'excluded' must be a boolean")
         try:
             result = result_from_dict(
                 entry["result"], profile, fallback_config=config
@@ -185,7 +194,7 @@ def _session_v4_from_dict(payload: dict[str, Any], profile: Any) -> SessionData:
             state = ReviewState.from_dict(entry["review_state"], profile)
         except ValueError as exc:
             raise ValueError(f"{label}: {exc}") from exc
-        field = ReviewedField(result, state, reviewed=reviewed)
+        field = ReviewedField(result, state, reviewed=reviewed, excluded=excluded)
         try:
             state.validate_against(field)
         except ValueError as exc:
@@ -199,6 +208,14 @@ def _session_v4_from_dict(payload: dict[str, Any], profile: Any) -> SessionData:
         errors=_parse_errors(payload.get("errors", [])),
         cancelled=bool(payload.get("cancelled", False)),
     )
+
+
+def _session_v4_from_dict(payload: dict[str, Any], profile: Any) -> SessionData:
+    return _parse_session_payload(payload, profile, allow_excluded=False)
+
+
+def _session_v5_from_dict(payload: dict[str, Any], profile: Any) -> SessionData:
+    return _parse_session_payload(payload, profile, allow_excluded=True)
 
 
 def _parse_errors(raw: Any) -> list[tuple[str, str]]:
@@ -215,7 +232,7 @@ def _parse_errors(raw: Any) -> list[tuple[str, str]]:
 
 
 def session_from_dict(payload: Any, profile: Any) -> SessionData:
-    """Parse a persisted session payload (v4, or legacy via profile adapters)."""
+    """Parse a persisted session payload (v5, v4, or legacy via profile adapters)."""
     if not isinstance(payload, Mapping):
         raise ValueError(
             f"Session file must contain a JSON object, got {type(payload).__name__}"
@@ -234,6 +251,8 @@ def session_from_dict(payload: Any, profile: Any) -> SessionData:
             f"supported versions: {supported}"
         )
     if version == SESSION_VERSION:
+        return _session_v5_from_dict(payload, profile)
+    if version == 4:
         return _session_v4_from_dict(payload, profile)
     for adapter in _legacy_adapters(profile):
         adapter_versions = getattr(
@@ -261,7 +280,7 @@ def load_session(path: str | Path, profile: Any) -> SessionData:
 def save_session(
     session: SessionData, path: str | Path, profile: Any
 ) -> None:
-    """Atomically write a review session in v4 format."""
+    """Atomically write a review session in v5 format."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = session_to_dict(session, profile)

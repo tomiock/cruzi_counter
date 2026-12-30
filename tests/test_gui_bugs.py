@@ -1417,7 +1417,7 @@ def test_ensure_labels_reuses_cached_shape_when_image_dims_missing(tmp_path: Pat
         SessionData(root_dir=str(tmp_path), config=cfg, results=[res]),
         TCRUZI_PROFILE,
     )
-    assert payload["version"] == SESSION_VERSION == 4
+    assert payload["version"] == SESSION_VERSION == 5
     assert payload["results"][0]["result"]["host_labels"]["shape"] == list(shape)
     session_path = tmp_path / "zero_dims_roundtrip.json"
     save_session(
@@ -1823,4 +1823,326 @@ def test_association_only_redetection_keeps_field_channel_config(
     assert res.applied_config.nuclei_min_area == 420
     assert res.applied_config.parasite_core_min_intensity == 45.0
     assert res.applied_config.max_cytoplasm_distance_px == 95.0
+
+
+def _make_multi_field_session(tmp_path: Path, count: int = 3) -> SessionData:
+    results = []
+    for i in range(count):
+        res = _make_result(
+            tmp_path,
+            nuclei=[_nuc(1, 40, 40)],
+            parasites=[_ama(1, 45, 40, assigned=1, manual=False)],
+        )
+        res.result.sample_id = f"field_{i}"
+        results.append(res)
+    return SessionData(root_dir=str(tmp_path), config=make_config(), results=results)
+
+
+def test_exclude_and_restore_clean_field_via_toolbar(
+    window, tmp_path: Path, monkeypatch
+):
+    from PySide6.QtWidgets import QLabel
+
+    called = []
+    monkeypatch.setattr(
+        window, "_confirm_exclude_field", lambda _r: called.append(True) or True
+    )
+    sess = _make_multi_field_session(tmp_path, count=2)
+    window._load_session_object(sess, dirty=False)
+
+    assert window.lbl_queue.text() == "Images (0 / 2 reviewed)"
+    assert window.act_exclude_photo.text() == "Excluir foto"
+    item0 = window.list_images.item(0)
+    eye0 = window.list_images.itemWidget(item0).findChild(QLabel, "field_eye_icon")
+    assert eye0 is not None
+    assert eye0.accessibleName() == "Foto incluida"
+
+    window.act_exclude_photo.trigger()
+    assert called == []
+    assert sess.results[0].excluded is True
+    assert window._dirty is True
+    assert window.lbl_queue.text() == "Images (0 / 1 reviewed) \u00b7 1 excluidas"
+    assert window.current_index == 1
+    assert item0.text().endswith("(excluida)")
+    assert item0.font().strikeOut() is True
+    row0 = window.list_images.itemWidget(item0)
+    name0 = row0.findChild(QLabel, "field_name_label")
+    assert name0 is not None and name0.text().endswith("(excluida)")
+    assert name0.font().strikeOut() is True
+    eye0 = row0.findChild(QLabel, "field_eye_icon")
+    assert eye0.accessibleName() == "Foto excluida"
+
+    window.list_images.setCurrentRow(0)
+    assert window.act_exclude_photo.text() == "Restaurar foto"
+    assert window.btn_restore_excluded.isVisibleTo(window) is True
+    window.act_exclude_photo.trigger()
+    assert called == []
+    assert sess.results[0].excluded is False
+    assert window.lbl_queue.text() == "Images (0 / 2 reviewed)"
+    assert "(excluida)" not in item0.text()
+    assert item0.font().strikeOut() is False
+    eye0 = window.list_images.itemWidget(item0).findChild(QLabel, "field_eye_icon")
+    assert eye0.accessibleName() == "Foto incluida"
+    assert window.act_exclude_photo.text() == "Excluir foto"
+
+
+def test_exclude_edited_field_requires_confirmation(
+    window, tmp_path: Path, monkeypatch
+):
+    sess = _make_multi_field_session(tmp_path, count=2)
+    res0 = sess.results[0]
+    from biocounter.review.state import ReviewState
+    res0.review_state = ReviewState(TCRUZI_PROFILE)
+    res0.review_state.pending_edits = 1
+    window._load_session_object(sess, dirty=False)
+
+    calls = []
+    monkeypatch.setattr(
+        window, "_confirm_exclude_field", lambda r: calls.append(r.sample_id) or False
+    )
+    window.act_exclude_photo.trigger()
+    assert calls == [res0.sample_id]
+    assert res0.excluded is False
+    assert res0.review_state.pending_edits == 1
+
+    monkeypatch.setattr(
+        window, "_confirm_exclude_field", lambda r: calls.append(r.sample_id) or True
+    )
+    window.act_exclude_photo.trigger()
+    assert len(calls) == 2
+    assert res0.excluded is True
+    assert res0.review_state.pending_edits == 1
+
+    # Restoring never asks confirmation.
+    window.list_images.setCurrentRow(0)
+    window.btn_restore_excluded.click()
+    assert len(calls) == 2
+    assert res0.excluded is False
+
+
+def test_context_menu_exclude_and_restore_action(
+    window, tmp_path: Path, monkeypatch
+):
+    from PySide6.QtWidgets import QMenu
+
+    captured = []
+
+    class FakeMenu:
+        def __init__(self, _parent=None):
+            self._actions = []
+
+        def addAction(self, text):
+            class FakeAction:
+                def __init__(self, label):
+                    self._label = label
+                    self._cb = None
+                    self.triggered = self
+
+                def text(self):
+                    return self._label
+
+                def connect(self, cb):
+                    self._cb = cb
+
+                def trigger(self):
+                    if self._cb is not None:
+                        self._cb()
+
+            act = FakeAction(text)
+            self._actions.append(act)
+            return act
+
+        def actions(self):
+            return self._actions
+
+        def exec(self, _pos):
+            captured.append([a.text() for a in self._actions])
+            if self._actions:
+                self._actions[0].trigger()
+            return self._actions[0] if self._actions else None
+
+    monkeypatch.setattr("biocounter.ui.gui.QMenu", FakeMenu)
+    sess = _make_multi_field_session(tmp_path, count=2)
+    window._load_session_object(sess, dirty=False)
+
+    pos = window.list_images.visualItemRect(window.list_images.item(0)).center()
+    window._on_image_list_context_menu(pos)
+    assert captured[-1] == ["Excluir foto"]
+    assert sess.results[0].excluded is True
+
+    window._on_image_list_context_menu(pos)
+    assert captured[-1] == ["Restaurar foto"]
+    assert sess.results[0].excluded is False
+
+
+def test_excluded_field_is_read_only_and_restore_resumes_auto_timer(
+    window, tmp_path: Path, monkeypatch
+):
+    sess = _make_multi_field_session(tmp_path, count=2)
+    res0 = sess.results[0]
+    from biocounter.review.state import ReviewState
+    state0 = ReviewState(TCRUZI_PROFILE)
+    res0.review_state = state0
+    state0.pending_edits = 2
+    state0.locked_targets.add(1)
+    res0.excluded = True
+    window._load_session_object(sess, dirty=False)
+
+    # Session load selects first included field (row 1).
+    assert window.current_index == 1
+
+    # Direct click on excluded row loads read-only view.
+    window.list_images.setCurrentRow(0)
+    assert window.current_index == 0
+    assert "Foto excluida" in window.lbl_stats_banner.text()
+    assert window.btn_restore_excluded.isVisibleTo(window) is True
+    assert window.chk_reviewed.isEnabled() is False
+    assert window.editor._field_excluded is True
+
+    # Mutating paths are blocked and leave ReviewState intact.
+    window.editor._dispatch("tool:add_target")
+    assert window.editor._tool == "review"
+    window.editor._dispatch("discard")
+    assert window.editor.recalculate() is False
+    assert window.editor.relink_current() is False
+    assert window.editor.apply_redetection() is False
+    assert window.editor.undo() is False
+    window.editor._schedule_auto(10)
+    assert window.editor._auto_timer.isActive() is False
+    assert res0.review_state.pending_edits == 2
+    assert 1 in res0.review_state.locked_targets
+    monkeypatch.setattr(
+        "biocounter.ui.gui.detect_image_stages",
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            AssertionError("redetect should be blocked while excluded")
+        ),
+    )
+    window._on_redetect_current()
+    window._redetect_current()
+    assert res0.review_state.pending_edits == 2
+
+    # Restore preserves exact state and resumes auto-recalc timer.
+    window.editor._auto_enabled = True
+    window.btn_restore_excluded.click()
+    assert res0.excluded is False
+    assert res0.review_state.pending_edits == 2
+    assert 1 in res0.review_state.locked_targets
+    assert window.chk_reviewed.isEnabled() is True
+    assert window.editor._auto_timer.isActive() is True
+    window.editor._auto_timer.stop()
+
+
+def test_navigation_skips_excluded_and_all_excluded_stays_readonly(
+    window, tmp_path: Path
+):
+    sess = _make_multi_field_session(tmp_path, count=4)
+    sess.results[1].excluded = True
+    window._load_session_object(sess, dirty=False)
+
+    assert window.current_index == 0
+    window._step_image(1)
+    assert window.current_index == 2
+    window._step_image(-1)
+    assert window.current_index == 0
+
+    window._on_mark_reviewed_and_next()
+    assert sess.results[0].reviewed is True
+    assert window.current_index == 2
+
+    # Mark reviewed on excluded row is ignored.
+    window.list_images.setCurrentRow(1)
+    window._on_mark_reviewed_and_next()
+    assert sess.results[1].reviewed is False
+
+    # Excluding current advances to next included, then falls back to prev, then stays.
+    window.list_images.setCurrentRow(2)
+    window.act_exclude_photo.trigger()
+    assert window.current_index == 3
+    window.act_exclude_photo.trigger()
+    assert window.current_index == 0
+    window.act_exclude_photo.trigger()
+    assert window.current_index == 0
+    assert all(r.excluded for r in sess.results)
+    assert window.editor._field_excluded is True
+
+
+def test_export_filters_excluded_and_blocks_all_excluded(
+    window, tmp_path: Path, monkeypatch
+):
+    from PySide6.QtWidgets import QFileDialog
+
+    sess = _make_multi_field_session(tmp_path, count=2)
+    sess.results[0].excluded = True
+    window._load_session_object(sess, dirty=False)
+
+    captured_results = []
+
+    class DummyWorker:
+        def __init__(self, results, *_args, **_kwargs):
+            captured_results.extend(results)
+            self.finished_export = self
+            self.failed = self
+            self.finished = self
+
+        def connect(self, _cb):
+            return None
+
+        def isFinished(self):
+            return True
+
+        def start(self):
+            return None
+    monkeypatch.setattr("biocounter.ui.gui.ExcelExportWorker", DummyWorker)
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *_a, **_kw: (str(tmp_path / "out.xlsx"), "Excel (*.xlsx)"),
+    )
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_kw: QMessageBox.No)
+    window._on_export_excel()
+    assert [r.sample_id for r in captured_results] == [sess.results[1].sample_id]
+    window._worker = None
+
+    # All excluded: info dialog, no file dialog, no worker.
+    sess.results[1].excluded = True
+    info_calls = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "information",
+        lambda _p, _t, text: info_calls.append(text),
+    )
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not open")),
+    )
+    window._on_export_excel()
+    assert any("No hay fotos incluidas para exportar" in t for t in info_calls)
+
+
+def test_gui_session_save_load_preserves_excluded_v5(window, tmp_path: Path):
+    sess = _make_multi_field_session(tmp_path, count=2)
+    sess.results[0].excluded = True
+    session_path = tmp_path / "excluded_v5.json"
+    save_session(sess, session_path, TCRUZI_PROFILE)
+
+    loaded = load_session(session_path, TCRUZI_PROFILE)
+    assert loaded.results[0].excluded is True
+    assert loaded.results[1].excluded is False
+    window._load_session_object(loaded, dirty=False)
+    assert window.current_index == 1
+    assert window.lbl_queue.text() == "Images (0 / 1 reviewed) \u00b7 1 excluidas"
+
+
+def test_autosave_persists_excluded_state(window, tmp_path: Path):
+    sess = _make_multi_field_session(tmp_path, count=2)
+    window._load_session_object(sess, dirty=False)
+    window.act_exclude_photo.trigger()
+    assert window._dirty is True
+
+    saved = window._on_autosave()
+    assert saved is not None
+    loaded = load_session(saved, TCRUZI_PROFILE)
+    assert loaded.results[0].excluded is True
+    assert loaded.results[1].excluded is False
 

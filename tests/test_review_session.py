@@ -1,4 +1,4 @@
-"""Contract tests for ReviewedField, v4 session storage and legacy adapters."""
+"""Contract tests for ReviewedField, v5 session storage, v4 compat and legacy adapters."""
 
 from __future__ import annotations
 
@@ -201,13 +201,13 @@ def _build_v4_session() -> tuple[
     return session, base_config, field_config, state
 
 
-def test_v4_roundtrip_is_lossless_and_uses_generic_schema(tmp_path: Path) -> None:
+def test_v5_roundtrip_is_lossless_and_uses_generic_schema(tmp_path: Path) -> None:
     session, base_config, field_config, state = _build_v4_session()
     path = tmp_path / "session.json"
     save_session(session, path, TCRUZI_PROFILE)
     raw = json.loads(path.read_text(encoding="utf-8"))
 
-    assert raw["version"] == SESSION_VERSION == 4
+    assert raw["version"] == SESSION_VERSION == 5
     assert raw["profile_id"] == "tcruzi"
     assert raw["profile_version"] == 1
     assert raw["root_dir"] == "C:/data/root"
@@ -216,8 +216,9 @@ def test_v4_roundtrip_is_lossless_and_uses_generic_schema(tmp_path: Path) -> Non
     assert raw["cancelled"] is False
     assert len(raw["results"]) == 1
     entry = raw["results"][0]
-    assert set(entry) == {"result", "review_state", "reviewed"}
+    assert set(entry) == {"result", "review_state", "reviewed", "excluded"}
     assert entry["reviewed"] is True
+    assert entry["excluded"] is False
     assert entry["result"]["applied_config"] == field_config.to_dict()
     assert entry["result"]["stats"]["values"] != {}
     assert entry["result"]["provenance"] == {
@@ -247,6 +248,7 @@ def test_v4_roundtrip_is_lossless_and_uses_generic_schema(tmp_path: Path) -> Non
     loaded_field = loaded.results[0]
     assert isinstance(loaded_field, ReviewedField)
     assert loaded_field.reviewed is True
+    assert loaded_field.excluded is False
     assert loaded_field.result.applied_config == field_config
     assert loaded_field.result.provenance == session.results[0].result.provenance
     assert loaded_field.result.diagnostics == session.results[0].result.diagnostics
@@ -463,7 +465,7 @@ def test_legacy_session_versions_convert_to_review_session(version: int) -> None
     assert review.territories_needing_repair == set()
 
     converted = session_to_dict(session, TCRUZI_PROFILE)
-    assert converted["version"] == 4
+    assert converted["version"] == 5
     reloaded = session_from_dict(converted, TCRUZI_PROFILE)
     reloaded_field = reloaded.results[0]
     assert reloaded_field.review_state.to_dict() == review.to_dict()
@@ -504,7 +506,7 @@ def test_legacy_adapter_is_the_only_legacy_decoder() -> None:
     profile_without_legacy = replace(TCRUZI_PROFILE, legacy_sessions=())
     with pytest.raises(
         ValueError,
-        match=r"Unsupported session version 3; supported versions: \[4\]",
+        match=r"Unsupported session version 3; supported versions: \[4, 5\]",
     ):
         session_from_dict(payload, profile_without_legacy)
 
@@ -559,7 +561,7 @@ def test_malformed_v4_and_legacy_payloads_are_rejected(tmp_path: Path) -> None:
     payload.pop("version")
     cases.append(("missing version", payload))
     payload = copy.deepcopy(valid)
-    payload["version"] = 5
+    payload["version"] = 6
     cases.append(("unsupported version", payload))
     payload = copy.deepcopy(valid)
     payload["version"] = True
@@ -588,6 +590,9 @@ def test_malformed_v4_and_legacy_payloads_are_rejected(tmp_path: Path) -> None:
     payload = copy.deepcopy(valid)
     payload["results"][0]["reviewed"] = "yes"
     cases.append(("bad reviewed", payload))
+    payload = copy.deepcopy(valid)
+    payload["results"][0]["excluded"] = "yes"
+    cases.append(("bad excluded", payload))
     payload = copy.deepcopy(valid)
     payload["results"][0]["result"]["host_labels"] = {"encoding": "bad"}
     cases.append(("bad labels", payload))
@@ -619,3 +624,37 @@ def test_malformed_v4_and_legacy_payloads_are_rejected(tmp_path: Path) -> None:
     legacy_bad["results"][0].pop("ch1_path")
     with pytest.raises(ValueError, match="Missing required field"):
         session_from_dict(legacy_bad, TCRUZI_PROFILE)
+
+
+def test_v5_excluded_roundtrip_and_v4_compat(tmp_path: Path) -> None:
+    session, _, _, _ = _build_v4_session()
+    field = session.results[0]
+    field.excluded = True
+
+    path = tmp_path / "session_v5.json"
+    save_session(session, path, TCRUZI_PROFILE)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["version"] == SESSION_VERSION == 5
+    assert raw["results"][0]["excluded"] is True
+
+    loaded = load_session(path, TCRUZI_PROFILE)
+    assert loaded.results[0].excluded is True
+
+    # v5 missing 'excluded' defaults to False
+    v5_missing = copy.deepcopy(raw)
+    v5_missing["results"][0].pop("excluded")
+    assert session_from_dict(v5_missing, TCRUZI_PROFILE).results[0].excluded is False
+
+    # v4 payload (no 'excluded') loads with excluded=False
+    v4_payload = copy.deepcopy(raw)
+    v4_payload["version"] = 4
+    for entry in v4_payload["results"]:
+        entry.pop("excluded", None)
+    v4_loaded = session_from_dict(v4_payload, TCRUZI_PROFILE)
+    assert v4_loaded.results[0].excluded is False
+
+    # v5 non-bool 'excluded' is rejected
+    v5_bad = copy.deepcopy(raw)
+    v5_bad["results"][0]["excluded"] = 1
+    with pytest.raises(ValueError, match="'excluded' must be a boolean"):
+        session_from_dict(v5_bad, TCRUZI_PROFILE)
