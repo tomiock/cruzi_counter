@@ -61,6 +61,48 @@ def _normalize_display_settings(raw: Any) -> dict[str, dict[str, float]]:
     return cleaned
 
 
+_FIELD_VIEW_MIN_ZOOM = 1.0 / 64.0
+_FIELD_VIEW_MAX_ZOOM = 64.0
+
+
+def _is_finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _normalize_field_views(raw: Any) -> dict[str, dict[str, float]]:
+    """Sanitize per-field canvas view states; invalid entries are skipped."""
+    if not isinstance(raw, Mapping):
+        return {}
+    cleaned: dict[str, dict[str, float]] = {}
+    for key, value in raw.items():
+        key_str = str(key).strip()
+        if not key_str or not isinstance(value, Mapping):
+            continue
+        zoom_raw = value.get("zoom")
+        cx_raw = value.get("cx")
+        cy_raw = value.get("cy")
+        if not (
+            _is_finite_number(zoom_raw)
+            and _is_finite_number(cx_raw)
+            and _is_finite_number(cy_raw)
+        ):
+            continue
+        zoom = float(zoom_raw)
+        if zoom <= 0.0:
+            continue
+        zoom = min(_FIELD_VIEW_MAX_ZOOM, max(_FIELD_VIEW_MIN_ZOOM, zoom))
+        cleaned[key_str] = {
+            "zoom": zoom,
+            "cx": float(cx_raw),
+            "cy": float(cy_raw),
+        }
+    return cleaned
+
+
 def _require_mapping(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(
@@ -161,6 +203,9 @@ def session_to_dict(session: SessionData, profile: Any) -> dict[str, Any]:
     normalized_display = _normalize_display_settings(session.display_settings)
     if normalized_display:
         payload["display_settings"] = normalized_display
+    normalized_views = _normalize_field_views(session.field_views)
+    if normalized_views:
+        payload["field_views"] = normalized_views
     return payload
 
 
@@ -264,6 +309,11 @@ def _parse_session_payload(
         if allow_excluded
         else {}
     )
+    field_views = (
+        _normalize_field_views(payload.get("field_views"))
+        if allow_excluded
+        else {}
+    )
     return SessionData(
         root_dir=root_raw,
         config=config,
@@ -271,6 +321,7 @@ def _parse_session_payload(
         errors=_parse_errors(payload.get("errors", [])),
         cancelled=bool(payload.get("cancelled", False)),
         display_settings=display_settings,
+        field_views=field_views,
     )
 
 
@@ -344,10 +395,18 @@ def load_session(path: str | Path, profile: Any) -> SessionData:
 def save_session(
     session: SessionData, path: str | Path, profile: Any
 ) -> None:
-    """Atomically write a review session in v5 format."""
+    """Atomically write a review session in v6 format."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = session_to_dict(session, profile)
     tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(target)
+    try:
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp.replace(target)
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise

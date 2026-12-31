@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QSplitter,
     QStatusBar,
+    QStyle,
     QTabWidget,
     QToolBar,
     QVBoxLayout,
@@ -226,6 +227,7 @@ class BiocounterMainWindow(QMainWindow):
     def _build_ui(self) -> None:
         tb = QToolBar("Main", self)
         tb.setMovable(False)
+        tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(tb)
 
         act_open = QAction("Open Folder & Auto-Count", self)
@@ -236,10 +238,23 @@ class BiocounterMainWindow(QMainWindow):
         act_load.triggered.connect(self._on_load_session)
         tb.addAction(act_load)
 
-        act_save = QAction("Save Session", self)
-        act_save.setShortcut(QKeySequence("Ctrl+S"))
-        act_save.triggered.connect(self._on_save_session)
-        tb.addAction(act_save)
+        self.act_save = QAction(
+            self.style().standardIcon(QStyle.SP_DialogSaveButton),
+            "Guardar",
+            self,
+        )
+        self.act_save.setShortcut(QKeySequence("Ctrl+S"))
+        self.act_save.setToolTip("Guardar sesión (Ctrl+S)")
+        self.act_save.setEnabled(False)
+        self.act_save.triggered.connect(self._on_save_session)
+        tb.addAction(self.act_save)
+
+        self.act_save_as = QAction("Guardar como\u2026", self)
+        self.act_save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self.act_save_as.setToolTip("Guardar sesión como\u2026 (Ctrl+Shift+S)")
+        self.act_save_as.setEnabled(False)
+        self.act_save_as.triggered.connect(self._on_save_session_as)
+        tb.addAction(self.act_save_as)
 
         tb.addSeparator()
 
@@ -522,6 +537,7 @@ class BiocounterMainWindow(QMainWindow):
     def _mark_dirty(self) -> None:
         self._dirty = True
         self._revision += 1
+        self._update_save_ui()
 
     def _on_field_edited(self) -> None:
         self._mark_dirty()
@@ -667,6 +683,7 @@ class BiocounterMainWindow(QMainWindow):
                 0,
             )
             self.list_images.setCurrentRow(first_included)
+        self._update_save_ui()
 
     def _format_list_row(self, result: ReviewedField) -> str:
         formatter = self._ui.format_list_row
@@ -1099,11 +1116,28 @@ class BiocounterMainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ persistence
 
-    def _get_autosave_path(self) -> Path:
-        if self._session_path is not None:
-            return self._session_path.with_name(
-                f"{self._session_path.stem}.autosave.json"
-            )
+    def _update_save_ui(self) -> None:
+        has_session = self.session is not None
+        if hasattr(self, "act_save"):
+            self.act_save.setEnabled(has_session)
+            if has_session and self._dirty:
+                self.act_save.setText("Guardar *")
+            else:
+                self.act_save.setText("Guardar")
+        if hasattr(self, "act_save_as"):
+            self.act_save_as.setEnabled(has_session)
+        base_title = self._branding.get("window_title", "Biocounter")
+        if has_session and self._session_path is not None:
+            title = f"{base_title} - {self._session_path.name}"
+        else:
+            title = base_title
+        if has_session and self._dirty:
+            title = f"* {title}"
+        self.setWindowTitle(title)
+
+    def _autosave_path_for(self, session_path: Optional[Path]) -> Path:
+        if session_path is not None:
+            return session_path.with_name(f"{session_path.stem}.autosave.json")
         autosave_name = self._branding.get(
             "autosave_file", "biocounter_autosave.json"
         )
@@ -1112,6 +1146,19 @@ class BiocounterMainWindow(QMainWindow):
         app_data = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
         base = Path(app_data) if app_data else Path.home() / ".biocounter"
         return base / autosave_name
+
+    def _get_autosave_path(self) -> Path:
+        return self._autosave_path_for(self._session_path)
+
+    @staticmethod
+    def _remove_sidecar(path: Optional[Path]) -> None:
+        if path is None:
+            return
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
 
     def _on_autosave(self) -> Optional[Path]:
         if not self.session or not self.session.results or not self._dirty:
@@ -1122,6 +1169,7 @@ class BiocounterMainWindow(QMainWindow):
         try:
             self.session.config = self._active_config()
             self.session.display_settings = self.editor.display_settings_dict()
+            self.session.field_views = self.editor.field_views_dict()
             target.parent.mkdir(parents=True, exist_ok=True)
             save_session(self.session, target, self._profile)
             self._autosaved_revision = self._revision
@@ -1132,31 +1180,80 @@ class BiocounterMainWindow(QMainWindow):
             self.status_bar.showMessage(f"Auto-save failed: {exc}")
             return None
 
+    def _save_session_to(
+        self,
+        candidate: Path,
+        *,
+        previous_autosave: Optional[Path] = None,
+    ) -> bool:
+        if not self.session:
+            return False
+        if self._worker_is_active():
+            QMessageBox.information(
+                self,
+                "Task in Progress",
+                "A batch or export is already running. Wait for it to finish before saving.",
+            )
+            self.status_bar.showMessage("Cannot save while a background task is running.")
+            return False
+        try:
+            self.session.config = self._active_config()
+            self.session.display_settings = self.editor.display_settings_dict()
+            self.session.field_views = self.editor.field_views_dict()
+            save_session(self.session, candidate, self._profile)
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Save Session Error",
+                f"Could not save session to:\n{candidate}\n\n{exc}",
+            )
+            return False
+        unnamed_autosave = self._autosave_path_for(None)
+        new_autosave = self._autosave_path_for(candidate)
+        self._session_path = candidate
+        self._dirty = False
+        self._autosaved_revision = self._revision
+        self._autosave_timer.start()
+        self._remove_sidecar(new_autosave)
+        if previous_autosave is not None and previous_autosave != new_autosave:
+            self._remove_sidecar(previous_autosave)
+        if unnamed_autosave != new_autosave:
+            self._remove_sidecar(unnamed_autosave)
+        self._update_save_ui()
+        ts = datetime.now().strftime("%H:%M")
+        self.status_bar.showMessage(f"Sesi\u00f3n guardada: {self._session_path} \u00b7 {ts}")
+        return True
+
     def _save_session_dialog(self) -> bool:
         if not self.session:
             return True
+        if self._worker_is_active():
+            QMessageBox.information(
+                self,
+                "Task in Progress",
+                "A batch or export is already running. Wait for it to finish before saving.",
+            )
+            self.status_bar.showMessage("Cannot save while a background task is running.")
+            return False
         session_name = self._branding.get(
             "session_file", "biocounter_session.json"
         )
-        default_name = str(self._session_path) if self._session_path else session_name
+        if self._session_path is not None:
+            default_name = str(self._session_path)
+        elif self.session.root_dir:
+            default_name = str(Path(self.session.root_dir) / session_name)
+        else:
+            default_name = session_name
         path, _ = QFileDialog.getSaveFileName(
             self, "Save Verification Session", default_name, "JSON Files (*.json)"
         )
         if not path:
             return False
-        candidate = Path(path)
-        try:
-            self.session.config = self._active_config()
-            self.session.display_settings = self.editor.display_settings_dict()
-            save_session(self.session, candidate, self._profile)
-        except Exception as exc:
-            QMessageBox.critical(self, "Save Session Error", str(exc))
-            return False
-        self._session_path = candidate
-        self._dirty = False
-        self._autosaved_revision = self._revision
-        self.status_bar.showMessage(f"Saved session to {self._session_path}")
-        return True
+        previous_autosave = self._get_autosave_path()
+        return self._save_session_to(
+            Path(path),
+            previous_autosave=previous_autosave,
+        )
 
     def _confirm_discard_or_save_dirty(self) -> bool:
         if not self._dirty:
@@ -1171,12 +1268,23 @@ class BiocounterMainWindow(QMainWindow):
         if answer == QMessageBox.Cancel:
             return False
         if answer == QMessageBox.Save:
+            if self._session_path is not None:
+                return self._save_session_to(self._session_path)
             return self._save_session_dialog()
         return True
 
     def _on_save_session(self) -> None:
-        self._save_session_dialog()
+        if not self.session:
+            return
+        if self._session_path is not None:
+            self._save_session_to(self._session_path)
+        else:
+            self._save_session_dialog()
 
+    def _on_save_session_as(self) -> None:
+        if not self.session:
+            return
+        self._save_session_dialog()
     def _on_load_session(self) -> None:
         if self._worker_is_active():
             QMessageBox.information(

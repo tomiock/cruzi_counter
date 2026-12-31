@@ -16,6 +16,7 @@ from ..core.api import (
     StageDiagnostics,
     TargetObject,
     rasterize_nuclei_labels,
+    field_view_key,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -459,6 +460,8 @@ class ReviewedField:
         return self.review_state.update_stats(self, config)
 
 
+
+
 @dataclass
 class SessionData:
     """A persisted review session bound to one profile/config version."""
@@ -469,3 +472,4 @@ class SessionData:
     errors: list[tuple[str, str]] = field(default_factory=list)
     cancelled: bool = False
     display_settings: dict[str, dict[str, float]] = field(default_factory=dict)
+    field_views: dict[str, dict[str, float]] = field(default_factory=dict)

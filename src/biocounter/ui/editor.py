@@ -34,6 +34,7 @@ from ..core.api import (
     detect_image_stages,
     load_rgb_image,
     make_merged_rgb,
+    field_view_key,
 )
 from ..review.api import (
     ReviewedField,
@@ -168,6 +169,8 @@ class ReviewEditor(QWidget):
         self._display_buttons: dict[str, ChannelDisplayButton] = {}
         self._display_popovers: dict[str, ChannelDisplayPopover] = {}
         self._display_overlay: Optional[QWidget] = None
+        self._field_views: dict[str, dict[str, float]] = {}
+        self._session_field_views: dict[str, dict[str, float]] = {}
         self._build_ui()
         self._connect_canvas()
         self._connect_commands()
@@ -793,6 +796,13 @@ class ReviewEditor(QWidget):
                 btn = self._display_buttons.get(ch_id)
                 if btn is not None:
                     btn.set_modified(not parsed.is_neutral())
+            raw_views = getattr(session, "field_views", None) or {}
+            self._session_field_views = {
+                str(k): dict(v)
+                for k, v in raw_views.items()
+                if isinstance(v, dict)
+            }
+            self._field_views.clear()
             self.current_index = -1
             self._field_excluded = False
             self._update_inspector()
@@ -815,6 +825,7 @@ class ReviewEditor(QWidget):
                 self.canvas.cancel_gesture()
             except Exception:
                 pass
+            self._save_field_view()
             result = self.results[index]
             channels = self._load_channels(result)
             self._channels = channels
@@ -823,7 +834,14 @@ class ReviewEditor(QWidget):
             self._field_excluded = bool(getattr(result, "excluded", False))
             if self._field_excluded:
                 self._set_tool("review")
-            self._update_canvas_image(fit=fit)
+            new_key = self._current_field_key()
+            has_saved_view = (
+                new_key in self._field_views
+                or new_key in self._session_field_views
+            )
+            self._update_canvas_image(fit=(False if has_saved_view else fit))
+            if has_saved_view:
+                self._apply_field_view()
             self._refresh_overlays()
             self._update_inspector()
             self.canvas.setFocus(Qt.OtherFocusReason)
@@ -831,6 +849,42 @@ class ReviewEditor(QWidget):
         finally:
             self._switching_field = False
 
+    def _current_field_key(self) -> str:
+        result = self.current_result()
+        if result is None:
+            return ""
+        key = field_view_key(result)
+        if not key:
+            key = f"field::{self.current_index}"
+        return key
+
+    def _save_field_view(self) -> None:
+        key = self._current_field_key()
+        if not key:
+            return
+        view = self.canvas.view_state()
+        if view is not None:
+            self._field_views[key] = dict(view)
+
+    def _apply_field_view(self) -> None:
+        key = self._current_field_key()
+        if not key:
+            return
+        view = self._field_views.get(key)
+        if view is None:
+            view = self._session_field_views.get(key)
+        if view is None or not self.canvas.apply_view_state(view):
+            self.canvas.fit_to_window()
+
+    def field_views_dict(self) -> dict[str, dict[str, float]]:
+        """Return merged per-field canvas view states including current field."""
+        self._save_field_view()
+        merged: dict[str, dict[str, float]] = {
+            k: dict(v) for k, v in self._session_field_views.items()
+        }
+        for k, v in self._field_views.items():
+            merged[k] = dict(v)
+        return merged
     def refresh_field_exclusion(self) -> None:
         """Sync editor read-only state after toggling result.excluded."""
         result = self.current_result()
@@ -1045,6 +1099,7 @@ class ReviewEditor(QWidget):
 
     def fit_view(self) -> None:
         self.canvas.fit_to_window()
+        self._save_field_view()
         self.canvas.setFocus(Qt.OtherFocusReason)
         self.status.showMessage("Fit view (F)")
 
@@ -1053,6 +1108,7 @@ class ReviewEditor(QWidget):
         scene_center = self.canvas.mapToScene(viewport_center)
         self.canvas.resetTransform()
         self.canvas.centerOn(scene_center)
+        self._save_field_view()
         self.canvas.setFocus(Qt.OtherFocusReason)
         self.status.showMessage("Actual size 1:1 (Shift+F)")
 

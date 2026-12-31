@@ -1,5 +1,7 @@
 """Public headless API of Biocounter core."""
 
+from typing import Any
+
 from .association import (
     AssociationParams,
     associate,
@@ -309,3 +311,15 @@ __all__ = [
     "validate_dataset",
     "validate_image_shapes",
 ]
+
+
+def field_view_key(result: Any) -> str:
+    """Stable key for persisting per-field canvas view state."""
+    sample_id = str(getattr(result, "sample_id", "") or "").strip()
+    if sample_id:
+        return sample_id
+    condition = str(getattr(result, "condition", "") or "").strip()
+    field_label = str(getattr(result, "field_label", "") or "").strip()
+    if condition or field_label:
+        return f"{condition}::{field_label}"
+    return ""

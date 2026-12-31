@@ -476,6 +476,53 @@ class ContourCanvas(QGraphicsView):
         if self._pixmap_item is not None:
             self.fitInView(self._pixmap_item, Qt.KeepAspectRatio)
 
+    def view_state(self) -> Optional[dict[str, float]]:
+        """Return current absolute zoom scale and normalized pan center."""
+        if self._img_w <= 0 or self._img_h <= 0:
+            return None
+        scale = float(self.transform().m11())
+        if not math.isfinite(scale) or scale <= 0.0:
+            return None
+        scale = min(_MAX_ZOOM, max(_MIN_ZOOM, scale))
+        center = self._scene_view_center()
+        return {
+            "zoom": scale,
+            "cx": float(center.x()) / float(self._img_w),
+            "cy": float(center.y()) / float(self._img_h),
+        }
+
+    def apply_view_state(self, view: Optional[dict[str, float]]) -> bool:
+        """Apply a saved zoom and normalized pan center, clamped to padded rect."""
+        if not isinstance(view, dict) or self._img_w <= 0 or self._img_h <= 0:
+            return False
+        zoom_raw = view.get("zoom")
+        cx_raw = view.get("cx")
+        cy_raw = view.get("cy")
+        if not (
+            isinstance(zoom_raw, (int, float))
+            and not isinstance(zoom_raw, bool)
+            and isinstance(cx_raw, (int, float))
+            and not isinstance(cx_raw, bool)
+            and isinstance(cy_raw, (int, float))
+            and not isinstance(cy_raw, bool)
+        ):
+            return False
+        zoom = float(zoom_raw)
+        cx = float(cx_raw)
+        cy = float(cy_raw)
+        if not (math.isfinite(zoom) and math.isfinite(cx) and math.isfinite(cy)) or zoom <= 0.0:
+            return False
+        zoom = min(_MAX_ZOOM, max(_MIN_ZOOM, zoom))
+        rect = self._padded_scene_rect()
+        if self.sceneRect() != rect:
+            self.setSceneRect(rect)
+        sx = min(rect.right(), max(rect.left(), cx * float(self._img_w)))
+        sy = min(rect.bottom(), max(rect.top(), cy * float(self._img_h)))
+        self.resetTransform()
+        self.scale(zoom, zoom)
+        self.centerOn(QPointF(sx, sy))
+        return True
+
     def clear_image(self) -> None:
         if self._lasso_points is not None:
             self._lasso_points = None

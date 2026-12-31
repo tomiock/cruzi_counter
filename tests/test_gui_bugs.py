@@ -296,7 +296,7 @@ def test_save_session_failure_shows_dialog_and_preserves_path_and_dirty(
         QMessageBox, "critical", lambda *_args, **_kwargs: errors.append(_args[2])
     )
 
-    window._on_save_session()
+    window._on_save_session_as()
     assert errors, "manual save failure must show QMessageBox.critical"
     assert window._dirty is True
     assert window._session_path == original_path
