@@ -61,8 +61,7 @@ _CONTOUR_HALO_IMAGE_PX = 5.0
 _PARASITE_HALO_IMAGE_PX = 4.0
 _DEFAULT_LINK_ALPHA = 190
 _DEFAULT_NUCLEUS_UNINFECTED_ALPHA = 200
-_DEFAULT_NUCLEUS_INFECTED_1_ALPHA = 240
-_DEFAULT_NUCLEUS_INFECTED_2PLUS_ALPHA = 245
+_DEFAULT_NUCLEUS_INFECTED_ALPHA = 240
 _DEFAULT_UNCERTAIN_RING_ALPHA = 230
 _CLOSE_HIT_PX = 10.0
 _V_HOLD_MS = 150
@@ -1146,12 +1145,9 @@ class ContourCanvas(QGraphicsView):
             if ama_cnt == 0:
                 color = QColor(*style.nucleus_uninfected_color, _DEFAULT_NUCLEUS_UNINFECTED_ALPHA)
                 width = style.nucleus_uninfected_width
-            elif ama_cnt == 1:
-                color = QColor(*style.nucleus_infected_1_color, _DEFAULT_NUCLEUS_INFECTED_1_ALPHA)
-                width = style.nucleus_infected_1_width
             else:
-                color = QColor(*style.nucleus_infected_2plus_color, _DEFAULT_NUCLEUS_INFECTED_2PLUS_ALPHA)
-                width = style.nucleus_infected_2plus_width
+                color = QColor(*style.nucleus_infected_color, _DEFAULT_NUCLEUS_INFECTED_ALPHA)
+                width = style.nucleus_infected_width
             pen_style = Qt.SolidLine
             if is_border_out:
                 color = QColor(self._border_out_color)

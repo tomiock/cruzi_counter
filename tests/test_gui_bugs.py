@@ -784,7 +784,7 @@ def test_canvas_draw_detections_uses_palette_and_dashed_uncertain_ring(
         canvas._overlay_style,
         uncertain_ring_color=(1, 2, 3),
         label_infected_color=(4, 5, 6),
-        nucleus_infected_2plus_color=(7, 8, 9),
+        nucleus_infected_color=(7, 8, 9),
     )
     canvas.draw_detections(res, show_overlays=True, show_links=True, show_numbers=True)
     items = canvas._overlay_items
@@ -807,6 +807,64 @@ def test_canvas_draw_detections_uses_palette_and_dashed_uncertain_ring(
     ]
     assert len(rings) == 1
     assert rings[0].rect().width() == pytest.approx(22.0)
+
+
+def test_canvas_single_infected_ring_and_sidebar_infected_row(
+    window, tmp_path: Path, qapp
+):
+    host = _nuc(7, 50, 50)
+    a1 = _ama(1, 60, 50, assigned=7, manual=False)
+    a2 = _ama(2, 70, 50, assigned=7, manual=False)
+    canvas = window.editor.canvas
+    rings = []
+    results = {}
+    for count, parasites in ((1, [a1]), (2, [a1, a2])):
+        res = _make_result(
+            tmp_path,
+            name=f"ring_{count}",
+            nuclei=[host],
+            parasites=parasites,
+        )
+        res.recompute_association(make_config())
+        results[count] = res
+        canvas._overlay_style = replace(
+            canvas._overlay_style,
+            nucleus_infected_color=(7, 8, 9),
+            nucleus_infected_width=3.1,
+        )
+        canvas.draw_detections(
+            res, show_overlays=True, show_links=False, show_numbers=False
+        )
+        found = [
+            item
+            for item in canvas._overlay_items
+            if hasattr(item, "pen")
+            and hasattr(item, "polygon")
+            and tuple(item.pen().color().getRgb()[:3]) == (7, 8, 9)
+        ]
+        assert found, f"missing infected nucleus ring for count {count}"
+        rings.append(
+            (
+                tuple(found[0].pen().color().getRgb()[:3]),
+                float(found[0].pen().widthF()),
+            )
+        )
+    assert rings[0] == rings[1]
+    assert rings[0][1] == pytest.approx(3.1)
+
+    sess = SessionData(
+        root_dir=str(tmp_path),
+        config=make_config(),
+        results=[results[1]],
+    )
+    window._load_session_object(sess, dirty=False)
+    qapp.processEvents()
+    assert window.lbl_inf.text() == "1"
+    assert not hasattr(window, "lbl_1ama")
+    assert not hasattr(window, "lbl_2ama")
+    banner = window.lbl_stats_banner.text()
+    assert "1ama" not in banner and "2+" not in banner
+    assert "Inf: 1" in banner
 
 
 # ---------------------------------------------------------------------------

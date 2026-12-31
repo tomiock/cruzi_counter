@@ -27,12 +27,9 @@ LINK_WIDTH: float = 1.3
 NUCLEUS_UNINFECTED_COLOR: RGB = (90, 175, 255)
 NUCLEUS_UNINFECTED_ALPHA: int = 200
 NUCLEUS_UNINFECTED_WIDTH: float = 1.4
-NUCLEUS_INFECTED_1_COLOR: RGB = (255, 65, 65)
-NUCLEUS_INFECTED_1_ALPHA: int = 240
-NUCLEUS_INFECTED_1_WIDTH: float = 2.4
-NUCLEUS_INFECTED_2PLUS_COLOR: RGB = (255, 45, 165)
-NUCLEUS_INFECTED_2PLUS_ALPHA: int = 245
-NUCLEUS_INFECTED_2PLUS_WIDTH: float = 2.8
+NUCLEUS_INFECTED_COLOR: RGB = (255, 65, 65)
+NUCLEUS_INFECTED_ALPHA: int = 240
+NUCLEUS_INFECTED_WIDTH: float = 2.4
 NUCLEUS_RING_GAP: float = 4.0
 NUCLEUS_MIN_RADIUS: float = 12.0
 
@@ -98,8 +95,7 @@ def format_hud(stats: object) -> str:
     """Render the compact overlay HUD banner text."""
     return (
         f"Cells: {stats.n_cells_total} | Inf: {stats.n_cells_infected} "
-        f"({stats.pct_infected:.1f}%) "
-        f"[1ama:{stats.n_cells_1_ama}, 2+:{stats.n_cells_2plus_ama}] | "
+        f"({stats.pct_infected:.1f}%) | "
         f"Amas: {stats.n_amas} | Tripos: {stats.n_tripos}"
     )
 
@@ -109,10 +105,8 @@ TCRUZI_OVERLAY_STYLE = OverlayStyle(
     link_width=LINK_WIDTH,
     nucleus_uninfected_color=NUCLEUS_UNINFECTED_COLOR,
     nucleus_uninfected_width=NUCLEUS_UNINFECTED_WIDTH,
-    nucleus_infected_1_color=NUCLEUS_INFECTED_1_COLOR,
-    nucleus_infected_1_width=NUCLEUS_INFECTED_1_WIDTH,
-    nucleus_infected_2plus_color=NUCLEUS_INFECTED_2PLUS_COLOR,
-    nucleus_infected_2plus_width=NUCLEUS_INFECTED_2PLUS_WIDTH,
+    nucleus_infected_color=NUCLEUS_INFECTED_COLOR,
+    nucleus_infected_width=NUCLEUS_INFECTED_WIDTH,
     nucleus_ring_gap=NUCLEUS_RING_GAP,
     nucleus_min_radius=NUCLEUS_MIN_RADIUS,
     nucleus_label_offset=NUCLEUS_LABEL_OFFSET,
@@ -358,8 +352,7 @@ TCRUZI_SIDEBAR_LABELS: MappingProxyType[str, str] = MappingProxyType(
         "targets_total": "Total (amas+tripos):",
         "uncertain": "Uncertain (dashed white):",
         "hosts_uninfected": "Uninfected:",
-        "hosts_1": "With 1 ama:",
-        "hosts_2plus": "With 2 or more ama:",
+        "hosts_infected": "Infected:",
         "hosts_total": "Total Cells:",
         "pct_infected": "% Infected:",
         "load": "Amas / Inf. Cell:",
@@ -406,15 +399,9 @@ TCRUZI_STATS_ROWS: tuple[UiStatRow, ...] = (
         group=TCRUZI_SIDEBAR_LABELS["hosts_group"],
     ),
     UiStatRow(
-        attr="lbl_1ama",
-        label=TCRUZI_SIDEBAR_LABELS["hosts_1"],
-        count_id="n_cells_1_ama",
-        group=TCRUZI_SIDEBAR_LABELS["hosts_group"],
-    ),
-    UiStatRow(
-        attr="lbl_2ama",
-        label=TCRUZI_SIDEBAR_LABELS["hosts_2plus"],
-        count_id="n_cells_2plus_ama",
+        attr="lbl_inf",
+        label=TCRUZI_SIDEBAR_LABELS["hosts_infected"],
+        count_id="n_cells_infected",
         group=TCRUZI_SIDEBAR_LABELS["hosts_group"],
     ),
     UiStatRow(

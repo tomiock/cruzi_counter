@@ -43,6 +43,7 @@ from biocounter.profiles.tcruzi.ui import (
     LABEL_UNINFECTED_COLOR,
     TCRUZI_OVERLAY_LABELS,
     TCRUZI_OVERLAY_STYLE,
+    format_hud,
     format_nucleus_label,
     should_show_uncertain_ring,
 )
@@ -466,10 +467,13 @@ def _sample_white_ring(canvas: np.ndarray, cx: int, cy: int, r: int = 11) -> lis
 
 
 def test_palette_contract_and_helpers():
-    # Shared style spec covers uninfected, 1 ama, 2+ ama, amastigote, tripo, extracellular, uncertain.
+    # Shared style spec covers uninfected, infected, amastigote, tripo, extracellular, uncertain.
     assert palette.NUCLEUS_UNINFECTED_COLOR == (90, 175, 255)
-    assert palette.NUCLEUS_INFECTED_1_COLOR == (255, 65, 65)
-    assert palette.NUCLEUS_INFECTED_2PLUS_COLOR == (255, 45, 165)
+    assert palette.NUCLEUS_INFECTED_COLOR == (255, 65, 65)
+    assert palette.NUCLEUS_INFECTED_ALPHA == 240
+    assert palette.NUCLEUS_INFECTED_WIDTH == pytest.approx(2.4)
+    assert not hasattr(palette, "NUCLEUS_INFECTED_1_COLOR")
+    assert not hasattr(palette, "NUCLEUS_INFECTED_2PLUS_COLOR")
     assert palette.AMASTIGOTE_COLOR == (255, 55, 55)
     assert palette.AMASTIGOTE_RADIUS == pytest.approx(5.5)
     assert palette.TRYPOMASTIGOTE_COLOR == (255, 230, 0)
@@ -494,6 +498,91 @@ def test_palette_contract_and_helpers():
     p.manual = False
     p.uncertain = False
     assert should_show_uncertain_ring(p) is False
+
+
+def test_overlay_uses_single_infected_ring_for_one_and_many():
+    from dataclasses import fields
+    from biocounter.core.overlay import OverlayStyle
+
+    style_fields = {field.name for field in fields(OverlayStyle)}
+    assert "nucleus_infected_color" in style_fields
+    assert "nucleus_infected_width" in style_fields
+    assert not any(
+        name.startswith(("nucleus_infected_1", "nucleus_infected_2plus"))
+        for name in style_fields
+    )
+
+    from dataclasses import replace
+
+    base = np.zeros((80, 100, 3), dtype=np.uint8)
+    host = make_host(1, 50.0, 40.0, 1256, 20.0, 0.95, 180.0)
+    style = replace(TCRUZI_OVERLAY_STYLE, nucleus_uninfected_width=3.0)
+    infected = []
+    for count in (1, 2):
+        stats = compute_stats([host], [])
+        stats.per_host_counts[1] = count
+        infected.append(
+            render_overlay(
+                base,
+                [host],
+                [],
+                stats,
+                style=style,
+                labels=TCRUZI_OVERLAY_LABELS,
+                show_links=False,
+                show_numbers=False,
+                show_hud=False,
+            )
+        )
+    assert np.array_equal(infected[0], infected[1])
+    infected_rgb = np.array(style.nucleus_infected_color, dtype=np.uint8)
+    assert np.any(np.all(infected[0] == infected_rgb, axis=-1))
+
+    stats0 = compute_stats([host], [])
+    uninfected = render_overlay(
+        base,
+        [host],
+        [],
+        stats0,
+        style=style,
+        labels=TCRUZI_OVERLAY_LABELS,
+        show_links=False,
+        show_numbers=False,
+        show_hud=False,
+    )
+    uninfected_rgb = np.array(style.nucleus_uninfected_color, dtype=np.uint8)
+    assert style.nucleus_uninfected_color == (90, 175, 255)
+    assert np.any(np.all(uninfected == uninfected_rgb, axis=-1))
+    assert not np.array_equal(uninfected, infected[0])
+
+
+def test_hud_and_sidebar_use_single_infected_count():
+    from types import SimpleNamespace
+
+    stats = SimpleNamespace(
+        n_cells_total=10,
+        n_cells_infected=4,
+        pct_infected=40.0,
+        n_amas=7,
+        n_tripos=2,
+        n_cells_1_ama=3,
+        n_cells_2plus_ama=1,
+    )
+    hud = format_hud(stats)
+    assert hud == "Cells: 10 | Inf: 4 (40.0%) | Amas: 7 | Tripos: 2"
+    assert "1ama" not in hud and "2+" not in hud
+
+    labels = palette.TCRUZI_SIDEBAR_LABELS
+    assert labels["hosts_infected"] == "Infected:"
+    assert "hosts_1" not in labels and "hosts_2plus" not in labels
+    rows = palette.TCRUZI_STATS_ROWS
+    attrs = [row.attr for row in rows]
+    assert "lbl_inf" in attrs
+    assert "lbl_1ama" not in attrs and "lbl_2ama" not in attrs
+    assert attrs.index("lbl_uninf") < attrs.index("lbl_inf") < attrs.index("lbl_cel_tot")
+    infected_row = next(row for row in rows if row.attr == "lbl_inf")
+    assert infected_row.count_id == "n_cells_infected"
+    assert infected_row.label == "Infected:"
 
 
 def test_overlay_uncertain_ring_is_dashed_and_skips_manual():

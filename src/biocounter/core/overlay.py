@@ -42,10 +42,8 @@ class OverlayStyle:
     link_width: float
     nucleus_uninfected_color: RGB
     nucleus_uninfected_width: float
-    nucleus_infected_1_color: RGB
-    nucleus_infected_1_width: float
-    nucleus_infected_2plus_color: RGB
-    nucleus_infected_2plus_width: float
+    nucleus_infected_color: RGB
+    nucleus_infected_width: float
     nucleus_ring_gap: float
     nucleus_min_radius: float
     nucleus_label_offset: tuple[int, int]
@@ -290,18 +288,12 @@ def render_overlay(
         count = stats.per_host_counts.get(host.id, 0)
 
         if count > 0:
-            if count == 1:
-                ring_color = style.nucleus_infected_1_color
-                ring_width = style.nucleus_infected_1_width
-            else:
-                ring_color = style.nucleus_infected_2plus_color
-                ring_width = style.nucleus_infected_2plus_width
             cv2.circle(
                 canvas,
                 (cx, cy),
                 radius + int(round(style.nucleus_ring_gap)),
-                ring_color,
-                thickness=_px(ring_width),
+                style.nucleus_infected_color,
+                thickness=_px(style.nucleus_infected_width),
                 lineType=cv2.LINE_AA,
             )
         else:
