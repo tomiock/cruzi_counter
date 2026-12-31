@@ -685,3 +685,47 @@ def test_legacy_target_class_ids_migrate_to_amastigote_flags() -> None:
     assert by_id[5].class_id == "amastigote"
     assert by_id[5].flagellated is False
     assert loaded.stats.n_tripos == 1
+
+
+def test_v4_v5_class_id_migration_and_flag_validation() -> None:
+    raw = session_to_dict(_build_v4_session()[0], TCRUZI_PROFILE)
+    raw["version"] = 5
+    result_payload = raw["results"][0]["result"]
+    targets = result_payload["targets"]
+    flag_target = targets[0]
+    flag_target["class_id"] = "trypomastigote"
+    flag_target.pop("flagellated", None)
+    flag_target["host_id"] = 1
+    extra_target = targets[2]
+    extra_target["class_id"] = "extracellular"
+    extra_target.pop("flagellated", None)
+    extra_target["host_id"] = 1
+    loaded = session_from_dict(raw, TCRUZI_PROFILE).results[0]
+    by_id = {int(p.id): p for p in loaded.targets}
+    assert by_id[1].class_id == "amastigote"
+    assert by_id[1].flagellated is True
+    assert by_id[1].host_id is None
+    assert by_id[3].class_id == "amastigote"
+    assert by_id[3].flagellated is False
+
+    # An explicit flag with a stale owner is cleared during normalization.
+    hostless_raw = copy.deepcopy(raw)
+    hostless_raw["version"] = 4
+    hostless_target = hostless_raw["results"][0]["result"]["targets"][3]
+    hostless_target["class_id"] = "amastigote"
+    hostless_target["flagellated"] = True
+    hostless_target["host_id"] = 1
+    loaded_v4 = session_from_dict(hostless_raw, TCRUZI_PROFILE).results[0]
+    assert {int(p.id): p for p in loaded_v4.targets}[4].host_id is None
+
+    # Malformed flags and malformed targets are rejected, not silently coerced.
+    invalid_flag = copy.deepcopy(raw)
+    invalid_flag["results"][0]["result"]["targets"][0]["flagellated"] = "yes"
+    with pytest.raises(ValueError, match="flagellated.*boolean"):
+        session_from_dict(invalid_flag, TCRUZI_PROFILE)
+    malformed_targets = copy.deepcopy(raw)
+    result_payload = malformed_targets["results"][0]["result"]
+    result_payload["parasites"] = result_payload["targets"]
+    result_payload["targets"] = "not-a-list"
+    with pytest.raises(ValueError):
+        session_from_dict(malformed_targets, TCRUZI_PROFILE)

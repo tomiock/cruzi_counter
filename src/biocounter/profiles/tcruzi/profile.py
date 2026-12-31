@@ -142,6 +142,10 @@ class TcruziProfile:
         if not isinstance(target, dict):
             return target
         normalized = dict(target)
+        if "flagellated" in normalized and not isinstance(
+            normalized["flagellated"], bool
+        ):
+            raise ValueError("Target 'flagellated' must be a boolean")
         kind_key = "kind" if "kind" in normalized else "class_id"
         kind = normalized.get(kind_key)
         if kind == "trypomastigote":
@@ -151,8 +155,9 @@ class TcruziProfile:
             normalized[kind_key] = "amastigote"
             normalized["flagellated"] = False
         if normalized.get("flagellated") is True:
-            normalized["assigned_cell_id"] = None
-            normalized["host_id"] = None
+            for owner_key in ("assigned_cell_id", "host_id"):
+                if owner_key in normalized:
+                    normalized[owner_key] = None
         return normalized
 
 

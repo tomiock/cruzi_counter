@@ -190,15 +190,18 @@ def _parse_session_payload(
             normalizer = getattr(profile, "normalize_target_payload", None)
             if callable(normalizer) and isinstance(result_payload, Mapping):
                 result_payload = dict(result_payload)
-                targets_raw = result_payload.get("targets")
-                if not isinstance(targets_raw, list):
-                    targets_raw = result_payload.get("parasites")
-                if isinstance(targets_raw, list):
-                    normalized = [normalizer(t) for t in targets_raw]
-                    if "targets" in result_payload:
-                        result_payload["targets"] = normalized
-                    elif "parasites" in result_payload:
-                        result_payload["parasites"] = normalized
+                target_key: Optional[str] = None
+                if isinstance(result_payload.get("targets"), list):
+                    target_key = "targets"
+                elif "targets" not in result_payload and isinstance(
+                    result_payload.get("parasites"), list
+                ):
+                    target_key = "parasites"
+                if target_key is not None:
+                    result_payload[target_key] = [
+                        normalizer(target)
+                        for target in result_payload[target_key]
+                    ]
             result = result_from_dict(
                 result_payload, profile, fallback_config=config
             )
@@ -246,7 +249,7 @@ def _parse_errors(raw: Any) -> list[tuple[str, str]]:
 
 
 def session_from_dict(payload: Any, profile: Any) -> SessionData:
-    """Parse a persisted session payload (v5, v4, or legacy via profile adapters)."""
+    """Parse a persisted payload (v6, v5, v4, or legacy via profile adapters)."""
     if not isinstance(payload, Mapping):
         raise ValueError(
             f"Session file must contain a JSON object, got {type(payload).__name__}"
