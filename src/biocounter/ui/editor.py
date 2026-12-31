@@ -1521,8 +1521,15 @@ class ReviewEditor(QWidget):
                         if obj.assigned_cell_id is not None
                         else "unowned"
                     )
+                    control_key = (
+                        self._ui.target_control_key(obj)
+                        if self._ui.target_control_key is not None
+                        else str(getattr(obj, "class_id", None) or getattr(obj, "kind", ""))
+                    )
+                    class_style = self._ui.classes.get(control_key)
+                    kind_label = class_style.label if class_style is not None else control_key
                     text = (
-                        f"{self._ui.target_label} #{target} · {obj.kind} · {owner}"
+                        f"{self._ui.target_label} #{target} · {kind_label} · {owner}"
                     )
             if flags:
                 text += "\n" + " · ".join(flags)

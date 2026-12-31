@@ -370,6 +370,11 @@ class ReviewState(MergeMixin):
         spec = self._class_spec(class_id)
         return bool(spec is not None and spec.assignable_to_host)
 
+    def _is_host_assignable(self, target: TargetObject) -> bool:
+        if bool(getattr(target, "flagellated", False)):
+            return False
+        return self._is_assignable(target.class_id)
+
     def _manual_assignment_class(self, class_id: Optional[str]) -> Optional[str]:
         spec = self._class_spec(class_id)
         if spec is None:
@@ -467,6 +472,7 @@ class ReviewState(MergeMixin):
                 int(p.id)
                 for p in targets
                 if p.class_id in assignable
+                and not bool(getattr(p, "flagellated", False))
                 and p.manual
                 and p.host_id is not None
             },
@@ -1248,6 +1254,9 @@ class ReviewState(MergeMixin):
         return True
 
     def _add_parasite(self, result: Any, kind: str, payload: Any) -> bool:
+        base_class_id, flagellated = self._resolve_manual_kind(kind)
+        if self._class_spec(base_class_id) is None:
+            raise ValueError(f"Unknown target class: {kind}")
         x, y = _normalize_point(payload)
         parasite_id = self._new_parasite_id(result)
         parasite = TargetObject(
@@ -1259,7 +1268,8 @@ class ReviewState(MergeMixin):
                 solidity=1.0,
                 peak_intensity=0.0,
             ),
-            class_id=kind,
+            class_id=base_class_id,
+            flagellated=flagellated,
             measurements={"tail_length": 0.0, "aspect_ratio": 1.0},
             manual=True,
         )
@@ -1357,16 +1367,28 @@ class ReviewState(MergeMixin):
         self.moved_targets.add(parasite_id)
         return True
 
+    def _resolve_manual_kind(self, kind_id: str) -> tuple[str, bool]:
+        resolver = _policy_hook(self.profile, "resolve_manual_kind")
+        if resolver is not None:
+            resolved = resolver(kind_id)
+            if not isinstance(resolved, tuple) or len(resolved) != 2:
+                raise ValueError(f"Unknown target class: {kind_id}")
+            base_id, flagellated = resolved
+            return str(base_id), bool(flagellated)
+        return kind_id, False
+
     def _reclassify(
         self, result: Any, selection: Any, class_id: str
     ) -> bool:
-        spec = self._class_spec(class_id)
+        base_class_id, flagellated = self._resolve_manual_kind(class_id)
+        spec = self._class_spec(base_class_id)
         if spec is None:
             raise ValueError(f"Unknown target class: {class_id}")
         _, target_id, target = self._require_selection(result, selection, "target")
         self._ensure_target_editable(target, "reclassifying it")
         before = (
             target.class_id,
+            bool(target.flagellated),
             bool(target.manual),
             target.host_id,
             target.count_state,
@@ -1376,8 +1398,9 @@ class ReviewState(MergeMixin):
             target_id in self.explicit_owner_targets,
             target_id in self.manual_kind_targets,
         )
-        if not spec.assignable_to_host:
-            target.class_id = class_id
+        if flagellated or not spec.assignable_to_host:
+            target.class_id = base_class_id
+            target.flagellated = bool(flagellated)
             target.host_id = None
             self.unassigned_targets.discard(target_id)
             self.explicit_owner_targets.discard(target_id)
@@ -1385,7 +1408,8 @@ class ReviewState(MergeMixin):
             target.manual = True
         else:
             had_manual = bool(target.manual)
-            target.class_id = class_id
+            target.class_id = base_class_id
+            target.flagellated = False
             self.unassigned_targets.discard(target_id)
             if target.host_id is not None:
                 valid_owners = {int(n.id) for n in result.hosts}
@@ -1400,6 +1424,7 @@ class ReviewState(MergeMixin):
         target.uncertainty_reason = None
         after = (
             target.class_id,
+            bool(target.flagellated),
             bool(target.manual),
             target.host_id,
             target.count_state,
@@ -1417,7 +1442,7 @@ class ReviewState(MergeMixin):
         )
         self._ensure_parasite_editable(parasite, "assigning it")
         assignment_class = self._manual_assignment_class(parasite.class_id)
-        if assignment_class is None:
+        if assignment_class is None or parasite.flagellated:
             raise ValueError("Only host-assignable targets can be assigned.")
         owner_id = _owner_id(payload)
         if owner_id < 0:
@@ -1466,7 +1491,7 @@ class ReviewState(MergeMixin):
             result, selection, "parasite"
         )
         self._ensure_parasite_editable(parasite, "unassigning it")
-        if not self._is_assignable(parasite.class_id):
+        if not self._is_assignable(parasite.class_id) or parasite.flagellated:
             raise ValueError("Only host-assignable targets can be unassigned.")
         changed = (
             parasite.host_id is not None
@@ -1766,6 +1791,10 @@ class ReviewState(MergeMixin):
             if parasite_id in self.discarded_targets:
                 set_excluded_manual(parasite)
                 continue
+            if bool(getattr(parasite, "flagellated", False)):
+                parasite.host_id = None
+                set_normal(parasite)
+                continue
             if not self._is_assignable(parasite.class_id):
                 set_normal(parasite)
                 continue
@@ -1869,7 +1898,7 @@ class ReviewState(MergeMixin):
             if parasite.count_state == "excluded_manual":
                 continue
             owner = parasite.host_id
-            if self._is_assignable(parasite.class_id):
+            if self._is_host_assignable(parasite):
                 if owner in self.excluded_hosts:
                     continue
                 if parasite.count_state == "unassigned_manual" and owner is not None:
@@ -1892,7 +1921,7 @@ class ReviewState(MergeMixin):
             per_host: dict[int, int] = {}
             included = 0
             for parasite in shadow_parasites:
-                if self._is_assignable(parasite.class_id) and parasite.host_id is not None:
+                if self._is_host_assignable(parasite) and parasite.host_id is not None:
                     included += 1
                     per_host[int(parasite.host_id)] = (
                         per_host.get(int(parasite.host_id), 0) + 1
@@ -2048,6 +2077,7 @@ class ReviewState(MergeMixin):
             int(p.id)
             for p in active_parasites
             if bool(p.manual)
+            and not bool(p.flagellated)
             and p.host_id is not None
             and int(p.id) not in self.unassigned_targets
         }
@@ -2055,12 +2085,12 @@ class ReviewState(MergeMixin):
         explicit_unassigned = {
             int(p.id)
             for p in active_parasites
-            if self._is_assignable(p.class_id) and int(p.id) in self.unassigned_targets
+            if self._is_host_assignable(p) and int(p.id) in self.unassigned_targets
         }
         locked_unassigned = {
             int(p.id)
             for p in active_parasites
-            if self._is_assignable(p.class_id)
+            if self._is_host_assignable(p)
             and p.host_id is None
             and int(p.id) in locked_targets
         }
@@ -2130,6 +2160,7 @@ class ReviewState(MergeMixin):
             )
         ]
         manual_after_redirection: dict[int, bool] = {}
+        redirected_unassigned: dict[int, tuple[str, bool, Optional[float]]] = {}
         if stolen:
             unlocked_hosts = [
                 copy.deepcopy(n)
@@ -2163,7 +2194,14 @@ class ReviewState(MergeMixin):
                 shape=shape,
             )
             for work in stolen:
-                manual_after_redirection[int(work.id)] = bool(work.manual)
+                work_id = int(work.id)
+                manual_after_redirection[work_id] = bool(work.manual)
+                if work.host_id is None:
+                    redirected_unassigned[work_id] = (
+                        str(work.class_id or ""),
+                        bool(work.flagellated),
+                        work.distance_to_host,
+                    )
                 # Preserve the redirected owner/kind on the final full pass.
                 work.manual = True
             assoc = self._associate(
@@ -2176,6 +2214,16 @@ class ReviewState(MergeMixin):
                 shape=shape,
             )
             diag = assoc.diagnostics
+            for work in work_parasites:
+                redirect = redirected_unassigned.get(int(work.id))
+                if redirect is None:
+                    continue
+                class_id, flagellated, distance = redirect
+                work.class_id = class_id
+                work.flagellated = flagellated
+                work.host_id = None
+                work.distance_to_host = distance
+                work.manual = True
 
         # Locked membership is closed: restore any member that production
         # association dropped or redirected (for example after R_mem changes).
@@ -2183,6 +2231,7 @@ class ReviewState(MergeMixin):
             original = orig_parasites[int(work.id)]
             if original.host_id in locked_hosts:
                 work.class_id = original.class_id
+                work.flagellated = bool(original.flagellated)
                 work.host_id = original.host_id
                 work.manual = True
 
@@ -2194,7 +2243,8 @@ class ReviewState(MergeMixin):
                 continue
             original = orig_parasites[parasite_id]
             work.class_id = original.class_id
-            if not self._is_assignable(original.class_id):
+            work.flagellated = bool(original.flagellated)
+            if work.flagellated or not self._is_assignable(original.class_id):
                 work.host_id = None
 
         # Derived border fields mirror production association, but locked
@@ -2290,6 +2340,7 @@ class ReviewState(MergeMixin):
             if work is None:
                 continue
             parasite.class_id = work.class_id
+            parasite.flagellated = bool(work.flagellated)
             parasite.host_id = work.host_id
             parasite.distance_to_host = work.distance_to_host
             if parasite_id in manual_after_redirection:

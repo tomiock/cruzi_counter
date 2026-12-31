@@ -144,6 +144,9 @@ class UiMetadata:
     # Target classes that may be used as the source of a manual host
     # assignment (the Assign action may convert them to a host class).
     manual_assign_classes: tuple[str, ...] = ()
+    # Optional profile-owned mapping from a target object to the manual UI
+    # control key used for radial actions, hit radius and selection text.
+    target_control_key: Optional[Callable[[Any], str]] = None
     canvas_palette: UiCanvasPalette = field(default_factory=UiCanvasPalette)
     radial: UiRadialSpec = field(default_factory=UiRadialSpec)
     tool_labels: Mapping[str, UiToolLabel] = field(default_factory=dict)

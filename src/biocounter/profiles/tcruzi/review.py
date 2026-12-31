@@ -58,6 +58,14 @@ class TcruziReviewPolicy:
     policy_id = "tcruzi.review_policy.v1"
 
     # ------------------------------------------------------------ command compat
+    def resolve_manual_kind(self, kind_id: str) -> tuple[str, bool]:
+        """Map a manual UI control kind to (base class id, flagellated)."""
+        if kind_id == "amastigote":
+            return "amastigote", False
+        if kind_id == "trypomastigote":
+            return "amastigote", True
+        raise ValueError(f"Unknown target class: {kind_id}")
+
     def normalize_command(self, command: str) -> str:
         if command in _LEGACY_COMMANDS:
             return _LEGACY_COMMANDS[command]

@@ -42,9 +42,9 @@ def _params(config: ConfigValues | None = None) -> AssociationParams:
         border_max_radius=cfg.get_float("border_blocker_max_radius_px"),
         require_near_host=cfg.get_bool("require_near_nucleus_for_infection"),
         assigned_class="amastigote",
-        unassigned_class="extracellular",
-        skip_classes=("trypomastigote",),
-        manual_unassign_classes=("extracellular",),
+        unassigned_class="amastigote",
+        skip_classes=(),
+        manual_unassign_classes=(),
         fallback_warning=BORDER_FALLBACK_WARNING,
         uncertain_reason=BORDER_UNCERTAIN_REASON,
         fallback_mode="geometric_2px_no_reference",
@@ -89,7 +89,9 @@ def compute_stats(
     n_tripos = 0
     n_extra = 0
     for target in targets:
-        if target.class_id == "amastigote":
+        if target.flagellated:
+            n_tripos += 1
+        elif target.class_id == "amastigote":
             if target.count_state == "excluded_border":
                 continue
             if target.host_id in per_host:
@@ -99,8 +101,6 @@ def compute_stats(
                 continue
             else:
                 n_extra += 1
-        elif target.class_id == "trypomastigote":
-            n_tripos += 1
         else:
             n_extra += 1
 

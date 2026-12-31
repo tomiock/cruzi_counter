@@ -80,6 +80,20 @@ def should_show_uncertain_ring(parasite: object) -> bool:
     )
 
 
+def target_control_key(parasite: object) -> str:
+    """Map a target to its manual UI control kind (flagellated or base)."""
+    return "trypomastigote" if bool(getattr(parasite, "flagellated", False)) else "amastigote"
+
+
+def target_visual_key(parasite: object) -> str:
+    """Map a target to its overlay visual class (resolved per field)."""
+    if bool(getattr(parasite, "flagellated", False)):
+        return "trypomastigote"
+    if getattr(parasite, "host_id", None) is None:
+        return "extracellular"
+    return str(getattr(parasite, "class_id", None) or "amastigote")
+
+
 def format_hud(stats: object) -> str:
     """Render the compact overlay HUD banner text."""
     return (
@@ -138,6 +152,7 @@ TCRUZI_OVERLAY_STYLE = OverlayStyle(
     uncertain_ring_radius=UNCERTAIN_RING_RADIUS,
     uncertain_ring_segments=UNCERTAIN_RING_SEGMENTS,
     uncertain_ring_gap_fraction=UNCERTAIN_RING_GAP_FRACTION,
+    target_visual_key=target_visual_key,
 )
 
 TCRUZI_OVERLAY_LABELS = OverlayLabels(
@@ -252,17 +267,15 @@ RADIAL_HOVER_SHORTCUTS: MappingProxyType[str, str] = MappingProxyType(
         "delete": "Del",
         "add_amastigote": "4",
         "add_trypomastigote": "5",
-        "add_extracellular": "6",
         "reclassify_amastigote": "4",
         "reclassify_trypomastigote": "5",
-        "reclassify_extracellular": "6",
     }
 )
 
 TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
     {
         "amastigote": UiClassStyle(
-            label="amastigote",
+            label="Amastigote (sin flagelo)",
             plural="amastigotes",
             short_label="A",
             color=AMASTIGOTE_COLOR,
@@ -274,7 +287,7 @@ TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
             ring_slot=RADIAL_RING_SLOTS["amastigote"],
         ),
         "trypomastigote": UiClassStyle(
-            label="trypomastigote",
+            label="Trypomastigote (con flagelo)",
             plural="trypomastigotes",
             short_label="T",
             color=TRYPOMASTIGOTE_COLOR,
@@ -284,18 +297,6 @@ TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
             add_label="Mark trypomastigote (5)",
             add_hint="Click empty to add; click another kind to replace it.",
             ring_slot=RADIAL_RING_SLOTS["trypomastigote"],
-        ),
-        "extracellular": UiClassStyle(
-            label="extracellular",
-            plural="extracellular",
-            short_label="E",
-            color=EXTRACELLULAR_COLOR,
-            hit_radius=PARASITE_HIT_RADII["extracellular"],
-            glyph=RADIAL_GLYPHS["extracellular"],
-            add_shortcut="6",
-            add_label="Mark extracellular (6)",
-            add_hint="Click empty to add; click another kind to replace it.",
-            ring_slot=RADIAL_RING_SLOTS["extracellular"],
         ),
     }
 )
@@ -313,10 +314,6 @@ TCRUZI_TOOL_LABELS: MappingProxyType[str, UiToolLabel] = MappingProxyType(
         ),
         "add_trypomastigote": UiToolLabel(
             "Mark trypomastigote (5)",
-            "Click empty to add; click another kind to replace it.",
-        ),
-        "add_extracellular": UiToolLabel(
-            "Mark extracellular (6)",
             "Click empty to add; click another kind to replace it.",
         ),
         "draw_territory": UiToolLabel(
@@ -501,7 +498,7 @@ UI_METADATA = UiMetadata(
         }
     ),
     classes=TCRUZI_CLASS_UI,
-    manual_assign_classes=("amastigote", "extracellular"),
+    manual_assign_classes=("amastigote",),
     canvas_palette=TCRUZI_CANVAS_PALETTE,
     radial=UiRadialSpec(
         glyphs=RADIAL_GLYPHS,
@@ -540,4 +537,5 @@ UI_METADATA = UiMetadata(
     uncertain_hit_radius=UNCERTAIN_HIT_RADIUS,
     format_list_row=format_list_row,
     format_list_tooltip=format_list_tooltip,
+    target_control_key=target_control_key,
 )

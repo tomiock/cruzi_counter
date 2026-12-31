@@ -357,7 +357,8 @@ def test_apply_redetection_fresh_data_preserves_locks_edits_and_undo():
     assert state.locked_hosts == {1}
     assert any(n.id not in {1} for n in field.hosts)
     original = next(p for p in field.targets if p.id == 1)
-    assert original.kind == "trypomastigote"
+    assert original.kind == "amastigote"
+    assert original.flagellated is True
     assert len(field.targets) >= 2
     assert service.can_undo(field) is True
 
@@ -369,7 +370,8 @@ def test_apply_redetection_fresh_data_preserves_locks_edits_and_undo():
     assert field.review_state.pending_edits == pending_before
     assert field.review_state.locked_hosts == {1}
     restored = next(p for p in field.targets if p.id == 1)
-    assert restored.kind == "trypomastigote"
+    assert restored.kind == "amastigote"
+    assert restored.flagellated is True
 
 
 # --------------------------------------------------------------- contour

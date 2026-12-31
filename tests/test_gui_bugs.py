@@ -566,7 +566,8 @@ def test_contour_edit_recomputes_association_and_coalesces_undo(
     assert window.editor.recalculate() is True
     # Moving the rightmost contour vertex shrinks the effective nucleus radius,
     # so the parasite at distance 47 px leaves the scaled cytoplasmic reach.
-    assert res.parasites[0].kind == "extracellular"
+    assert res.parasites[0].kind == "amastigote"
+    assert not res.parasites[0].flagellated
     assert res.parasites[0].assigned_cell_id is None
     assert res.stats.n_amas == 0 and res.stats.n_extracellular == 1
     assert window.lbl_amas.text() == "0"
@@ -986,7 +987,7 @@ def test_export_uses_deep_snapshot_and_cleans_up_worker(
     worker = window._worker
     assert isinstance(worker, ExcelExportWorker)
     res.parasites.append(_ama(2, 60, 50, assigned=1, manual=False))
-    res.parasites[0].kind = "extracellular"
+    res.parasites[0].assigned_cell_id = None
     release.set()
     assert worker.wait(5000)
     _drain_events(qapp)
@@ -1122,9 +1123,9 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
         image_shape=(200, 200),
     )
     res.recompute_association(make_config())
-    assert p.kind == "extracellular"
+    assert p.kind == "amastigote" and not p.flagellated
     assert p.assigned_cell_id is None
-    assert p.count_state is None
+    assert p.count_state == "unassigned_manual"
     assert res.stats.n_extracellular == 1
 
     sess_path = tmp_path / "border_session.json"
@@ -1139,9 +1140,9 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     assert lres.border_nuclei[0].id == -1
     assert lres.border_nuclei[0].touches_border is True
     lres.recompute_association(make_config())
-    assert lres.parasites[0].kind == "extracellular"
+    assert lres.parasites[0].kind == "amastigote" and not lres.parasites[0].flagellated
     assert lres.parasites[0].assigned_cell_id is None
-    assert lres.parasites[0].count_state is None
+    assert lres.parasites[0].count_state == "unassigned_manual"
     assert lres.stats.n_extracellular == 1
     assert lres.nuclei_labels is not None
     assert np.any(lres.nuclei_labels == -1)
@@ -1164,9 +1165,9 @@ def test_gui_border_nuclei_survive_session_roundtrip_and_undo(
     assert lres.border_nuclei[0].touches_border is True
     window._on_relink_current()
     lp = lres.parasites[0]
-    assert lp.kind == "extracellular"
+    assert lp.kind == "amastigote" and not lp.flagellated
     assert lp.assigned_cell_id is None
-    assert lp.count_state is None
+    assert lp.count_state == "unassigned_manual"
     assert lres.stats.n_extracellular == 1
     assert lres.nuclei_labels is not None
     assert np.any(lres.nuclei_labels == -1)
@@ -1312,7 +1313,7 @@ def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
         tmp_path, nuclei=[existing], parasites=[parasite], image_shape=shape
     )
     res.recompute_association(cfg)
-    assert parasite.kind == "extracellular"
+    assert parasite.kind == "amastigote" and not parasite.flagellated and parasite.assigned_cell_id is None
     auto_check = window.findChild(QCheckBox, "review_auto")
     if auto_check is not None:
         auto_check.setChecked(False)
@@ -1354,7 +1355,7 @@ def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
     assert res.nuclei_labels[150, 110] == 0
     assert res.nuclei_labels[150, 68] == 2
     assert window.editor.recalculate() is True
-    assert parasite.kind == "extracellular" and parasite.assigned_cell_id is None
+    assert parasite.kind == "amastigote" and not parasite.flagellated and parasite.assigned_cell_id is None
     assert res.stats.n_amas == 0 and res.stats.n_extracellular == 1
 
     session_path = tmp_path / "contour_roundtrip.json"
@@ -1371,7 +1372,7 @@ def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
     loaded_drawn = next(n for n in loaded.nuclei if n.id == 2)
     assert loaded_drawn.contour_xy is not None
     assert len(loaded_drawn.contour_xy) == len(drawn.contour_xy)
-    assert loaded.parasites[0].kind == "extracellular"
+    assert loaded.parasites[0].kind == "amastigote" and not loaded.parasites[0].flagellated
     loaded.recompute_association(cfg)
     assert loaded.stats.n_amas == 0 and loaded.stats.n_extracellular == 1
 
@@ -1417,7 +1418,7 @@ def test_ensure_labels_reuses_cached_shape_when_image_dims_missing(tmp_path: Pat
         SessionData(root_dir=str(tmp_path), config=cfg, results=[res]),
         TCRUZI_PROFILE,
     )
-    assert payload["version"] == SESSION_VERSION == 5
+    assert payload["version"] == SESSION_VERSION == 6
     assert payload["results"][0]["result"]["host_labels"]["shape"] == list(shape)
     session_path = tmp_path / "zero_dims_roundtrip.json"
     save_session(
@@ -1546,7 +1547,8 @@ def test_apply_ch2_params_preserves_ch1_and_protected_parasites(
     assert [int(n.id) for n in res.nuclei] == orig_nuc_ids
     assert created_nid in res.review_state.created_hosts
     par_by_id = {int(p.id): p for p in res.parasites}
-    assert par_by_id[left_par.id].kind == "trypomastigote"
+    assert par_by_id[left_par.id].kind == "amastigote"
+    assert par_by_id[left_par.id].flagellated is True
     assert right_par.id in res.review_state.discarded_targets
     # Dim parasite at (260, 222) was newly detected while discarded right_par stayed discarded.
     added = [p for p in res.parasites if int(p.id) not in {left_par.id, right_par.id}]

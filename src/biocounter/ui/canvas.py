@@ -1059,7 +1059,8 @@ class ContourCanvas(QGraphicsView):
             pen_link_subdued = QPen(QColor(135, 145, 155, 90), style.link_width)
             pen_link_border = QPen(self._border_out_color, style.link_width, Qt.DashLine)
             for p in result.parasites:
-                if p.kind == self._primary_class and p.assigned_cell_id in nuc_map:
+                visual = style.class_visuals.get(style.visual_key_for(p))
+                if visual is not None and visual.draw_link and p.assigned_cell_id in nuc_map:
                     n = nuc_map[p.assigned_cell_id]
                     if int(p.id) in discarded_parasites or int(n.id) in discarded_nuclei:
                         line_pen = pen_link_subdued
@@ -1206,7 +1207,7 @@ class ContourCanvas(QGraphicsView):
         for p in result.parasites if self._scope_allows("parasite") else ():
             pid = int(p.id)
             is_discarded = pid in discarded_parasites
-            visual = class_visuals.get(p.kind)
+            visual = class_visuals.get(style.visual_key_for(p))
             if visual is not None and visual.shape == "circle_dot":
                 if is_discarded:
                     pen = QPen(QColor(self._discarded_color), visual.width)
@@ -1716,6 +1717,12 @@ class ContourCanvas(QGraphicsView):
         hits = self._nucleus_hits_at(view_pos, skip_discarded=skip_discarded)
         return hits[0] if hits else None
 
+    def _target_control_key(self, target: Any) -> str:
+        cb = self._ui_metadata.target_control_key
+        if cb is not None:
+            return cb(target)
+        return str(getattr(target, "class_id", None) or getattr(target, "kind", ""))
+
     def _parasite_hits_at(self, view_pos: QPointF) -> list[int]:
         if not (
             self._show_overlays
@@ -1728,7 +1735,7 @@ class ContourCanvas(QGraphicsView):
         pos = self._scene_pos(view_pos)
         px, py = pos.x(), pos.y()
         for p in self._result.parasites:
-            radius = self._hit_radii.get(p.kind, self._default_hit_radius)
+            radius = self._hit_radii.get(self._target_control_key(p), self._default_hit_radius)
             if self._overlay_labels.should_show_uncertain_ring(p):
                 radius = max(radius, self._uncertain_hit_radius)
             d = math.hypot(px - p.x, py - p.y)
@@ -2819,7 +2826,7 @@ class ContourCanvas(QGraphicsView):
                 hint += " · Locked"
             discard_label = "Restore" if pid in self._discarded_parasites else "Discard"
             parasite = self._parasite_by_id.get(pid)
-            parasite_kind = parasite.kind if parasite is not None else None
+            parasite_kind = self._target_control_key(parasite) if parasite is not None else None
             actions = [
                 (
                     "review_radial_move_parasite",
@@ -2832,7 +2839,7 @@ class ContourCanvas(QGraphicsView):
                     actions.append(
                         ("review_radial_assign", "Assign", lambda: emit_tool("assign"))
                     )
-                if parasite_kind == self._primary_class:
+                if parasite_kind == self._primary_class and parasite is not None:
                     actions.append(
                         (
                             "review_radial_unassign",
@@ -3393,7 +3400,7 @@ class ContourCanvas(QGraphicsView):
             pid = self._parasite_at(view_pos)
             if pid is not None:
                 parasite = self._parasite_by_id.get(pid)
-                badge = None if getattr(parasite, "kind", None) == kind else "swap"
+                badge = None if parasite is not None and self._target_control_key(parasite) == kind else "swap"
                 return ("cross", kind, badge, False)
             scene_pt = self._scene_pos(view_pos)
             if not self._scene_in_image(scene_pt):
@@ -3817,7 +3824,7 @@ class ContourCanvas(QGraphicsView):
                 # parasite promises a swap; clicking an existing same-kind mark
                 # is a no-op rather than stacking a duplicate on top of it.
                 parasite = self._parasite_by_id.get(pid)
-                current_kind = getattr(parasite, "kind", None)
+                current_kind = self._target_control_key(parasite) if parasite is not None else None
                 wanted_kind = self._add_tool_kind[tool]
                 if current_kind != wanted_kind:
                     self._set_selection(("parasite", pid))

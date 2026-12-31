@@ -323,7 +323,9 @@ def test_scale_aware_cytoplasm_radius_small_and_large_cells():
     )
     assert small_diag.field_scale == pytest.approx(0.5)
     assert small_diag.effective_max_cytoplasm_distance_px == pytest.approx(47.5)
-    assert p_small.kind == "extracellular"
+    assert p_small.kind == "amastigote"
+    assert p_small.flagellated is False
+    assert p_small.assigned_cell_id is None
     assert small_stats.n_amas == 0
 
     large = make_host(1, 200.0, 200.0, 20106, 80.0, 1.0, 50.0)
@@ -487,7 +489,8 @@ def test_blocker_fragment_under_min_area_does_not_block_or_get_label():
         return_diagnostics=True,
     )
     # The fragment cannot own or block, and the far interior cell is out of range.
-    assert p.kind == "extracellular"
+    assert p.kind == "amastigote"
+    assert p.flagellated is False
     assert p.assigned_cell_id is None
     assert stats.n_amas == 0
     assert stats.n_extracellular == 1

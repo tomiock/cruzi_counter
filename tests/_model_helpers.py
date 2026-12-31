@@ -86,6 +86,7 @@ def make_target(
     confidence: float | None = None,
     uncertainty_reason: str | None = None,
     measurements: dict[str, float] | None = None,
+    flagellated: bool = False,
     **extra: object,
 ) -> TargetObject:
     if extra:
@@ -106,14 +107,25 @@ def make_target(
     }
     if measurements:
         values.update(measurements)
+    raw_kind = class_id if class_id is not None else kind
+    flag = bool(flagellated) or raw_kind == "trypomastigote"
+    base_kind = (
+        "amastigote"
+        if raw_kind in {"trypomastigote", "extracellular"}
+        else raw_kind
+    )
+    owner = host_id if host_id is not None else assigned_cell_id
+    distance = distance_to_host if distance_to_host is not None else distance_to_nucleus
+    if flag:
+        owner = None
+        distance = None
     target = TargetObject(
         id=int(id),
         geometry=geometry,
-        class_id=class_id if class_id is not None else kind,
-        host_id=host_id if host_id is not None else assigned_cell_id,
-        distance_to_host=(
-            distance_to_host if distance_to_host is not None else distance_to_nucleus
-        ),
+        class_id=base_kind,
+        flagellated=flag,
+        host_id=owner,
+        distance_to_host=distance,
         group_id=group_id,
         manual=bool(manual),
         uncertain=bool(uncertain),

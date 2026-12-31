@@ -159,8 +159,9 @@ def test_synthetic_nuclei_and_parasite_classification():
 
     parasites = detect_parasites(ch2, cfg)
     assert len(parasites) == 2
-    kinds = sorted(p.kind for p in parasites)
-    assert kinds == ["amastigote", "trypomastigote"]
+    flags = sorted(bool(p.flagellated) for p in parasites)
+    assert all(p.kind == "amastigote" for p in parasites)
+    assert flags == [False, True]
 
     stats = associate_parasites_to_cells(nuclei, parasites, cfg, nuclei_labels=labels)
     assert stats.n_cells_total == 2

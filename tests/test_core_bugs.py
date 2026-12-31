@@ -333,10 +333,10 @@ def test_associate_manual_link_and_orphan_invariants():
         4, 90.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
         manual=True,
     )
-    # Manual extracellular stays extracellular with no cell.
+    # Manual orphan amastigote far from every nucleus stays hostless/extracellular.
     manual_extra = make_target(
-        5, 100.0, 100.0, "extracellular", 40, 200.0, 5.0, 1.0, 0.95,
-        assigned_cell_id=1, manual=True,
+        5, 500.0, 100.0, "amastigote", 40, 200.0, 5.0, 1.0, 0.95,
+        assigned_cell_id=None, manual=True,
     )
 
     stats = associate_parasites_to_cells(
@@ -349,7 +349,8 @@ def test_associate_manual_link_and_orphan_invariants():
     assert far_manual.assigned_cell_id == 2
     assert far_manual.distance_to_nucleus == pytest.approx(80.0)
 
-    assert loose_far_manual.kind == "extracellular"
+    assert loose_far_manual.kind == "amastigote"
+    assert loose_far_manual.flagellated is False
     assert loose_far_manual.assigned_cell_id is None
 
     assert deleted_owner.kind == "amastigote"
@@ -360,7 +361,8 @@ def test_associate_manual_link_and_orphan_invariants():
     assert loose_near.assigned_cell_id == 1
     assert loose_near.distance_to_nucleus == pytest.approx(0.0)
 
-    assert manual_extra.kind == "extracellular"
+    assert manual_extra.kind == "amastigote"
+    assert manual_extra.flagellated is False
     assert manual_extra.assigned_cell_id is None
 
     assert stats.per_host_counts == {1: 2, 2: 1}
@@ -416,7 +418,8 @@ def test_associate_auto_assignment_clears_manual_flag_but_keeps_explicit_links()
     assert unlinked_near.assigned_cell_id == 1
     assert unlinked_near.manual is False
 
-    assert unlinked_far.kind == "extracellular"
+    assert unlinked_far.kind == "amastigote"
+    assert unlinked_far.flagellated is False
     assert unlinked_far.assigned_cell_id is None
     assert unlinked_far.manual is False
 

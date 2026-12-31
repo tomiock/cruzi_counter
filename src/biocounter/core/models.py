@@ -217,6 +217,7 @@ class TargetObject:
     id: int
     geometry: Geometry
     class_id: Optional[str] = None
+    flagellated: bool = False
     host_id: Optional[int] = None
     distance_to_host: Optional[float] = None
     group_id: Optional[int] = None
@@ -382,6 +383,7 @@ class TargetObject:
             "x": float(self.x),
             "y": float(self.y),
             "kind": self.class_id,
+            "flagellated": bool(self.flagellated),
             "core_area": int(self.core_area),
             "peak_intensity": float(self.peak_intensity),
             "tail_length": float(self.tail_length),
@@ -408,6 +410,11 @@ class TargetObject:
         kind = d["kind"]
         if kind is not None and not isinstance(kind, str):
             raise ValueError(f"Invalid target class {kind!r}; expected str or None")
+        flagellated = d.get("flagellated", False)
+        if not isinstance(flagellated, bool):
+            raise ValueError(
+                f"Invalid target flagellated {flagellated!r}; expected bool"
+            )
         measurements: dict[str, float] = {
             "tail_length": float(d.get("tail_length", 8.0)),
             "aspect_ratio": float(d.get("aspect_ratio", 1.2)),
@@ -425,6 +432,7 @@ class TargetObject:
             id=int(d["id"]),
             geometry=geom,
             class_id=kind,
+            flagellated=flagellated,
             host_id=d.get("assigned_cell_id"),
             distance_to_host=d.get("distance_to_nucleus"),
             manual=bool(d.get("manual", False)),

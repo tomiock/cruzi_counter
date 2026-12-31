@@ -121,7 +121,7 @@ def test_update_baseline_writes_atomically_and_then_passes(tmp_path: Path):
     assert written.is_file()
     assert not (goldens / "controlled.json.tmp").exists()
     payload = json.loads(written.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
     assert payload["suite"] == "controlled"
 
     check = _run("--goldens-dir", str(goldens))

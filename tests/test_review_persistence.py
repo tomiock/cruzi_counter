@@ -161,7 +161,7 @@ def test_review_roundtrip_pending_and_recalculated(tmp_path):
     save_session(session, session_path, TCRUZI_PROFILE)
 
     raw = json.loads(session_path.read_text(encoding="utf-8"))
-    assert raw["version"] == SESSION_VERSION == 5
+    assert raw["version"] == SESSION_VERSION == 6
     assert raw["profile_id"] == "tcruzi"
     assert raw["profile_version"] == 1
     review_payload = raw["results"][0]["review_state"]
@@ -249,7 +249,9 @@ def test_assign_extracellular_converts_and_orphan_amastigotes_count_as_extracell
     state.update_stats(result)
     by_id = {int(p.id): p for p in result.parasites}
     p2, p4 = by_id[2], by_id[4]
-    assert p4.kind == "extracellular"
+    assert p4.kind == "amastigote"
+    assert p4.flagellated is False
+    assert p4.assigned_cell_id is None
     assert result.stats.n_amas == 3
     assert result.stats.n_extracellular == 1
     assert result.stats.n_total_parasites == 4
@@ -311,7 +313,7 @@ def test_assign_extracellular_converts_and_orphan_amastigotes_count_as_extracell
     assert p4.assigned_cell_id == 1
     assert p4.manual is True
     assert p4.count_state == "excluded_manual"
-    assert not any(p.kind == "extracellular" for p in result.parasites)
+    assert all(p.kind == "amastigote" for p in result.parasites)
     assert result.stats.n_amas == 1
     assert result.stats.n_extracellular == 1
 
@@ -703,7 +705,8 @@ def test_territory_blocks_new_nucleus_inside_and_conflicting_restore(tmp_path):
     state.recalculate(result, cfg)
     parasite = next(p for p in result.parasites if int(p.id) == 6)
     assert parasite.assigned_cell_id is None
-    assert parasite.kind == "extracellular"
+    assert parasite.kind == "amastigote"
+    assert parasite.flagellated is False
 
     assert state.apply(result, "draw_nucleus", None, inside)
     new_nucleus = result.nuclei[-1]
@@ -742,7 +745,8 @@ def test_valid_territory_reassigns_parasite_and_owner_delete_removes_territory(t
     state.recalculate(result, cfg)
     parasite = next(p for p in result.parasites if int(p.id) == 6)
     assert parasite.assigned_cell_id is None
-    assert parasite.kind == "extracellular"
+    assert parasite.kind == "amastigote"
+    assert parasite.flagellated is False
 
     assert state.apply(result, "discard", ("nucleus", 1))
     assert 1 not in state.discarded_hosts
@@ -786,7 +790,7 @@ def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_associa
         TCRUZI_PROFILE,
     )
     raw = json.loads(session_path.read_text(encoding="utf-8"))
-    assert raw["version"] == 5
+    assert raw["version"] == 6
     assert "territories_needing_repair" not in raw["results"][0]["review_state"]
     assert raw["results"][0]["review_state"]["territories"]["1"] == [
         [150.0, 150.0],
@@ -807,7 +811,8 @@ def test_legacy_invalid_territories_load_flagged_lossless_and_ignored_by_associa
     assert loaded_state.territories_needing_repair == {1}
     parasite = next(p for p in loaded_result.parasites if int(p.id) == 6)
     assert parasite.assigned_cell_id is None
-    assert parasite.kind == "extracellular"
+    assert parasite.kind == "amastigote"
+    assert parasite.flagellated is False
 
     # Saving the loaded legacy invalid state is lossless; flags re-derive on load.
     resaved_path = tmp_path / "legacy_invalid_resaved.json"
@@ -1049,7 +1054,7 @@ def test_manual_created_parasite_move_does_not_record_detector_origin(tmp_path):
     result = _make_result(tmp_path)
     state = ReviewState(TCRUZI_PROFILE)
     result.review_state = state
-    assert state.apply(result, "add_extracellular", None, (200.0, 200.0))
+    assert state.apply(result, "add_amastigote", None, (200.0, 200.0))
     created_id = next(iter(state.created_targets))
     assert state.apply(
         result, "move_parasite", ("parasite", created_id), (240.0, 220.0)
@@ -1218,7 +1223,7 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
     assert state.apply(result, "unassign", ("parasite", 4))
     assert state.apply(result, "discard", ("parasite", 5))
     assert state.apply(result, "assign", ("parasite", 6), 6)
-    assert state.apply(result, "add_extracellular", None, (420.0, 330.0))
+    assert state.apply(result, "add_amastigote", None, (420.0, 330.0))
     created_pid = next(iter(state.created_targets))
 
     # Fresh CH1 detections:
@@ -1289,11 +1294,14 @@ def test_merge_redetection_preserves_all_locks_and_human_edits(tmp_path):
     assert 7 not in par_by_id
     assert par_by_id[1].assigned_cell_id == 1
     assert par_by_id[2].assigned_cell_id == 2
-    assert par_by_id[3].kind == "trypomastigote"
+    assert par_by_id[3].kind == "amastigote"
+    assert par_by_id[3].flagellated is True
     assert par_by_id[4].assigned_cell_id is None
     assert 5 in state.discarded_targets
     assert par_by_id[6].assigned_cell_id == 6
-    assert par_by_id[created_pid].kind == "extracellular"
+    assert par_by_id[created_pid].kind == "amastigote"
+    assert par_by_id[created_pid].flagellated is False
+    assert par_by_id[created_pid].assigned_cell_id is None
     # Locked nucleus 1 membership remained strictly closed (no new parasite assigned to 1).
     owners_of_1 = [
         int(p.id)
@@ -1323,7 +1331,8 @@ def test_result_recompute_association_respects_review_state_locks(tmp_path):
     result.recompute_association(make_config(max_cytoplasm_distance_px=1.0))
     by_id = {int(p.id): p for p in result.parasites}
     assert by_id[1].assigned_cell_id == 1
-    assert by_id[2].kind == "trypomastigote"
+    assert by_id[2].kind == "amastigote"
+    assert by_id[2].flagellated is True
 
 
 def test_merge_ch1_rasterizes_kept_nuclei_when_old_labels_missing_and_enforces_detector_gates(

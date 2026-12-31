@@ -128,7 +128,10 @@ class TcruziLegacyAdapter:
         border_nuclei = [
             HostObject.from_dict(item) for item in d.get("border_nuclei", [])
         ]
-        parasites = [TargetObject.from_dict(item) for item in d.get("parasites", [])]
+        parasites = [
+            TargetObject.from_dict(profile.normalize_target_payload(item))
+            for item in d.get("parasites", [])
+        ]
 
         labels = None
         label_map = d.get("label_map")

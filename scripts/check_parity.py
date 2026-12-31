@@ -61,7 +61,7 @@ def _analyze_field(image_set: ImageSet, config: ConfigValues) -> ReviewedField:
     return field
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _DEFAULT_GOLDENS_DIR = _REPO_ROOT / "tests" / "parity" / "goldens"
 _REAL_FIELDS = (
     "MOI10/Old/4hpi/4hpi_1",
@@ -146,6 +146,7 @@ def _canon_target(obj: Any) -> dict:
             "x": obj.geometry.x,
             "y": obj.geometry.y,
             "kind": obj.class_id,
+            "flagellated": bool(obj.flagellated),
             "core_area": obj.geometry.area,
             "peak_intensity": obj.peak_intensity,
             "tail_length": float(obj.measurements.get("tail_length", 0.0)),

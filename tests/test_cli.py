@@ -163,7 +163,7 @@ def test_analyze_folder_output_artifacts_and_jobs(tmp_path: Path, capsys):
     doc = json.loads(out_json.read_text(encoding="utf-8"))
     assert doc["summary"] == {"total_fields": 2, "succeeded": 2, "failed": 0}
     session_doc = json.loads(session_path.read_text(encoding="utf-8"))
-    assert session_doc["version"] == 5
+    assert session_doc["version"] == 6
 
 
 def test_analyze_config_partial_full_and_mismatch(tmp_path: Path, capsys):

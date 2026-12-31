@@ -35,14 +35,6 @@ CLASSES: tuple[ClassSpec, ...] = (
         allow_unassign=True,
         counted=True,
     ),
-    ClassSpec("trypomastigote", "Trypomastigote", "Trypomastigote", counted=True),
-    ClassSpec(
-        "extracellular",
-        "Extracellular",
-        "Extracellular",
-        counted=True,
-        manual_assign_class="amastigote",
-    ),
 )
 
 COUNTS: tuple[CountSpec, ...] = (
@@ -145,6 +137,23 @@ class TcruziProfile:
     excel_spec: object = TCRUZI_EXCEL_SPEC
     ui: object = UI_METADATA
     legacy_sessions: tuple[object, ...] = (LEGACY_ADAPTER,)
+
+    def normalize_target_payload(self, target: object) -> object:
+        if not isinstance(target, dict):
+            return target
+        normalized = dict(target)
+        kind_key = "kind" if "kind" in normalized else "class_id"
+        kind = normalized.get(kind_key)
+        if kind == "trypomastigote":
+            normalized[kind_key] = "amastigote"
+            normalized["flagellated"] = True
+        elif kind == "extracellular":
+            normalized[kind_key] = "amastigote"
+            normalized["flagellated"] = False
+        if normalized.get("flagellated") is True:
+            normalized["assigned_cell_id"] = None
+            normalized["host_id"] = None
+        return normalized
 
 
 TCRUZI_PROFILE = TcruziProfile()

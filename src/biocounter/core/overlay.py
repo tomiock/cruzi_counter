@@ -58,6 +58,13 @@ class OverlayStyle:
     uncertain_ring_radius: float
     uncertain_ring_segments: int
     uncertain_ring_gap_fraction: float
+    target_visual_key: Optional[Callable[[TargetObject], str]] = None
+
+    def visual_key_for(self, target: TargetObject) -> str:
+        """Resolve the class visual key for a target (profile-owned)."""
+        if self.target_visual_key is not None:
+            return self.target_visual_key(target)
+        return target.class_id or ""
 
 
 @dataclass(frozen=True)
@@ -122,7 +129,7 @@ def render_overlay(
     # 1. Draw connection lines from linked targets to their host.
     if show_links:
         for target in parasites:
-            visual = style.class_visuals.get(target.class_id or "")
+            visual = style.class_visuals.get(style.visual_key_for(target))
             if visual is None or not visual.draw_link:
                 continue
             host = host_map.get(target.host_id)
@@ -204,7 +211,7 @@ def render_overlay(
     # 3. Draw targets according to their class visuals.
     class_counts: dict[str, int] = {}
     for target in parasites:
-        class_id = target.class_id or ""
+        class_id = style.visual_key_for(target)
         visual = style.class_visuals.get(class_id)
         if visual is None:
             continue

@@ -170,7 +170,8 @@ def test_round_body_with_straight_thin_filament_is_trypomastigote():
 
     detections = detect_parasites(ch2, cfg)
     assert len(detections) == 1
-    assert detections[0].kind == "trypomastigote"
+    assert detections[0].kind == "amastigote"
+    assert detections[0].flagellated is True
 
 
 def test_two_touching_amastigotes_are_not_collapsed():
@@ -186,7 +187,7 @@ def test_two_touching_amastigotes_are_not_collapsed():
 
 @pytest.mark.xfail(
     strict=True,
-    reason="Ticket 06: elongated oval without a thin protrusion is classified as trypomastigote",
+    reason="Known detector bug: elongated oval without a thin protrusion is classified as flagellated",
 )
 def test_elongated_oval_without_filament_is_not_trypomastigote():
     cfg = make_config()
@@ -196,6 +197,7 @@ def test_elongated_oval_without_filament_is_not_trypomastigote():
     detections = detect_parasites(ch2, cfg)
     assert len(detections) == 1
     assert detections[0].kind == "amastigote"
+    assert detections[0].flagellated is False
 
 
 @pytest.mark.xfail(
@@ -214,7 +216,8 @@ def test_round_body_with_curved_thin_filament_is_trypomastigote():
 
     detections = detect_parasites(ch2, cfg)
     assert len(detections) == 1
-    assert detections[0].kind == "trypomastigote"
+    assert detections[0].kind == "amastigote"
+    assert detections[0].flagellated is True
 
 
 # ---------------------------------------------------------------------------
@@ -273,8 +276,8 @@ def test_border_owned_amastigote_is_not_classified_as_extracellular():
 
     assert diag.n_border_owned == 1
     assert stats.n_extracellular == 0
-    assert parasites[0].kind != "extracellular"
     assert parasites[0].kind == "amastigote"
+    assert parasites[0].flagellated is False
     assert parasites[0].assigned_cell_id == -1
 
 
@@ -309,7 +312,9 @@ def test_object_at_111px_is_out_of_range_and_extracellular():
 
     assert len(parasites) == 1
     assert stats.n_amas == 0
-    assert parasites[0].kind == "extracellular"
+    assert parasites[0].kind == "amastigote"
+    assert parasites[0].flagellated is False
+    assert parasites[0].assigned_cell_id is None
     assert abs((parasites[0].distance_to_nucleus or 0.0) - 111.0) <= 1.5
     assert diag.n_out_of_range == 1
 

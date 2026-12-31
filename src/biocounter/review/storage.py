@@ -1,10 +1,11 @@
-"""Session persistence for review state, always written as profile-aware v5.
+"""Session persistence for review state, always written as profile-aware v6.
 
-Version 5 stores one pure core ``ImageAnalysisResult`` plus its generic
+Version 6 stores one pure core ``ImageAnalysisResult`` plus its generic
 ``ReviewState``, ``reviewed`` flag, and ``excluded`` flag per field, together
-with the profile identifier/version. Version 4 sessions remain readable with
-``excluded=False``. Older v1-v3 profile-specific session files are delegated
-to the profile-declared legacy session adapters (``profile.legacy_sessions``).
+with the profile identifier/version. Versions 4 and 5 remain readable
+(``excluded=False`` for v4); legacy target class ids are normalized on load.
+Older v1-v3 profile-specific session files are delegated to the
+profile-declared legacy session adapters (``profile.legacy_sessions``).
 """
 
 from __future__ import annotations
@@ -22,8 +23,8 @@ from ..core.api import (
 from .session import ReviewedField, SessionData
 from .state import ReviewState
 
-SESSION_VERSION = 5
-SUPPORTED_SESSION_VERSIONS = (1, 2, 3, 4, SESSION_VERSION)
+SESSION_VERSION = 6
+SUPPORTED_SESSION_VERSIONS = (1, 2, 3, 4, 5, SESSION_VERSION)
 
 
 def _require_mapping(value: Any, label: str) -> dict[str, Any]:
@@ -68,7 +69,7 @@ def _legacy_adapters(profile: Any) -> tuple[Any, ...]:
 
 
 def _supported_versions(profile: Any) -> list[int]:
-    versions = {4, SESSION_VERSION}
+    versions = {4, 5, SESSION_VERSION}
     for adapter in _legacy_adapters(profile):
         adapter_versions = getattr(
             adapter, "supported_versions", getattr(adapter, "versions", ())
@@ -185,8 +186,21 @@ def _parse_session_payload(
             if not isinstance(excluded, bool):
                 raise ValueError(f"{label} 'excluded' must be a boolean")
         try:
+            result_payload = entry["result"]
+            normalizer = getattr(profile, "normalize_target_payload", None)
+            if callable(normalizer) and isinstance(result_payload, Mapping):
+                result_payload = dict(result_payload)
+                targets_raw = result_payload.get("targets")
+                if not isinstance(targets_raw, list):
+                    targets_raw = result_payload.get("parasites")
+                if isinstance(targets_raw, list):
+                    normalized = [normalizer(t) for t in targets_raw]
+                    if "targets" in result_payload:
+                        result_payload["targets"] = normalized
+                    elif "parasites" in result_payload:
+                        result_payload["parasites"] = normalized
             result = result_from_dict(
-                entry["result"], profile, fallback_config=config
+                result_payload, profile, fallback_config=config
             )
         except ValueError as exc:
             raise ValueError(f"{label}: {exc}") from exc
@@ -250,7 +264,7 @@ def session_from_dict(payload: Any, profile: Any) -> SessionData:
             f"Unsupported session version {version!r}; "
             f"supported versions: {supported}"
         )
-    if version == SESSION_VERSION:
+    if version in (5, SESSION_VERSION):
         return _session_v5_from_dict(payload, profile)
     if version == 4:
         return _session_v4_from_dict(payload, profile)

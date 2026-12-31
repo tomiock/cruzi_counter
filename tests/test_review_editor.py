@@ -83,21 +83,24 @@ def _parasite(
     kind: str = "amastigote",
     owner: int | None = None,
 ) -> TargetObject:
-    return make_target(
+    flagellated = kind == "trypomastigote"
+    target = make_target(
         id=pid,
         x=float(x),
         y=float(y),
-        kind=kind,  # type: ignore[arg-type]
+        class_id="amastigote",
         core_area=30,
         peak_intensity=180.0,
         tail_length=6.0,
         aspect_ratio=1.1,
         solidity=0.95,
-        assigned_cell_id=owner,
+        assigned_cell_id=None if flagellated else owner,
         distance_to_nucleus=None,
         uncertain=False,
         manual=owner is not None or kind != "amastigote",
     )
+    target.flagellated = flagellated
+    return target
 
 
 def _write_image(path: Path, value: int) -> Path:
@@ -515,16 +518,16 @@ def test_add_three_kinds_reclassify_and_move(tmp_path: Path, qapp):
         _tool(win, "add_trypomastigote", qapp)
         _scene_click(canvas, 320, 300, qapp)
         tripo = max(result.parasites, key=lambda p: p.id)
-        assert tripo.kind == "trypomastigote"
+        assert tripo.kind == "amastigote" and tripo.flagellated is True
         assert tripo.manual
         assert abs(tripo.x - 320.0) <= 2.0 and abs(tripo.y - 300.0) <= 2.0
         assert result.stats.n_tripos == 2
 
-        # Add an extracellular parasite.
-        _tool(win, "add_extracellular", qapp)
+        # Add a non-flagellated (derived extracellular) parasite.
+        _tool(win, "add_amastigote", qapp)
         _scene_click(canvas, 400, 340, qapp)
         extra = max(result.parasites, key=lambda p: p.id)
-        assert extra.kind == "extracellular"
+        assert extra.kind == "amastigote" and not extra.flagellated and extra.assigned_cell_id is None
         assert extra.manual
         assert result.stats.n_extracellular == 2
 
@@ -544,16 +547,14 @@ def test_add_three_kinds_reclassify_and_move(tmp_path: Path, qapp):
         assert result.stats.n_cells_1_ama == 1
         assert result.stats.n_cells_2plus_ama == 1
 
-        # Reclassify the added trypomastigote -> extracellular -> amastigote -> trypomastigote.
+        # Reclassify the added trypomastigote -> amastigote (non-flag) -> trypomastigote.
         _select_parasite(win, tripo.id, qapp)
-        _apply_action(win, "reclassify_extracellular", qapp)
-        assert tripo.kind == "extracellular"
+        _apply_action(win, "reclassify_amastigote", qapp)
+        assert tripo.kind == "amastigote" and not tripo.flagellated
         assert result.stats.n_tripos == 1
         assert result.stats.n_extracellular == 3
-        _apply_action(win, "reclassify_amastigote", qapp)
-        assert tripo.kind == "amastigote"
         _apply_action(win, "reclassify_trypomastigote", qapp)
-        assert tripo.kind == "trypomastigote"
+        assert tripo.kind == "amastigote" and tripo.flagellated is True
         assert result.stats.n_tripos == 2
         assert result.stats.n_extracellular == 2
 
@@ -563,7 +564,7 @@ def test_add_three_kinds_reclassify_and_move(tmp_path: Path, qapp):
         _scene_click(canvas, 450, 120, qapp)
         assert abs(extra.x - 450.0) <= 2.0 and abs(extra.y - 120.0) <= 2.0
         assert extra.manual
-        assert extra.kind == "extracellular"
+        assert extra.kind == "amastigote" and not extra.flagellated and extra.assigned_cell_id is None
         assert result.stats.n_extracellular == 2
         assert result.stats.n_amas == 3
     finally:
@@ -637,7 +638,7 @@ def test_assign_extracellular_via_radial_key_and_undo(tmp_path: Path, qapp):
         state = _review_state(win)
         p4 = next(p for p in result.parasites if p.id == 4)
         n2 = next(n for n in result.nuclei if n.id == 2)
-        assert p4.kind == "extracellular"
+        assert p4.kind == "amastigote" and not p4.flagellated and p4.assigned_cell_id is None
         assert result.stats.n_amas == 2
         assert result.stats.n_extracellular == 1
         assert result.stats.n_total_parasites == 3
@@ -647,7 +648,7 @@ def test_assign_extracellular_via_radial_key_and_undo(tmp_path: Path, qapp):
         _select_parasite(win, 4, qapp)
         _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
         assert _visible_widgets(win, QPushButton, "review_radial_assign")
-        assert not _visible_widgets(win, QPushButton, "review_radial_unassign")
+        assert _visible_widgets(win, QPushButton, "review_radial_unassign")
         _click_radial(win, "review_radial_assign", qapp)
         _scene_click(canvas, n2.x, n2.y, qapp)
         p4 = next(p for p in result.parasites if p.id == 4)
@@ -663,7 +664,7 @@ def test_assign_extracellular_via_radial_key_and_undo(tmp_path: Path, qapp):
 
         _ctrl_z(win, qapp)
         p4 = next(p for p in result.parasites if p.id == 4)
-        assert p4.kind == "extracellular"
+        assert p4.kind == "amastigote" and not p4.flagellated
         assert p4.assigned_cell_id is None
         assert result.stats.to_dict() == base_stats
         assert _review_state(win).pending_edits == base_pending
@@ -694,10 +695,10 @@ def test_lasso_group_assign_converts_extracellular_and_undo_restores(
     try:
         result = win.current_result()
         canvas = _canvas(win)
-        _tool(win, "add_extracellular", qapp)
+        _tool(win, "add_amastigote", qapp)
         _scene_click(canvas, 300, 160, qapp)
         extra = max(result.parasites, key=lambda p: p.id)
-        assert extra.kind == "extracellular" and extra.assigned_cell_id is None
+        assert extra.kind == "amastigote" and not extra.flagellated and extra.assigned_cell_id is None
         [ama_id] = _add_amas(win, canvas, qapp, ((340, 170),))
         ama = next(p for p in result.parasites if p.id == ama_id)
         assert ama.kind == "amastigote" and ama.assigned_cell_id is None
@@ -718,7 +719,7 @@ def test_lasso_group_assign_converts_extracellular_and_undo_restores(
 
         _scene_click(canvas, 320, 300, qapp, button=Qt.RightButton)
         assert _visible_widgets(win, QPushButton, "review_radial_assign")
-        assert not _visible_widgets(win, QPushButton, "review_radial_unassign")
+        assert _visible_widgets(win, QPushButton, "review_radial_unassign")
         _click_radial(win, "review_radial_assign", qapp)
         _scene_click(canvas, 240, 90, qapp)
         extra = next(p for p in result.parasites if p.id == extra.id)
@@ -735,7 +736,7 @@ def test_lasso_group_assign_converts_extracellular_and_undo_restores(
         _ctrl_z(win, qapp)
         extra = next(p for p in result.parasites if p.id == extra.id)
         ama = next(p for p in result.parasites if p.id == ama.id)
-        assert extra.kind == "extracellular" and extra.assigned_cell_id is None
+        assert extra.kind == "amastigote" and not extra.flagellated and extra.assigned_cell_id is None
         assert ama.kind == "amastigote" and ama.assigned_cell_id is None
         assert result.stats.to_dict() == base_stats
         restored_state = _review_state(win)
@@ -924,7 +925,7 @@ def test_delete_only_removes_added_marks_and_discard_survives_recalculation(tmp_
         assert {n.id for n in result.nuclei} == {1, 2, 3}
 
         _select_parasite(win, 3, qapp)
-        _apply_action(win, "reclassify_extracellular", qapp)
+        _apply_action(win, "reclassify_amastigote", qapp)
         QTest.keyClick(canvas, Qt.Key_Delete)
         qapp.processEvents()
         assert {p.id for p in result.parasites} == {1, 2, 3, 4}
@@ -932,7 +933,7 @@ def test_delete_only_removes_added_marks_and_discard_survives_recalculation(tmp_
         _apply_action(win, "discard", qapp)
         _recalculate(win, qapp)
         rejected = next(p for p in result.parasites if p.id == 3)
-        assert (rejected.x, rejected.y, rejected.kind) == (180.0, 230.0, "extracellular")
+        assert (rejected.x, rejected.y, rejected.kind, rejected.flagellated, rejected.assigned_cell_id) == (180.0, 230.0, "amastigote", False, None)
         assert result.stats.n_extracellular == 1
         _select_parasite(win, 3, qapp)
         _apply_action(win, "discard", qapp)
@@ -951,7 +952,7 @@ def test_delete_only_removes_added_marks_and_discard_survives_recalculation(tmp_
         _recalculate(win, qapp)
         assert all(p.id != added.id for p in result.parasites)
         _undo(win, qapp)
-        assert next(p.kind for p in result.parasites if p.id == added.id) == "trypomastigote"
+        assert next(p.flagellated for p in result.parasites if p.id == added.id) is True
         _select_parasite(win, added.id, qapp)
         _apply_action(win, "delete", qapp)
         assert all(p.id != added.id for p in result.parasites)
@@ -978,26 +979,26 @@ def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
         # Radial reclassify on p4 acts through the shared review command path.
         _scene_click(canvas, p4.x, p4.y, qapp, button=Qt.RightButton)
         _click_radial(win, "review_radial_reclassify_trypomastigote", qapp)
-        assert p4.kind == "trypomastigote"
+        assert p4.kind == "amastigote" and p4.flagellated is True
         assert result.stats.n_tripos == 2
         assert result.stats.n_extracellular == 0
 
         # The same reclassification through the keyboard add tool swaps it
         # in place and keeps that kind armed for the next click.
-        _tool(win, "add_extracellular", qapp)
+        _tool(win, "add_amastigote", qapp)
         _scene_click(canvas, p4.x, p4.y, qapp)
-        assert p4.kind == "extracellular"
-        assert "mark extracellular (6)" in _tool_target_text(win).lower()
+        assert p4.kind == "amastigote" and not p4.flagellated and p4.assigned_cell_id is None
+        assert "mark amastigote (4)" in _tool_target_text(win).lower()
         assert result.stats.n_tripos == 1
         assert result.stats.n_extracellular == 1
 
         # Both routes recorded undo steps.
         _undo(win, qapp)
-        assert next(p for p in result.parasites if p.id == 4).kind == "trypomastigote"
+        assert next(p for p in result.parasites if p.id == 4).flagellated is True
         assert result.stats.n_tripos == 2
         assert result.stats.n_extracellular == 0
         _undo(win, qapp)
-        assert next(p for p in result.parasites if p.id == 4).kind == "extracellular"
+        assert next(p for p in result.parasites if p.id == 4).kind == "amastigote" and not next(p for p in result.parasites if p.id == 4).flagellated and next(p for p in result.parasites if p.id == 4).assigned_cell_id is None
         assert result.stats.n_tripos == 1
         assert result.stats.n_extracellular == 1
 
@@ -1006,7 +1007,7 @@ def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
         _scene_click(canvas, p3.x, p3.y, qapp, button=Qt.RightButton)
         _click_radial(win, "review_radial_discard", qapp)
         assert p3.count_state == "excluded_manual"
-        assert p3.kind == "trypomastigote"
+        assert p3.kind == "amastigote" and p3.flagellated is True
         assert result.stats.n_tripos == 0
         _apply_action(win, "discard", qapp)
         assert p3.count_state != "excluded_manual"
@@ -1204,7 +1205,7 @@ def test_bare_r_recalculates_pending_association_and_shift_r_reviews_only(
         _close_window(win, qapp)
 
 
-_CLASS_SLOT_ANGLES = {"amastigote": 90.0, "trypomastigote": 45.0, "extracellular": 0.0}
+_CLASS_SLOT_ANGLES = {"amastigote": 90.0, "trypomastigote": 45.0}
 
 
 def _widget_center(widget: QWidget, window: QWidget) -> QPoint:
@@ -1280,7 +1281,7 @@ def test_radial_class_slots_stay_fixed_when_adding_then_reclassifying(tmp_path: 
         assert {p.id for p in result.parasites} == ids
         _click_radial(win, f"review_radial_add_{kind}", qapp)
         added, = [p for p in result.parasites if p.id not in ids]
-        assert added.kind == kind
+        assert added.kind == "amastigote" and bool(added.flagellated) == (kind == "trypomastigote")
         assert (added.x, added.y) == pytest.approx((x, y), abs=1.0)
 
         win.editor.fit_view()
@@ -1295,13 +1296,13 @@ def test_radial_class_slots_stay_fixed_when_adding_then_reclassifying(tmp_path: 
                 assert _widget_center(button, win) == positions[name]
             else:
                 assert not buttons
-        alternative = "extracellular" if kind != "extracellular" else "amastigote"
+        alternative = "trypomastigote" if kind != "trypomastigote" else "amastigote"
         xy = added.x, added.y
         _click_radial(win, f"review_radial_reclassify_{alternative}", qapp)
         assert {p.id for p in result.parasites} == ids | {added.id}
-        assert added.kind == alternative and (added.x, added.y) == xy
+        assert added.kind == "amastigote" and bool(added.flagellated) == (alternative == "trypomastigote") and (added.x, added.y) == xy
         _undo(win, qapp)
-        assert next(p.kind for p in result.parasites if p.id == added.id) == kind
+        assert bool(next(p.flagellated for p in result.parasites if p.id == added.id)) == (kind == "trypomastigote")
         _undo(win, qapp)
         assert {p.id for p in result.parasites} == ids
     finally:
@@ -1600,8 +1601,8 @@ def test_radial_hover_label_underlines_shortcut_fallbacks_and_compound_keys(
         assert _visible_widgets(win, QWidget, "review_radial_menu")
         assert_hover(
             "review_radial_add_amastigote",
-            "Add amastigote here (<u>4</u>)",
-            "Add amastigote here",
+            "Add amastigote (sin flagelo) here (<u>4</u>)",
+            "Add amastigote (sin flagelo) here",
         )
         _click_radial(win, "review_radial_add_amastigote", qapp)
         added, = [p for p in result.parasites if p.id not in original_ids]
@@ -1774,12 +1775,12 @@ def test_default_window_shows_quick_legend_and_tool_target(tmp_path: Path, qapp)
         )
         assert [n.id for n in result.nuclei] == [1, 2, 3]
         assert [
-            (p.id, p.kind, p.assigned_cell_id) for p in result.parasites
+            (p.id, p.kind, bool(p.flagellated), p.assigned_cell_id) for p in result.parasites
         ] == [
-            (1, "amastigote", 1),
-            (2, "amastigote", 1),
-            (3, "trypomastigote", None),
-            (4, "extracellular", None),
+            (1, "amastigote", False, 1),
+            (2, "amastigote", False, 1),
+            (3, "amastigote", True, None),
+            (4, "amastigote", False, None),
         ]
         assert result.stats.n_cells_total == 3
         assert result.stats.n_amas == 2
@@ -1846,7 +1847,7 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
         result = win.current_result()
         canvas = _canvas(win)
         state = _review_state(win)
-        _tool(win, "add_extracellular", qapp)
+        _tool(win, "add_amastigote", qapp)
         _scene_click(canvas, 350, 160, qapp)
         added = max(result.parasites, key=lambda p: p.id)
         before_stats = result.stats.to_dict()
@@ -3765,7 +3766,7 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         assert kept_manual.manual is True
         assert state.locked_targets == {4}
         locked = next(p for p in result.parasites if p.id == 4)
-        assert locked.kind == "extracellular" and locked.assigned_cell_id is None
+        assert locked.kind == "amastigote" and not locked.flagellated and locked.assigned_cell_id is None
         assert result.stats.to_dict() != base_stats
         assert _review_state(win).pending_edits == base_pending
 
@@ -3877,6 +3878,7 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
     field = session.results[0]
     selected = next(p for p in field.parasites if p.id == 3)
     selected.kind = "amastigote"
+    selected.flagellated = False
     selected.manual = False
     selected.assigned_cell_id = None
     control = next(p for p in field.parasites if p.id == 1)
@@ -3921,7 +3923,7 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
         assert by_id[1].kind == "amastigote"
         assert by_id[1].manual is False
         assert by_id[2].assigned_cell_id == 1
-        assert by_id[4].kind == "extracellular"
+        assert by_id[4].kind == "amastigote" and not by_id[4].flagellated and by_id[4].assigned_cell_id is None
         assert result.stats.to_dict() != base_stats
         assert result.stats.per_host_counts[2] >= 1
         assert result.applied_config == make_config(

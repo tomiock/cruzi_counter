@@ -23,12 +23,8 @@ from ....core.api import (
 from ..config import DEFAULT_CONFIG
 from ..io import extract_dominant_channel
 
-ParasiteKind = Literal["amastigote", "trypomastigote", "extracellular"]
-VALID_PARASITE_KINDS: tuple[ParasiteKind, ...] = (
-    "amastigote",
-    "trypomastigote",
-    "extracellular",
-)
+ParasiteKind = Literal["amastigote"]
+VALID_PARASITE_KINDS: tuple[ParasiteKind, ...] = ("amastigote",)
 
 DETECTOR_STRATEGY_ID = "tcruzi.target_detector.v1"
 CLASSIFIER_STRATEGY_ID = "tcruzi.target_classifier.v1"
@@ -99,10 +95,12 @@ def classify_targets(
         collapsed = bool(m.get("collapse", 0.0))
         cluster_like = bool(m.get("cluster_like", 0.0))
         if collapsed:
-            target.class_id = "trypomastigote"
+            target.class_id = "amastigote"
+            target.flagellated = True
             target.uncertain = False
         elif cluster_like:
             target.class_id = "amastigote"
+            target.flagellated = False
             target.uncertain = False
         else:
             major = float(m.get("major_axis", 0.0))
@@ -133,13 +131,15 @@ def classify_targets(
                 )
             )
             if has_flagellum:
-                target.class_id = "trypomastigote"
+                target.class_id = "amastigote"
+                target.flagellated = True
                 target.uncertain = (
                     tail_len < params.flagellum_max_tail_length * 1.4
                     and aspect < 2.8
                 )
             else:
                 target.class_id = "amastigote"
+                target.flagellated = False
                 target.uncertain = (
                     (
                         tail_len >= params.flagellum_max_tail_length * 0.85

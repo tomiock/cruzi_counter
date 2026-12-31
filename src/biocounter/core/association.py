@@ -379,7 +379,7 @@ def associate(
         target.count_state = None
         target.uncertainty_reason = None
         target.membrane_unknown = False
-        if target.class_id in params.skip_classes:
+        if target.flagellated or target.class_id in params.skip_classes:
             target.host_id = None
             _, distance, _ = _nearest_host(target.x, target.y)
             target.distance_to_host = distance

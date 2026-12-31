@@ -352,6 +352,7 @@ def target_to_dict(target: TargetObject) -> dict[str, Any]:
         "id": int(target.id),
         "geometry": _geometry_to_dict(target.geometry),
         "class_id": target.class_id,
+        "flagellated": bool(target.flagellated),
         "host_id": None if target.host_id is None else int(target.host_id),
         "distance_to_host": (
             None
@@ -377,10 +378,14 @@ def target_from_dict(raw: Any, *, label: str = "target") -> TargetObject:
     if "geometry" not in data:
         raise ValueError(f"{label} is missing required field 'geometry'")
     confidence = data.get("confidence")
+    flagellated = data.get("flagellated", False)
+    if not isinstance(flagellated, bool):
+        raise ValueError(f"{label}.flagellated must be a boolean")
     return TargetObject(
         id=_int_value(data["id"], f"{label}.id"),
         geometry=_geometry_from_dict(data["geometry"], f"{label}.geometry"),
         class_id=_optional_string(data.get("class_id"), f"{label}.class_id"),
+        flagellated=flagellated,
         host_id=_optional_int(data.get("host_id"), f"{label}.host_id"),
         distance_to_host=_optional_number(
             data.get("distance_to_host"), f"{label}.distance_to_host"
