@@ -343,13 +343,8 @@ def _channel_path(item: Any, image_set: Any, channel_id: str) -> Any:
 
 
 def _load_base_rgb(item: Any) -> np.ndarray:
-    ch4_path = getattr(item, "ch4_path", None)
     result = getattr(item, "result", None)
     image_set = getattr(result, "image_set", None) if result is not None else None
-    if not ch4_path:
-        ch4_path = _channel_path(item, image_set, "ch4")
-    if ch4_path:
-        return load_rgb_image(ch4_path)
     ch1_path = _channel_path(item, image_set, "ch1")
     ch2_path = _channel_path(item, image_set, "ch2")
     if not ch1_path or not ch2_path:

@@ -14,7 +14,6 @@ from ...core.api import ChannelSpec, ImageSet, MetadataFieldSpec
 CHANNELS = (
     ChannelSpec("ch1", "Nuclei", order=0, required=True),
     ChannelSpec("ch2", "Parasites", order=1, required=True),
-    ChannelSpec("ch4", "Combined", order=2, required=False),
 )
 METADATA_FIELDS = (
     MetadataFieldSpec("condition", "Condition", "str", 0),
@@ -77,7 +76,7 @@ def _clean_condition_parts(rel_dir: Path) -> list[str]:
 
 
 def discover_image_sets(root_dir: str | Path) -> list[ImageSet]:
-    """Recursively discover matched CH1/CH2(/CH4) TIFF image sets under root_dir."""
+    """Recursively discover matched CH1/CH2 TIFF image sets under root_dir."""
     root = Path(root_dir).resolve()
     grouped: dict[tuple[Path, str], dict[str, Path]] = {}
 
@@ -139,8 +138,6 @@ def discover_image_sets(root_dir: str | Path) -> list[ImageSet]:
             "ch1": files["CH1"],
             "ch2": files["CH2"],
         }
-        if "CH4" in files:
-            channels["ch4"] = files["CH4"]
         if "CONTAR" in files:
             channels["contar"] = files["CONTAR"]
         image_sets.append(

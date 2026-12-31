@@ -318,8 +318,7 @@ def _write_overlays(
         ch_map = res.image_set.channels
         ch1 = load_rgb_image(ch_map["ch1"])
         ch2 = load_rgb_image(ch_map["ch2"])
-        ch4_path = ch_map.get("ch4")
-        ch4 = load_rgb_image(ch4_path) if ch4_path else make_merged_rgb(ch1, ch2)
+        ch4 = make_merged_rgb(ch1, ch2)
         ov = render_overlay(
             ch4,
             res.hosts,
@@ -395,9 +394,9 @@ def _resolve_analyze_inputs(
     args: argparse.Namespace, profile: Profile
 ) -> tuple[list[ImageSet], Path]:
     has_input = args.input is not None
-    has_ch = args.ch1 is not None or args.ch2 is not None or args.ch4 is not None
+    has_ch = args.ch1 is not None or args.ch2 is not None
     if has_input and has_ch:
-        raise InputError("INPUT and --ch1/--ch2/--ch4 are mutually exclusive.")
+        raise InputError("INPUT and --ch1/--ch2 are mutually exclusive.")
     if not has_input and not has_ch:
         raise InputError("Provide either INPUT directory or --ch1 and --ch2.")
 
@@ -416,7 +415,6 @@ def _resolve_analyze_inputs(
         image_set = image_set_from_channels(
             args.ch1,
             args.ch2,
-            ch4=args.ch4,
             sample_id=args.sample_id,
             metadata=metadata,
             profile_id=profile.profile_id,
@@ -603,7 +601,6 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_analyze.add_argument("--ch1", type=Path, default=None, help="ch1 TIFF path.")
     p_analyze.add_argument("--ch2", type=Path, default=None, help="ch2 TIFF path.")
-    p_analyze.add_argument("--ch4", type=Path, default=None, help="Optional ch4 TIFF path.")
     p_analyze.add_argument(
         "--input-format",
         choices=("auto", "standardized", "folder"),

@@ -766,17 +766,10 @@ class ReviewEditor(QWidget):
                 continue
             if path:
                 loaded[scope] = load_rgb_image(path)
-        if combined_scope:
-            combined_path = scope_paths.get(combined_scope)
-            if combined_path and Path(combined_path).exists():
-                try:
-                    loaded[combined_scope] = load_rgb_image(combined_path)
-                except Exception:
-                    pass
-            if combined_scope not in loaded and host_scope in loaded and target_scope in loaded:
-                loaded[combined_scope] = make_merged_rgb(
-                    loaded[host_scope], loaded[target_scope]
-                )
+        if combined_scope and host_scope in loaded and target_scope in loaded:
+            loaded[combined_scope] = make_merged_rgb(
+                loaded[host_scope], loaded[target_scope]
+            )
         return loaded
 
     def _on_channel_changed(self, channel: str) -> None:

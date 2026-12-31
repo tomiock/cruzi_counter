@@ -54,14 +54,11 @@ def make_image_set(
     timepoint: str = "0hpi",
     ch1_path: Any = None,
     ch2_path: Any = None,
-    ch4_path: Any = None,
 ) -> ImageSet:
     channels = {
         "ch1": Path(ch1_path) if ch1_path is not None else None,
         "ch2": Path(ch2_path) if ch2_path is not None else None,
     }
-    if ch4_path is not None:
-        channels["ch4"] = Path(ch4_path)
     return ImageSet(
         sample_id=sample_id,
         metadata={
@@ -83,7 +80,6 @@ def make_field(
     timepoint: str = "0hpi",
     ch1_path: Any = None,
     ch2_path: Any = None,
-    ch4_path: Any = None,
     image_set: ImageSet | None = None,
     hosts: Optional[list[HostObject]] = None,
     border_hosts: Optional[list[HostObject]] = None,
@@ -119,7 +115,6 @@ def make_field(
             timepoint=timepoint,
             ch1_path=ch1_path,
             ch2_path=ch2_path,
-            ch4_path=ch4_path,
         )
     host_list = list(hosts or [])
     border_list = list(border_hosts or [])
@@ -176,7 +171,7 @@ def legacy_field_payload(
         "timepoint": field.timepoint,
         "ch1_path": str(field.ch1_path),
         "ch2_path": str(field.ch2_path),
-        "ch4_path": str(field.ch4_path) if field.ch4_path else None,
+        "ch4_path": None,
         "nuclei": [n.to_dict() for n in field.hosts],
         "border_nuclei": [b.to_dict() for b in field.border_hosts],
         "parasites": [p.to_dict() for p in field.targets],

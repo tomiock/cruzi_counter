@@ -518,6 +518,7 @@ def image_set_to_dict(image_set: ImageSet) -> dict[str, Any]:
         "channels": {
             str(key): (None if value is None else str(value))
             for key, value in image_set.channels.items()
+            if str(key).casefold() != "ch4"
         },
     }
 
@@ -531,6 +532,8 @@ def image_set_from_dict(raw: Any) -> ImageSet:
     channels_raw = _mapping_value(data.get("channels"), "image_set.channels")
     channels: dict[str, Any] = {}
     for key, value in channels_raw.items():
+        if str(key).casefold() == "ch4":
+            continue
         if value is None:
             channels[str(key)] = None
         elif isinstance(value, str):

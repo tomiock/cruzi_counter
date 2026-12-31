@@ -428,7 +428,7 @@ def test_legacy_session_versions_convert_to_review_session(version: int) -> None
     assert field.field_number == 2 and field.timepoint == "24hpi"
     assert field.ch1_path == Path("legacy_CH1.tif")
     assert field.ch2_path == Path("legacy_CH2.tif")
-    assert field.ch4_path == Path("legacy_CH4.tif")
+    assert "ch4" not in field.result.image_set.channels
     assert field.image_shape == (120, 240)
     assert field.image_width == 240 and field.image_height == 120
     assert np.array_equal(field.host_labels, _labels())

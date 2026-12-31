@@ -8,7 +8,12 @@ import numpy as np
 from PIL import Image
 
 from _config_helpers import make_config
-from biocounter.core.storage import result_to_dict
+from biocounter.core.models import ImageSet
+from biocounter.core.storage import (
+    image_set_from_dict,
+    image_set_to_dict,
+    result_to_dict,
+)
 from biocounter.core.api import analyze_image_set
 from biocounter.profiles.tcruzi.io import discover_image_sets
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
@@ -80,12 +85,12 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     sets = discover_image_sets(root)
     assert len(sets) == 1
     img_set = sets[0]
-    assert img_set.ch4_path == ch4_path
+    assert "ch4" not in img_set.channels
     cfg = make_config()
 
     base = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     assert base.nuclei and base.parasites
-    assert base.ch1_path == ch1_path and base.ch2_path == ch2_path and base.ch4_path == ch4_path
+    assert base.ch1_path == ch1_path and base.ch2_path == ch2_path
     base_nuclei, base_parasites = _nuclei(base), _parasites(base)
     assert base_nuclei and base_parasites
 
@@ -105,8 +110,8 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     assert _parasites(reduced_ch2) != base_parasites
     assert {kind for kind, _, _ in _parasites(reduced_ch2)} == {"amastigote"}
 
-    # Restore both; swap CH4 blank/composite: only metadata carries the CH4 file,
-    # detection positions and derived statistics must not change.
+    # Restore both; swap CH4 blank/composite: CH4 is ignored, so no result,
+    # detection position, or statistic may change.
     _write(ch2_path, base_ch2)
     _write(ch4_path, _blank())
     blank_ch4 = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
@@ -118,7 +123,7 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     _write(ch4_path, composite)
     composite_ch4 = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     for result in (blank_ch4, composite_ch4):
-        assert result.ch4_path == img_set.ch4_path == ch4_path
+        assert "ch4" not in result.result.image_set.channels
         assert _nuclei(result) == base_nuclei
         assert _parasites(result) == base_parasites
         assert result.stats.to_dict() == base.stats.to_dict()
@@ -127,3 +132,21 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     for result_payload in (blank_payload, composite_payload):
         result_payload.pop("diagnostics")
     assert blank_payload == composite_payload
+
+
+def test_image_set_storage_drops_legacy_ch4_channel(tmp_path: Path):
+    image_set = ImageSet(
+        sample_id="legacy-ch4",
+        metadata={},
+        channels={
+            "ch1": tmp_path / "CH1.tif",
+            "ch2": tmp_path / "CH2.tif",
+            "ch4": tmp_path / "CH4.tif",
+        },
+    )
+    data = image_set_to_dict(image_set)
+    assert set(data["channels"]) == {"ch1", "ch2"}
+
+    data["channels"]["ch4"] = "legacy_CH4.tif"
+    loaded = image_set_from_dict(data)
+    assert set(loaded.channels) == {"ch1", "ch2"}

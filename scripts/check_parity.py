@@ -327,10 +327,10 @@ def _build_fixtures(root: Path) -> dict[str, dict[str, Path]]:
         }
     ch1, ch2, ch4 = _empty_ch4_arrays()
     folder = root / "empty_ch4"
+    _write_tiff(folder / "CH4.tif", ch4)
     fixtures["empty_ch4"] = {
         "ch1": _write_tiff(folder / "CH1.tif", ch1),
         "ch2": _write_tiff(folder / "CH2.tif", ch2),
-        "ch4": _write_tiff(folder / "CH4.tif", ch4),
     }
     return fixtures
 
@@ -347,8 +347,6 @@ def _image_set(
 ) -> ImageSet:
     paths = fixtures[fixture]
     channels = {"ch1": paths["ch1"], "ch2": paths["ch2"]}
-    if paths.get("ch4") is not None:
-        channels["ch4"] = paths["ch4"]
     return ImageSet(
         sample_id=sample_id,
         metadata={
@@ -855,7 +853,7 @@ def build_controlled_suite() -> dict:
                 {
                     "fixture": "empty_ch4",
                     "fixture_description": (
-                        "80x100 stretch with no nuclei/parasites and a pixel-drawn CH4 "
+                        "80x100 stretch with no nuclei/parasites and an ignored CH4 file "
                         "(red plane 220, single green pixel at (0,0))"
                     ),
                     "config_overrides": {},
@@ -993,9 +991,6 @@ def _real_image_set(root: Path, rel: str) -> ImageSet:
         "ch1": field_dir / "CH1.tif",
         "ch2": field_dir / "CH2.tif",
     }
-    ch4_path = field_dir / "CH4.tif"
-    if ch4_path.is_file():
-        channels["ch4"] = ch4_path
     return ImageSet(
         sample_id=sample_id,
         metadata={

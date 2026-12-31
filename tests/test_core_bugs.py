@@ -659,18 +659,16 @@ def test_validate_image_shapes_and_pipeline_mismatch(tmp_path: Path):
     assert "(30, 40, 3)" in pipeline_msg and "(30, 41, 3)" in pipeline_msg
 
 
-def test_analyze_image_set_rejects_mismatched_ch4(tmp_path: Path):
+def test_analyze_image_set_ignores_mismatched_ch4(tmp_path: Path):
     folder = tmp_path / "cond"
     folder.mkdir()
     Image.fromarray(np.zeros((30, 40, 3), dtype=np.uint8)).save(folder / "4hpi_1_CH1.tif")
     Image.fromarray(np.zeros((30, 40, 3), dtype=np.uint8)).save(folder / "4hpi_1_CH2.tif")
     Image.fromarray(np.zeros((30, 41, 3), dtype=np.uint8)).save(folder / "4hpi_1_CH4.tif")
     img_set = discover_image_sets(tmp_path)[0]
-    assert img_set.ch4_path is not None
-    with pytest.raises(ValueError) as ei:
-        analyze_image_set(img_set, TCRUZI_PROFILE, make_config())
-    msg = str(ei.value)
-    assert "CH4" in msg and str(img_set.ch4_path) in msg and "(30, 41, 3)" in msg
+    assert "ch4" not in img_set.channels
+    result = analyze_image_set(img_set, TCRUZI_PROFILE, make_config())
+    assert result is not None
 
 
 # ---------------------------------------------------------------------------

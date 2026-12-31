@@ -245,7 +245,6 @@ def _make_window_with_field(tmp_path, hosts, targets, *, shape=(300, 300)):
         timepoint="4hpi",
         ch1_path=ch1_path,
         ch2_path=ch1_path,
-        ch4_path=None,
         hosts=list(hosts),
         border_hosts=[],
         targets=list(targets),

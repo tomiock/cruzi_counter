@@ -363,10 +363,6 @@ class ReviewedField:
         return self.result.image_set.channels.get("ch2")
 
     @property
-    def ch4_path(self):
-        return self.result.image_set.channels.get("ch4")
-
-    @property
     def r_mem_px(self) -> float:
         return float(association_value(self.result, "r_mem_px", 0.0) or 0.0)
 

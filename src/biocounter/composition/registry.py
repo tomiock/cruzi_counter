@@ -79,7 +79,6 @@ def image_set_from_channels(
     ch1: str | Path,
     ch2: str | Path,
     *,
-    ch4: str | Path | None = None,
     sample_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
     profile_id: str | None = None,
@@ -89,13 +88,10 @@ def image_set_from_channels(
     get_profile(resolved)
     ch1_path = Path(ch1)
     ch2_path = Path(ch2)
-    ch4_path = Path(ch4) if ch4 is not None else None
-    for label, path in (("ch1", ch1_path), ("ch2", ch2_path), ("ch4", ch4_path)):
+    for label, path in (("ch1", ch1_path), ("ch2", ch2_path)):
         if path is not None and not path.is_file():
             raise InputError(f"Channel file for --{label} does not exist: {path}")
     channels: dict[str, Path] = {"ch1": ch1_path, "ch2": ch2_path}
-    if ch4_path is not None:
-        channels["ch4"] = ch4_path
     meta = dict(metadata) if metadata is not None else {}
     if sample_id is None or not str(sample_id).strip():
         name = ch1_path.name

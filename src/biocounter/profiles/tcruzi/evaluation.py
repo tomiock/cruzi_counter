@@ -200,7 +200,7 @@ def render_benchmark_visuals(
 
         ch1 = load_rgb_image(img_set.ch1_path)
         ch2 = load_rgb_image(img_set.ch2_path)
-        ch4 = load_rgb_image(img_set.ch4_path) if img_set.ch4_path else make_merged_rgb(ch1, ch2)
+        ch4 = make_merged_rgb(ch1, ch2)
         overlay = render_overlay(
             ch4,
             result.hosts,
@@ -228,9 +228,9 @@ def render_benchmark_visuals(
                     )
                 )
             else:
-                panels.append(("Original CH4", ch4))
+                panels.append(("Combined (derived max CH1/CH2)", ch4))
         else:
-            panels.append((f"Original CH4 ({sample_id})", ch4))
+            panels.append((f"Combined (derived max CH1/CH2) ({sample_id})", ch4))
 
         stats_vals = result.stats.values
         pred_cells = int(stats_vals.get("n_cells_total", 0))

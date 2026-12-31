@@ -537,10 +537,6 @@ class ImageSet:
         return self.channels.get("ch2")
 
     @property
-    def ch4_path(self):
-        return self.channels.get("ch4")
-
-    @property
     def contar_path(self):
         return self.channels.get("contar")
 

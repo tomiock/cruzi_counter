@@ -39,7 +39,7 @@ Synthetic fixtures are generated deterministically in temporary directories
 4. `dense_border_default` - clipped border nucleus, interior nucleus, 2+
    amastigotes on one cell, border-owned amastigote, and a trypomastigote.
 5. `dense_border_policy` - same image with border exclusion disabled.
-6. `empty_ch4_edge` - tiny pixel-drawn synthetic CH4 with no nuclei/parasites.
+6. `empty_ch4_edge` - tiny pixel-drawn ignored CH4 file with no nuclei/parasites.
 7. `review_state` - human edits (exclude, discard, add, assign, lock) applied
    through the public `ReviewState` API and recalculated.
 
@@ -93,7 +93,7 @@ runs never write them. Review golden diffs carefully before committing.
 
 Intentional exclusions from the snapshots:
 
-- Input file paths (`ch1_path`/`ch2_path`/`ch4_path`) and temp directory paths.
+- Input file paths (`ch1_path`/`ch2_path`) and temp directory paths.
 - `pack_label_map` base64/zlib blobs; only the int32 label SHA-256 and shape are
   frozen.
 - Nondeterministic XLSX container metadata: zip entry timestamps/order,

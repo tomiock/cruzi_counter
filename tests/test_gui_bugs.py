@@ -171,7 +171,6 @@ def _make_result(
         timepoint="4hpi",
         ch1_path=candidate,
         ch2_path=candidate,
-        ch4_path=None,
         hosts=hosts,
         border_hosts=list(border_nuclei or []),
         targets=targets,
@@ -611,7 +610,6 @@ def test_select_image_partial_load_failure_preserves_previous_state(
                 timepoint="4hpi",
                 ch1_path=folder / f"{name}_CH1.tif",
                 ch2_path=folder / f"{name}_CH2.tif",
-                ch4_path=folder / f"{name}_CH4.tif",
                 stats=compute_stats([], []),
                 applied_config=make_config(),
             )
@@ -703,7 +701,6 @@ def test_redetect_success_updates_border_resets_reviewed_and_marks_dirty(
         timepoint=img_set.timepoint,
         ch1_path=img_set.ch1_path,
         ch2_path=img_set.ch2_path,
-        ch4_path=img_set.ch4_path,
         hosts=[old_nuc],
         targets=[],
         border_hosts=[],

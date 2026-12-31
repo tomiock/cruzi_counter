@@ -110,9 +110,6 @@ class TcruziLegacyAdapter:
         field_number = int(d.get("field_number", 0) or 0)
         timepoint = d.get("timepoint", "unknown")
         channels = {"ch1": Path(d["ch1_path"]), "ch2": Path(d["ch2_path"])}
-        ch4 = d.get("ch4_path")
-        if ch4:
-            channels["ch4"] = Path(ch4)
         image_set = ImageSet(
             sample_id=sample_id,
             metadata={

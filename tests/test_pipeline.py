@@ -25,6 +25,7 @@ from biocounter.profiles.tcruzi.io import discover_image_sets
 from _model_helpers import make_host
 from biocounter.profiles.tcruzi.detection.nuclei import segment_nuclei
 from biocounter.profiles.tcruzi.detection.parasites import detect_parasites
+from biocounter.core.io import make_merged_rgb
 from biocounter.core.storage import unpack_label_map
 from biocounter.core.api import analyze_image_set, detect_image_stages
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
@@ -222,7 +223,7 @@ def test_session_roundtrip_and_excel_export(tmp_path: Path):
 
 
 @pytest.mark.parametrize("run_ch1,run_ch2", [(True, False), (False, True)])
-def test_single_stage_detect_rejects_mismatched_ch4(
+def test_single_stage_detect_ignores_mismatched_ch4(
     tmp_path: Path, run_ch1: bool, run_ch2: bool
 ):
     folder = tmp_path / "MOI10" / "New"
@@ -234,15 +235,13 @@ def test_single_stage_detect_rejects_mismatched_ch4(
     Image.fromarray(ch2).save(folder / "4hpi_1_CH2.tif")
     Image.fromarray(ch4).save(folder / "4hpi_1_CH4.tif")
     img_set = discover_image_sets(tmp_path)[0]
-    assert img_set.ch4_path is not None
+    assert "ch4" not in img_set.channels
 
-    with pytest.raises(ValueError, match="CH4") as exc:
-        stages = ("host_detection",) if run_ch1 else ("target_detection",)
-        detect_image_stages(img_set, TCRUZI_PROFILE, make_config(), stages=stages)
-
-    message = str(exc.value)
-    assert str(img_set.ch4_path) in message
-    assert "(30, 41, 3)" in message
+    stages = ("host_detection",) if run_ch1 else ("target_detection",)
+    detections = detect_image_stages(
+        img_set, TCRUZI_PROFILE, make_config(), stages=stages
+    )
+    assert detections is not None
 
 
 def test_session_roundtrip_preserves_applied_config_and_review_recompute(
@@ -483,6 +482,10 @@ def test_gui_offscreen_smoke(tmp_path: Path):
         assert px_items and not px_items[0].pixmap().isNull()
         combined_key = px_items[0].pixmap().cacheKey()
         assert editor.cmb_channel.currentText() == "CH4" and canvas.scope == "CH4"
+        assert np.array_equal(
+            editor._channels["CH4"],
+            make_merged_rgb(editor._channels["CH1"], editor._channels["CH2"]),
+        )
 
         editor.cmb_channel.setCurrentText("CH1")
         app.processEvents()

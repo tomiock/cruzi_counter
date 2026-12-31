@@ -73,7 +73,6 @@ def _result(
         field_number=field_number,
         ch1_path=ch1,
         ch2_path=ch2,
-        ch4_path=None,
         nuclei=[],
         parasites=[],
         stats=stats or _stats(),
