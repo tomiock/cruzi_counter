@@ -15,7 +15,13 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image
 
-from ..core.api import LinkAnchor, load_rgb_image, make_merged_rgb, render_overlay
+from ..core.api import (
+    LinkAnchor,
+    apply_channel_color,
+    load_rgb_image,
+    make_merged_rgb,
+    render_overlay,
+)
 from .contracts import (
     CellStyle,
     ExcelExportContext,
@@ -466,12 +472,16 @@ def _load_base_rgb(item: Any, profile: Any = None) -> np.ndarray:
     image_set = getattr(result, "image_set", None) if result is not None else None
     host_id: Optional[str] = None
     target_id: Optional[str] = None
+    host_color: Optional[tuple[int, int, int]] = None
+    target_color: Optional[tuple[int, int, int]] = None
     if profile is not None:
         for spec in getattr(profile, "channels", ()):
             if getattr(spec, "role", None) == "host" and host_id is None:
                 host_id = str(spec.id)
+                host_color = getattr(spec, "color", None)
             elif getattr(spec, "role", None) == "target" and target_id is None:
                 target_id = str(spec.id)
+                target_color = getattr(spec, "color", None)
     if (host_id is None or target_id is None) and image_set is not None:
         keys = list(getattr(image_set, "channels", {}).keys())
         if len(keys) >= 2:
@@ -482,8 +492,8 @@ def _load_base_rgb(item: Any, profile: Any = None) -> np.ndarray:
     if not ch1_path or not ch2_path:
         raise ValueError("Field is missing channel paths for image export")
     return make_merged_rgb(
-        load_rgb_image(ch1_path),
-        load_rgb_image(ch2_path),
+        apply_channel_color(load_rgb_image(ch1_path), host_color),
+        apply_channel_color(load_rgb_image(ch2_path), target_color),
     )
 
 

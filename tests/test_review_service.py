@@ -292,7 +292,7 @@ def test_redetect_area_injected_detector_preserves_locks_edits_and_undo():
     outcome = service.redetect_area(
         field,
         [(0, 0), (360, 0), (360, 200), (0, 200)],
-        scope="CH1",
+        scope="ch1",
         detector=detector,
     )
 

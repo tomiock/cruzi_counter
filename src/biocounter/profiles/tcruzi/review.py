@@ -16,7 +16,10 @@ from ...core.api import (
 )
 from .association import BORDER_UNCERTAIN_REASON, compute_stats
 from .config import DEFAULT_CONFIG
-from .io import extract_dominant_channel
+from .io import CHANNELS, channel_display_label, extract_dominant_channel
+
+_HOST_CHANNEL = next(spec for spec in CHANNELS if spec.role == "host")
+_HOST_CHANNEL_LABEL = channel_display_label(_HOST_CHANNEL)
 
 _LEGACY_COMMANDS = {
     "draw_nucleus": "draw_host",
@@ -49,7 +52,7 @@ class ReviewSettings:
     smooth_sigma: float
     min_intensity: float
     snr_threshold: float
-    channel_label: str = "CH1"
+    channel_label: str = _HOST_CHANNEL_LABEL
 
 
 class TcruziReviewPolicy:
@@ -208,7 +211,7 @@ class TcruziReviewPolicy:
                 smooth_sigma=float(cfg.nuclei_smooth_sigma),
                 min_intensity=float(cfg.nuclei_min_intensity),
                 snr_threshold=float(cfg.nuclei_snr_threshold),
-                channel_label="CH1",
+                channel_label=_HOST_CHANNEL_LABEL,
             ),
             extract_dominant_channel,
         )

@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from ..core.api import (
     ConfigValues,
     HostObject,
+    apply_channel_color,
     detect_image_stages,
     load_rgb_image,
     make_merged_rgb,
@@ -53,6 +54,7 @@ from .channels import (
     scope_allows_kind,
     scope_is_combined,
     scope_is_host,
+    scope_role,
     scope_with_role,
 )
 from .canvas import ContourCanvas
@@ -201,23 +203,40 @@ class ReviewEditor(QWidget):
         button.setFocusPolicy(Qt.NoFocus)
         return button
 
+    def _ordered_channel_specs(self) -> tuple[Any, ...]:
+        return tuple(sorted(self._profile.channels, key=lambda spec: spec.order))
+
     def _channel_labels(self) -> dict[str, str]:
         labels = dict(self._ui.channel_labels)
         if labels:
             return labels
-        return {
-            scope: ("Combined" if scope_is_combined(scope, self._ui) else scope)
-            for scope in channel_scopes(self._ui)
-        }
+        fallback: dict[str, str] = {}
+        for spec in self._ordered_channel_specs():
+            role = getattr(spec, "role", None)
+            scope = scope_with_role(role, self._ui) if role else ""
+            if not scope:
+                scope = spec.id
+            fallback[scope] = spec.label or spec.id
+        combined = scope_with_role("combined", self._ui)
+        if combined:
+            fallback[combined] = "Combined"
+        return fallback
 
     def _channel_keys(self) -> tuple[tuple[str, str], ...]:
         if self._ui.channel_keys:
             return tuple(self._ui.channel_keys)
-        scopes = channel_scopes(self._ui)
-        if scopes:
-            return tuple((str(i + 1), scope) for i, scope in enumerate(scopes))
-        specs = sorted(self._profile.channels, key=lambda spec: spec.order)
-        return tuple((str(i + 1), spec.label or spec.id) for i, spec in enumerate(specs))
+        scopes = list(channel_scopes(self._ui))
+        if not scopes:
+            for spec in self._ordered_channel_specs():
+                role = getattr(spec, "role", None)
+                scope = scope_with_role(role, self._ui) if role else ""
+                scope = scope or spec.id
+                if scope and scope not in scopes:
+                    scopes.append(scope)
+            combined = scope_with_role("combined", self._ui)
+            if combined and combined not in scopes:
+                scopes.append(combined)
+        return tuple((str(i + 1), scope) for i, scope in enumerate(scopes))
 
     def _host_scope(self) -> str:
         return scope_with_role("host", self._ui)
@@ -227,6 +246,58 @@ class ReviewEditor(QWidget):
 
     def _combined_scope(self) -> str:
         return scope_with_role("combined", self._ui)
+
+    def _spec_for_role(self, role: str) -> Any:
+        for spec in self._ordered_channel_specs():
+            if getattr(spec, "role", None) == role:
+                return spec
+        return None
+
+    def _spec_for_scope(self, scope: str) -> Any:
+        role = scope_role(scope, self._ui)
+        if role in ("host", "target"):
+            return self._spec_for_role(role)
+        return None
+
+    def _channel_color_for_scope(
+        self, scope: str
+    ) -> Optional[tuple[int, int, int]]:
+        spec = self._spec_for_scope(scope)
+        return getattr(spec, "color", None) if spec is not None else None
+
+    def _channel_tooltips(self) -> dict[str, str]:
+        tips = dict(self._ui.channel_tooltips)
+        labels = self._channel_labels()
+        for _, scope in self._channel_keys():
+            if scope in tips:
+                continue
+            spec = self._spec_for_scope(scope)
+            if spec is not None:
+                parts = [
+                    labels.get(scope, scope),
+                    f"id: {getattr(spec, 'id', '')}",
+                    f"role: {getattr(spec, 'role', '')}",
+                ]
+                fluorophore = str(getattr(spec, "fluorophore", "") or "").strip()
+                if fluorophore:
+                    parts.append(f"fluorophore: {fluorophore}")
+                color = getattr(spec, "color", None)
+                if color is not None:
+                    try:
+                        r, g, b = (int(component) for component in color)
+                        parts.append(f"color: RGB({r}, {g}, {b})")
+                    except (TypeError, ValueError):
+                        pass
+                tips[scope] = " · ".join(parts)
+            elif scope_is_combined(scope, self._ui):
+                tips[scope] = (
+                    f"{labels.get(scope, 'Combined')} "
+                    f"({labels.get(self._host_scope(), 'host')} + "
+                    f"{labels.get(self._target_scope(), 'target')})"
+                )
+            else:
+                tips[scope] = labels.get(scope, scope)
+        return tips
 
     def _channel_switch_hint(self) -> str:
         keys = [key for key, _ in self._channel_keys()]
@@ -299,17 +370,24 @@ class ReviewEditor(QWidget):
         root.setSpacing(0)
 
         ch_labels = self._channel_labels()
+        ch_tooltips = self._channel_tooltips()
         display_bar = QHBoxLayout()
         display_bar.setContentsMargins(4, 3, 4, 3)
         display_bar.setSpacing(6)
         display_bar.addWidget(QLabel("View:", self))
         self.cmb_channel = QComboBox(self)
         self.cmb_channel.setObjectName("review_channel")
-        for label in display_channel_scopes(self._ui):
+        for scope in display_channel_scopes(self._ui):
+            label = ch_labels.get(scope, scope)
             self.cmb_channel.addItem(label)
+            row = self.cmb_channel.count() - 1
+            self.cmb_channel.setItemData(row, scope, Qt.UserRole)
+            self.cmb_channel.setItemData(
+                row, ch_tooltips.get(scope, label), Qt.ToolTipRole
+            )
         self.cmb_channel.setToolTip(
             " | ".join(
-                f"{key} · {ch}: {ch_labels.get(ch, ch)}"
+                f"{key} · {ch_labels.get(ch, ch)}"
                 for key, ch in self._channel_keys()
             )
         )
@@ -476,12 +554,8 @@ class ReviewEditor(QWidget):
         )
 
     def _channel_id_for_role(self, role: str) -> str:
-        specs = sorted(self._profile.channels, key=lambda spec: spec.order)
-        if role == "host" and specs:
-            return specs[0].id
-        if role == "target" and len(specs) >= 2:
-            return specs[1].id
-        return ""
+        spec = self._spec_for_role(role)
+        return str(spec.id) if spec is not None else ""
 
     def _build_display_controls(self) -> None:
         viewport = self.canvas.viewport()
@@ -493,7 +567,6 @@ class ReviewEditor(QWidget):
 
         ch_labels = self._channel_labels()
         key_by_scope = {scope: key for key, scope in self._channel_keys()}
-        specs = sorted(self._profile.channels, key=lambda spec: spec.order)
 
         role_scopes = (
             ("host", self._host_scope()),
@@ -502,7 +575,7 @@ class ReviewEditor(QWidget):
         for idx, (role, scope) in enumerate(role_scopes):
             if not scope:
                 continue
-            ch_id = specs[idx].id if idx < len(specs) else scope
+            ch_id = self._channel_id_for_role(role) or scope
             key_label = key_by_scope.get(scope, str(idx + 1))
             display_label = ch_labels.get(scope, scope)
             btn = ChannelDisplayButton(ch_id, key_label, display_label, overlay)
@@ -698,15 +771,15 @@ class ReviewEditor(QWidget):
         self.btn_inspector.toggled.connect(self.inspector.setVisible)
         self.btn_links.toggled.connect(self._refresh_overlays)
         self.btn_mask.toggled.connect(self.canvas.set_show_exact_boundary)
-        self.cmb_channel.currentTextChanged.connect(self._on_channel_changed)
+        self.cmb_channel.currentIndexChanged.connect(self._on_channel_index_changed)
 
         ch_labels = self._channel_labels()
         for key, channel in self._channel_keys():
-            action = QAction(f"{ch_labels.get(channel, channel)} ({channel})", self)
+            action = QAction(f"{ch_labels.get(channel, channel)} ({key})", self)
             action.setShortcut(QKeySequence(key))
             action.setShortcutContext(Qt.WindowShortcut)
             action.triggered.connect(
-                lambda _checked=False, value=channel: self.cmb_channel.setCurrentText(value)
+                lambda _checked=False, value=channel: self._select_channel_scope(value)
             )
             self.addAction(action)
 
@@ -907,29 +980,46 @@ class ReviewEditor(QWidget):
 
     def _load_channels(self, result: ReviewedField) -> dict[str, np.ndarray]:
         img_set = result.image_set
-        specs = sorted(self._profile.channels, key=lambda spec: spec.order)
-        scopes = channel_scopes(self._ui)
-        scope_paths: dict[str, Any] = {}
-        for idx, spec in enumerate(specs):
-            scope = scopes[idx] if idx < len(scopes) else (spec.label or spec.id)
-            path = img_set.channels.get(spec.id)
-            if not path:
-                path = getattr(img_set, f"{spec.id}_path", None)
-            scope_paths[scope] = path
         loaded: dict[str, np.ndarray] = {}
         host_scope = self._host_scope()
         target_scope = self._target_scope()
         combined_scope = self._combined_scope()
-        for scope, path in scope_paths.items():
+        for spec in self._ordered_channel_specs():
+            role = getattr(spec, "role", None)
+            scope = scope_with_role(role, self._ui) if role else ""
+            scope = scope or spec.id
             if scope == combined_scope:
                 continue
+            path = img_set.channels.get(spec.id)
+            if path is None:
+                path = getattr(img_set, f"{spec.id}_path", None)
             if path:
                 loaded[scope] = load_rgb_image(path)
         if combined_scope and host_scope in loaded and target_scope in loaded:
             loaded[combined_scope] = make_merged_rgb(
-                loaded[host_scope], loaded[target_scope]
+                apply_channel_color(
+                    loaded[host_scope], self._channel_color_for_scope(host_scope)
+                ),
+                apply_channel_color(
+                    loaded[target_scope], self._channel_color_for_scope(target_scope)
+                ),
             )
         return loaded
+
+    def _on_channel_index_changed(self, index: int) -> None:
+        scope = self.cmb_channel.itemData(index)
+        if isinstance(scope, str) and scope:
+            self._on_channel_changed(scope)
+
+    def _select_channel_scope(self, scope: str) -> None:
+        for index in range(self.cmb_channel.count()):
+            if self.cmb_channel.itemData(index) == scope:
+                if self.cmb_channel.currentIndex() == index:
+                    self._on_channel_changed(scope)
+                else:
+                    self.cmb_channel.setCurrentIndex(index)
+                return
+        self._on_channel_changed(scope)
 
     def _on_channel_changed(self, channel: str) -> None:
         self._scope = channel
@@ -964,35 +1054,47 @@ class ReviewEditor(QWidget):
             ):
                 rgb = self._channels[combined_scope]
             else:
-                c1 = apply_display_pipeline(
+                c1 = apply_channel_color(
+                    apply_display_pipeline(
+                        self._channels[host_scope],
+                        s1,
+                        illum_cache=self._illum_cache,
+                        cache_key=(self.current_index, host_id),
+                    ),
+                    self._channel_color_for_scope(host_scope),
+                )
+                c2 = apply_channel_color(
+                    apply_display_pipeline(
+                        self._channels[target_scope],
+                        s2,
+                        illum_cache=self._illum_cache,
+                        cache_key=(self.current_index, target_id),
+                    ),
+                    self._channel_color_for_scope(target_scope),
+                )
+                rgb = np.maximum(c1, c2).astype(np.uint8)
+        elif scope_is_host(ch, self._ui):
+            rgb = apply_channel_color(
+                apply_display_pipeline(
                     self._channels[host_scope],
                     s1,
                     illum_cache=self._illum_cache,
                     cache_key=(self.current_index, host_id),
-                )
-                c2 = apply_display_pipeline(
-                    self._channels[target_scope],
-                    s2,
-                    illum_cache=self._illum_cache,
-                    cache_key=(self.current_index, target_id),
-                )
-                rgb = np.maximum(c1, c2).astype(np.uint8)
-        elif scope_is_host(ch, self._ui):
-            rgb = apply_display_pipeline(
-                self._channels[host_scope],
-                s1,
-                illum_cache=self._illum_cache,
-                cache_key=(self.current_index, host_id),
+                ),
+                self._channel_color_for_scope(host_scope),
             )
         else:
             source = self._channels.get(ch)
             if source is None:
                 source = self._channels[target_scope]
-            rgb = apply_display_pipeline(
-                source,
-                s2,
-                illum_cache=self._illum_cache,
-                cache_key=(self.current_index, target_id),
+            rgb = apply_channel_color(
+                apply_display_pipeline(
+                    source,
+                    s2,
+                    illum_cache=self._illum_cache,
+                    cache_key=(self.current_index, target_id),
+                ),
+                self._channel_color_for_scope(ch),
             )
         self.canvas.set_base_image(rgb, fit=fit)
 

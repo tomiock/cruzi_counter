@@ -29,6 +29,7 @@ from ..core.api import (
     Profile,
     ProfileContractError,
     StageDiagnostics,
+    apply_channel_color,
     load_rgb_image,
     make_merged_rgb,
     render_overlay,
@@ -314,18 +315,21 @@ def _write_overlays(
     if overlay_meta is None:
         raise ProfileContractError("Profile does not define overlay metadata.")
     host_id = target_id = None
+    host_color = target_color = None
     for spec in getattr(profile, "channels", ()) or ():
         if getattr(spec, "role", None) == "host" and host_id is None:
             host_id = str(spec.id)
+            host_color = getattr(spec, "color", None)
         elif getattr(spec, "role", None) == "target" and target_id is None:
             target_id = str(spec.id)
+            target_color = getattr(spec, "color", None)
     if host_id is None or target_id is None:
         raise ProfileContractError("Profile must declare host and target channels.")
     used_names: set[str] = set()
     for res in results:
         ch_map = res.image_set.channels
-        ch1 = load_rgb_image(ch_map[host_id])
-        ch2 = load_rgb_image(ch_map[target_id])
+        ch1 = apply_channel_color(load_rgb_image(ch_map[host_id]), host_color)
+        ch2 = apply_channel_color(load_rgb_image(ch_map[target_id]), target_color)
         ch4 = make_merged_rgb(ch1, ch2)
         ov = render_overlay(
             ch4,

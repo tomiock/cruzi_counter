@@ -15,6 +15,7 @@ from ...review.contracts import (
     UiStatRow,
     UiToolLabel,
 )
+from .io import CHANNELS, channel_display_label, channel_tooltip_text
 
 RGB = tuple[int, int, int]
 
@@ -334,12 +335,38 @@ TCRUZI_ARMED_LABELS: MappingProxyType[str, UiToolLabel] = MappingProxyType(
     }
 )
 
-TCRUZI_CHANNEL_KEYS: tuple[tuple[str, str], ...] = (("1", "CH1"), ("2", "CH2"), ("3", "CH4"))
+_HOST_CHANNEL = next(spec for spec in CHANNELS if spec.role == "host")
+_TARGET_CHANNEL = next(spec for spec in CHANNELS if spec.role == "target")
+_COMBINED_SCOPE = "combined"
+
+TCRUZI_CHANNEL_KEYS: tuple[tuple[str, str], ...] = (
+    ("1", _HOST_CHANNEL.id),
+    ("2", _TARGET_CHANNEL.id),
+    ("3", _COMBINED_SCOPE),
+)
 TCRUZI_CHANNEL_LABELS: MappingProxyType[str, str] = MappingProxyType(
-    {"CH1": "Nuclei", "CH2": "Parasites", "CH4": "Combined"}
+    {
+        _HOST_CHANNEL.id: channel_display_label(_HOST_CHANNEL),
+        _TARGET_CHANNEL.id: channel_display_label(_TARGET_CHANNEL),
+        _COMBINED_SCOPE: "Combinado",
+    }
 )
 TCRUZI_CHANNEL_ROLES: MappingProxyType[str, str] = MappingProxyType(
-    {"CH1": "host", "CH2": "target", "CH4": "combined"}
+    {
+        _HOST_CHANNEL.id: "host",
+        _TARGET_CHANNEL.id: "target",
+        _COMBINED_SCOPE: "combined",
+    }
+)
+TCRUZI_CHANNEL_TOOLTIPS: MappingProxyType[str, str] = MappingProxyType(
+    {
+        _HOST_CHANNEL.id: channel_tooltip_text(_HOST_CHANNEL),
+        _TARGET_CHANNEL.id: channel_tooltip_text(_TARGET_CHANNEL),
+        _COMBINED_SCOPE: (
+            f"Combinado (max de {channel_display_label(_HOST_CHANNEL)} y "
+            f"{channel_display_label(_TARGET_CHANNEL)})"
+        ),
+    }
 )
 
 TCRUZI_SIDEBAR_LABELS: MappingProxyType[str, str] = MappingProxyType(
@@ -427,7 +454,10 @@ TCRUZI_STATS_ROWS: tuple[UiStatRow, ...] = (
     ),
 )
 
-PROVENANCE_TEXT = "CH1 shows the nucleus. The drawn cell territory is a separate estimate."
+PROVENANCE_TEXT = (
+    f"{channel_display_label(_HOST_CHANNEL)} shows the nucleus. "
+    "The drawn cell territory is a separate estimate."
+)
 HINT_TEXT = (
     "<b>Right-click</b> actions (stays armed) · <b>Left-click</b> applies · "
     "<b>Esc</b> Review · <b>Wheel</b> zoom · <b>Space+drag</b> pan · <b>V</b> marks · "
@@ -500,6 +530,7 @@ UI_METADATA = UiMetadata(
     channel_labels=TCRUZI_CHANNEL_LABELS,
     channel_keys=TCRUZI_CHANNEL_KEYS,
     channel_roles=TCRUZI_CHANNEL_ROLES,
+    channel_tooltips=TCRUZI_CHANNEL_TOOLTIPS,
     host_label="Nucleus",
     target_label="Parasite",
     host_ref="nucleus",

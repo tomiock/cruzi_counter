@@ -1367,8 +1367,8 @@ def test_overlap_chooser_proposes_parasite_then_explicit_target_actions(tmp_path
         p1 = next(p for p in result.parasites if p.id == 1)
         p2 = next(p for p in result.parasites if p.id == 2)
         initial_stats = result.stats.to_dict()
-        assert _combo(win, "review_channel").currentText() == "CH4"
-        assert canvas.scope == "CH4"
+        assert _combo(win, "review_channel").currentText() == "Combinado"
+        assert canvas.scope == "combined"
 
         # Mixed left-click asks first: no immediate selection, mutation or actions.
         _scene_click(canvas, p1.x, p1.y, qapp)
@@ -1891,7 +1891,7 @@ def test_radial_lock_icon_state_delete_orbit_and_ch2_scope(tmp_path: Path, qapp)
 
         QTest.keyClick(canvas, Qt.Key_2)
         qapp.processEvents()
-        assert canvas.scope == "CH2"
+        assert canvas.scope == "ch2"
         _scene_click(canvas, added.x, added.y, qapp)
         assert canvas.selection == ("parasite", added.id)
         _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
@@ -1913,13 +1913,29 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
         p3 = next(p for p in result.parasites if p.id == 3)
         n2 = next(n for n in result.nuclei if n.id == 2)
         channel = _combo(win, "review_channel")
-        assert channel.currentText() == "CH4"
-        assert canvas.scope == "CH4"
+        assert channel.currentText() == "Combinado"
+        assert canvas.scope == "combined"
+        assert channel.count() == 3
+        assert [channel.itemText(i) for i in range(channel.count())] == [
+            "Combinado",
+            "Nuclei (CH1)",
+            "Parasites (CH2)",
+        ]
+        assert [channel.itemData(i, Qt.UserRole) for i in range(channel.count())] == [
+            "combined",
+            "ch1",
+            "ch2",
+        ]
+        assert "id: ch1" in channel.itemData(1, Qt.ToolTipRole)
+        assert "role: host" in channel.itemData(1, Qt.ToolTipRole)
+        assert "id: ch2" in channel.itemData(2, Qt.ToolTipRole)
+        assert "role: target" in channel.itemData(2, Qt.ToolTipRole)
+        assert set(win.editor._display_settings) == {"ch1", "ch2"}
 
         _select_parasite(win, 3, qapp)
         QTest.keyClick(canvas, Qt.Key_1)
         qapp.processEvents()
-        assert canvas.scope == "CH1" and channel.currentText() == "CH1"
+        assert canvas.scope == "ch1" and channel.currentText() == "Nuclei (CH1)"
         assert canvas.selection is None
         _scene_click(canvas, p3.x, p3.y, qapp)
         assert canvas.selection is None
@@ -1928,7 +1944,7 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
 
         QTest.keyClick(canvas, Qt.Key_2)
         qapp.processEvents()
-        assert canvas.scope == "CH2" and channel.currentText() == "CH2"
+        assert canvas.scope == "ch2" and channel.currentText() == "Parasites (CH2)"
         assert canvas.selection is None
         _scene_click(canvas, n2.x, n2.y, qapp)
         assert canvas.selection is None
@@ -1937,19 +1953,19 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
 
         QTest.keyClick(canvas, Qt.Key_3)
         qapp.processEvents()
-        assert canvas.scope == "CH4" and channel.currentText() == "CH4"
+        assert canvas.scope == "combined" and channel.currentText() == "Combinado"
         assert canvas.selection == ("parasite", 3)
         _scene_click(canvas, p3.x, p3.y, qapp)
         assert canvas.selection == ("parasite", 3)
         _scene_click(canvas, n2.x, n2.y, qapp)
         assert canvas.selection == ("nucleus", 2)
 
-        channel.setCurrentText("CH2")
+        channel.setCurrentIndex(channel.findData("ch2"))
         qapp.processEvents()
-        assert canvas.scope == "CH2" and canvas.selection is None
-        channel.setCurrentText("CH4")
+        assert canvas.scope == "ch2" and canvas.selection is None
+        channel.setCurrentIndex(channel.findData("combined"))
         qapp.processEvents()
-        assert canvas.scope == "CH4"
+        assert canvas.scope == "combined"
 
         # Nucleus editor shortcut is independent of channel; CH2 refuses it cleanly.
         QTest.keyClick(canvas, Qt.Key_N)
@@ -1986,7 +2002,7 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
         _scene_click(canvas, 350, 280, qapp)
         _scene_click(canvas, 390, 300, qapp)
         assert canvas.has_gesture
-        channel.setCurrentText("CH2")
+        channel.setCurrentIndex(channel.findData("ch2"))
         qapp.processEvents()
         assert not canvas.has_gesture
         assert "review (shift+r)" in _tool_target_text(win).lower()
@@ -2531,7 +2547,7 @@ def test_armed_radial_review_action_persists_until_escape_or_channel_reset(
         stats_before_channel = result.stats.to_dict()
         QTest.keyClick(canvas, Qt.Key_2)
         qapp.processEvents()
-        assert canvas.scope == "CH2"
+        assert canvas.scope == "ch2"
         assert canvas.armed_command is None
         target_text = _tool_target_text(win).lower()
         assert "review (shift+r)" in target_text and "parasites" in target_text
@@ -2598,7 +2614,7 @@ def test_native_windows_radial_activates_parasite_cursor(tmp_path, qapp, native_
         native_user32.SetForegroundWindow(hwnd)
         canvas = _canvas(win)
         viewport = canvas.viewport()
-        _combo(win, "review_channel").setCurrentText("CH2")
+        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("ch2"))
         QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 320, 160)))
         QTest.qWait(80)
         QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 350, 160)))
@@ -3385,14 +3401,14 @@ def test_lasso_group_resets_on_click_escape_mode_scope_and_field(tmp_path: Path,
         # but clears when its marks are out of scope.
         _lasso_scene(canvas, qapp, _LASSO_CLUSTER)
         assert set(canvas.lasso_selection) == expected
-        _combo(win, "review_channel").setCurrentText("CH2")
+        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("ch2"))
         qapp.processEvents()
         assert set(canvas.lasso_selection) == expected
-        _combo(win, "review_channel").setCurrentText("CH1")
+        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("ch1"))
         qapp.processEvents()
         assert canvas.lasso_selection == ()
         assert _lasso_count_text(win) == ""
-        _combo(win, "review_channel").setCurrentText("CH4")
+        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("combined"))
         qapp.processEvents()
 
         # Switching field clears it.
@@ -3773,7 +3789,7 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         assert result.applied_config == make_config()
 
         # CH2-only scope runs only the parasite stage and adds only inside.
-        _combo(win, "review_channel").setCurrentText("CH2")
+        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("ch2"))
         win.sp_par_core.setValue(40.0)
         qapp.processEvents()
         ch2_area = ((60, 250), (150, 250), (150, 320), (60, 320))
@@ -3941,5 +3957,42 @@ def test_lasso_recalculate_selection_updates_parasite_counts_and_undo(
         assert restored[3].kind == "amastigote" and restored[3].manual is False
         assert result.applied_config == make_config()
         assert win.session.config == make_config()
+    finally:
+        _close_window(win, qapp)
+
+
+def test_declared_channel_colors_tint_canvas_after_display_adjustments(
+    tmp_path: Path, qapp
+):
+    from dataclasses import replace
+
+    from biocounter.profiles.tcruzi.io import CHANNELS
+
+    host_spec = replace(CHANNELS[0], color=(0, 255, 0))
+    target_spec = replace(CHANNELS[1], color=(255, 0, 0))
+    alt_profile = replace(
+        TCRUZI_PROFILE, channels=(host_spec, target_spec)
+    )
+    win = _make_window(tmp_path, qapp)
+    try:
+        win.editor._profile = alt_profile
+        win.editor.select_field(0)
+        win.editor._select_channel_scope("combined")
+        qapp.processEvents()
+
+        def _pixel() -> tuple[int, int, int]:
+            image = win.editor.canvas._pixmap_item.pixmap().toImage()
+            color = image.pixelColor(0, 0)
+            return (color.red(), color.green(), color.blue())
+
+        # Field background: host=30, target=50. Combined = max(green*tint, red*tint).
+        assert _pixel() == (50, 30, 0)
+        host_settings = replace(
+            win.editor.get_display_settings("ch1"), gain=0.5
+        )
+        win.editor.set_display_settings("ch1", host_settings)
+        qapp.processEvents()
+        # Color is applied after display adjustments: 30*0.5=15.
+        assert _pixel() == (50, 15, 0)
     finally:
         _close_window(win, qapp)

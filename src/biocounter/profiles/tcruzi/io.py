@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import colorsys
 import hashlib
 from pathlib import Path
 import re
@@ -38,6 +39,80 @@ METADATA_FIELDS = (
     MetadataFieldSpec("field_number", "Field number", "int", 2),
     MetadataFieldSpec("timepoint", "Timepoint", "str", 3),
 )
+
+def _color_display_name(color: tuple[int, int, int]) -> str:
+    """Return a short Spanish color name for a channel RGB triple."""
+    r, g, b = (max(0, min(255, int(component))) for component in color)
+    high, low = max(r, g, b), min(r, g, b)
+    if high - low <= 24:
+        if high >= 230:
+            return "blanco"
+        if high <= 25:
+            return "negro"
+        return "gris"
+    hue, _saturation, _value = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+    degrees = hue * 360.0
+    if degrees < 15 or degrees >= 345:
+        return "rojo"
+    if degrees < 45:
+        return "naranja"
+    if degrees < 70:
+        return "amarillo"
+    if degrees < 165:
+        return "verde"
+    if degrees < 200:
+        return "cian"
+    if degrees < 260:
+        return "azul"
+    if degrees < 320:
+        return "violeta"
+    return "magenta"
+
+
+def channel_display_label(spec: ChannelSpec) -> str:
+    """Derive the visible label from a channel label and declared metadata."""
+    base = str(getattr(spec, "label", "") or getattr(spec, "id", "")).strip()
+    qualifiers: list[str] = []
+    color = getattr(spec, "color", None)
+    if color is not None:
+        try:
+            rgb = tuple(int(component) for component in color)
+            if len(rgb) == 3:
+                qualifiers.append(_color_display_name(rgb))
+        except (TypeError, ValueError):
+            pass
+    fluorophore = str(getattr(spec, "fluorophore", "") or "").strip()
+    if fluorophore:
+        qualifiers.append(fluorophore)
+    if not qualifiers:
+        aliases = tuple(getattr(spec, "aliases", ()) or ())
+        if aliases:
+            qualifiers.append(str(aliases[0]))
+        else:
+            qualifiers.append(str(getattr(spec, "id", "")))
+    suffix = " · ".join(part for part in qualifiers if part)
+    return f"{base} ({suffix})" if base and suffix else base
+
+
+def channel_tooltip_text(spec: ChannelSpec) -> str:
+    """Build a tooltip including stable id, role, and optical metadata."""
+    parts = [
+        channel_display_label(spec),
+        f"id: {getattr(spec, 'id', '')}",
+        f"role: {getattr(spec, 'role', '')}",
+    ]
+    fluorophore = str(getattr(spec, "fluorophore", "") or "").strip()
+    if fluorophore:
+        parts.append(f"fluorophore: {fluorophore}")
+    color = getattr(spec, "color", None)
+    if color is not None:
+        try:
+            r, g, b = (int(component) for component in color)
+            parts.append(f"color: RGB({r}, {g}, {b})")
+        except (TypeError, ValueError):
+            pass
+    return " · ".join(parts)
+
 
 _TOKEN_SPLIT_RE = re.compile(r"[_\-\.\s]+")
 _TIFF_RE = re.compile(r"\.tif{1,2}$", re.IGNORECASE)

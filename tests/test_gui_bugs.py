@@ -482,7 +482,7 @@ def test_load_second_session_clears_undo_and_stale_channels(window, tmp_path: Pa
         fresh_border_nuclei=[],
         fresh_parasites=[],
     )
-    old_ch1 = window.editor._channels["CH1"]
+    old_ch1 = window.editor._channels["ch1"]
 
     second = _make_result(tmp_path, name="second")
     sess2 = SessionData(root_dir=str(tmp_path), config=make_config(), results=[second])
@@ -492,9 +492,9 @@ def test_load_second_session_clears_undo_and_stale_channels(window, tmp_path: Pa
     assert window.current_result() is second
     assert window.editor.undo() is False
     assert window.list_images.count() == 1
-    assert window.editor._channels["CH1"] is not old_ch1
-    assert window.editor._channels["CH1"] is not None
-    assert window.editor._channels["CH1"].shape == (80, 80, 3)
+    assert window.editor._channels["ch1"] is not old_ch1
+    assert window.editor._channels["ch1"] is not None
+    assert window.editor._channels["ch1"].shape == (80, 80, 3)
 
 
 # ---------------------------------------------------------------------------
@@ -592,7 +592,7 @@ def test_select_image_partial_load_failure_preserves_previous_state(
     folder = tmp_path / "files"
     folder.mkdir()
     for name in ("4hpi_1", "4hpi_2"):
-        for ch in ("CH1", "CH2"):
+        for ch in ("ch1", "ch2"):
             value = 10 if name == "4hpi_1" else 30
             Image.fromarray(np.full((60, 60, 3), value, dtype=np.uint8)).save(
                 folder / f"{name}_{ch}.tif"
@@ -629,9 +629,9 @@ def test_select_image_partial_load_failure_preserves_previous_state(
     assert window.current_index == 0
     assert window.current_result() is original_result
     assert window.list_images.currentRow() == 0
-    assert window.editor._channels["CH1"] is original_channels["CH1"]
-    assert window.editor._channels["CH2"] is original_channels["CH2"]
-    assert window.editor._channels["CH4"] is original_channels["CH4"]
+    assert window.editor._channels["ch1"] is original_channels["ch1"]
+    assert window.editor._channels["ch2"] is original_channels["ch2"]
+    assert window.editor._channels["combined"] is original_channels["combined"]
     assert window.editor.undo() is False
 
 
@@ -940,7 +940,7 @@ def test_batch_cancel_marks_session_partial_and_preserves_results(
     folder = tmp_path / "batch_cancel"
     folder.mkdir()
     for i in (1, 2, 3):
-        for ch in ("CH1", "CH2"):
+        for ch in ("ch1", "ch2"):
             Image.fromarray(np.zeros((120, 120, 3), dtype=np.uint8)).save(
                 folder / f"4hpi_{i}_{ch}.tif"
             )
@@ -1076,7 +1076,7 @@ def test_close_during_active_batch_cancels_and_waits(
     folder = tmp_path / "batch_close"
     folder.mkdir()
     for i in (1, 2, 3, 4):
-        for ch in ("CH1", "CH2"):
+        for ch in ("ch1", "ch2"):
             Image.fromarray(np.zeros((120, 120, 3), dtype=np.uint8)).save(
                 folder / f"4hpi_{i}_{ch}.tif"
             )

@@ -127,6 +127,7 @@ from .geometry import (
     signed_polygon_area,
 )
 from .io import (
+    apply_channel_color,
     load_rgb_image,
     make_merged_rgb,
     read_microscope_metadata,
@@ -290,6 +291,7 @@ __all__ = [
     "run_benchmark",
     "estimate_background_and_illumination",
     "load_config_file",
+    "apply_channel_color",
     "load_rgb_image",
     "make_merged_rgb",
     "migrate_v1_to_v2",

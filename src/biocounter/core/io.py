@@ -65,6 +65,37 @@ def load_rgb_image(path: str | Path, max_value: Optional[float] = None) -> np.nd
         return scaled
 
 
+def apply_channel_color(
+    image: np.ndarray,
+    color: Optional[tuple[int, int, int]],
+) -> np.ndarray:
+    """Tint a monochrome RGB image with a declared channel color.
+
+    Already-colored RGB images and channels without a declared color are
+    returned unchanged. Monochrome images (R == G == B) are scaled per channel
+    by ``gray * color / 255`` with deterministic rounding.
+    """
+    if color is None:
+        return image
+    if not isinstance(color, (tuple, list)) or len(color) != 3:
+        raise ValueError("Channel color must be an (R, G, B) triple")
+    rgb = tuple(int(component) for component in color)
+    if any(component < 0 or component > 255 for component in rgb):
+        raise ValueError("Channel color components must be in 0..255")
+    arr = np.asarray(image)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError("Image must have shape (H, W, 3)")
+    if not (
+        np.array_equal(arr[..., 0], arr[..., 1])
+        and np.array_equal(arr[..., 0], arr[..., 2])
+    ):
+        return image
+    gray = arr[..., 0].astype(np.float32)
+    scale = np.asarray(rgb, dtype=np.float32) / 255.0
+    tinted = np.clip(np.rint(gray[..., None] * scale), 0.0, 255.0)
+    return tinted.astype(np.uint8)
+
+
 def validate_image_shapes(
     first: np.ndarray,
     second: np.ndarray,

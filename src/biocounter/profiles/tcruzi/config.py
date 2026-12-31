@@ -3,149 +3,161 @@
 from __future__ import annotations
 
 from ...core.api import ConfigFieldSpec, ConfigGroupSpec, ConfigSchema, ConfigValues
+from .io import CHANNELS, channel_display_label
+
+_HOST_CHANNEL = next(spec for spec in CHANNELS if spec.role == "host")
+_TARGET_CHANNEL = next(spec for spec in CHANNELS if spec.role == "target")
+_HOST_GROUP = _HOST_CHANNEL.id
+_TARGET_GROUP = _TARGET_CHANNEL.id
+_HOST_REF = str(_HOST_CHANNEL.id).upper()
+_TARGET_REF = str(_TARGET_CHANNEL.id).upper()
+_HOST_LABEL = channel_display_label(_HOST_CHANNEL)
+_TARGET_LABEL = channel_display_label(_TARGET_CHANNEL)
 
 CONFIG_SCHEMA = ConfigSchema(
     fields=(
-        # CH1 host detection (14 fields)
+        # Host detection (14 fields)
         ConfigFieldSpec(
-            "nuclei_bg_radius", "int", 85, "host_detection", "CH1",
+            "nuclei_bg_radius", "int", 85, "host_detection", _HOST_GROUP,
             "Background radius", 20, 300, 5,
         ),
         ConfigFieldSpec(
-            "nuclei_illum_floor", "float", 0.22, "host_detection", "CH1",
+            "nuclei_illum_floor", "float", 0.22, "host_detection", _HOST_GROUP,
             "Illumination floor", 0.10, 0.50, 0.01,
-            help="Safe range 0.10-0.50 for CH1 multiplicative illumination compensation.",
+            help=f"Safe range 0.10-0.50 for {_HOST_REF} multiplicative illumination compensation.",
         ),
         ConfigFieldSpec(
-            "nuclei_smooth_sigma", "float", 1.8, "host_detection", "CH1",
+            "nuclei_smooth_sigma", "float", 1.8, "host_detection", _HOST_GROUP,
             "Smoothing sigma", 0.5, 6.0, 0.1,
         ),
         ConfigFieldSpec(
-            "nuclei_snr_threshold", "float", 3.8, "host_detection", "CH1",
+            "nuclei_snr_threshold", "float", 3.8, "host_detection", _HOST_GROUP,
             "SNR threshold", 1.0, 12.0, 0.1,
         ),
         ConfigFieldSpec(
-            "nuclei_min_intensity", "float", 6.0, "host_detection", "CH1",
+            "nuclei_min_intensity", "float", 6.0, "host_detection", _HOST_GROUP,
             "Minimum intensity", 0.0, 80.0, 1.0,
         ),
         ConfigFieldSpec(
-            "nuclei_min_area", "int", 420, "host_detection", "CH1",
+            "nuclei_min_area", "int", 420, "host_detection", _HOST_GROUP,
             "Minimum area (px)", 50, 10000, 10,
         ),
         ConfigFieldSpec(
-            "nuclei_max_area", "int", 28000, "host_detection", "CH1",
+            "nuclei_max_area", "int", 28000, "host_detection", _HOST_GROUP,
             "Maximum area (px)", 500, 100000, 100,
         ),
         ConfigFieldSpec(
-            "nuclei_min_solidity", "float", 0.68, "host_detection", "CH1",
+            "nuclei_min_solidity", "float", 0.68, "host_detection", _HOST_GROUP,
             "Minimum solidity", 0.1, 1.0, 0.01,
         ),
         ConfigFieldSpec(
-            "nuclei_split_smooth_sigma", "float", 2.6, "host_detection", "CH1",
+            "nuclei_split_smooth_sigma", "float", 2.6, "host_detection", _HOST_GROUP,
             "Split smoothing sigma", 0.5, 8.0, 0.1,
         ),
         ConfigFieldSpec(
-            "nuclei_split_min_distance", "int", 17, "host_detection", "CH1",
+            "nuclei_split_min_distance", "int", 17, "host_detection", _HOST_GROUP,
             "Split peak distance", 3, 80, 1,
         ),
         ConfigFieldSpec(
-            "nuclei_border_margin", "int", 2, "host_detection", "CH1",
+            "nuclei_border_margin", "int", 2, "host_detection", _HOST_GROUP,
             "Border margin (px)", 0, 50, 1,
         ),
         ConfigFieldSpec(
-            "exclude_border_nuclei", "bool", True, "host_detection", "CH1",
+            "exclude_border_nuclei", "bool", True, "host_detection", _HOST_GROUP,
             "Exclude border nuclei",
         ),
         ConfigFieldSpec(
-            "border_blocker_min_area", "int", 1000, "host_detection", "CH1",
+            "border_blocker_min_area", "int", 1000, "host_detection", _HOST_GROUP,
             "Border blocker min area", 0, 100000, 50,
         ),
         ConfigFieldSpec(
-            "border_blocker_max_radius_px", "float", 60.0, "host_detection", "CH1",
+            "border_blocker_max_radius_px", "float", 60.0, "host_detection", _HOST_GROUP,
             "Border blocker max radius", 1.0, 500.0, 1.0,
         ),
-        # CH2 target detection (12 fields)
+        # Target detection (12 fields)
         ConfigFieldSpec(
             "parasite_illumination_compensation", "bool", False,
-            "target_detection", "CH2", "Illumination compensation (CH2)",
+            "target_detection", _TARGET_GROUP,
+            f"Illumination compensation ({_TARGET_REF})",
             help=(
-                "Opt-in multiplicative illumination correction for CH2. "
+                f"Opt-in multiplicative illumination correction for {_TARGET_REF}. "
                 "Enabling changes counts and requires re-baseline; "
                 "default off preserves parity and goldens."
             ),
         ),
         ConfigFieldSpec(
             "parasite_illum_floor", "float", 0.50,
-            "target_detection", "CH2", "Illumination floor (CH2)",
+            "target_detection", _TARGET_GROUP,
+            f"Illumination floor ({_TARGET_REF})",
             0.22, 0.50, 0.01,
             help=(
-                "Lower clamp for CH2 illumination compensation when enabled "
+                f"Lower clamp for {_TARGET_REF} illumination compensation when enabled "
                 "(safe range 0.22-0.50; default 0.50)."
             ),
         ),
         ConfigFieldSpec(
-            "parasite_bg_sigma", "float", 25.0, "target_detection", "CH2",
+            "parasite_bg_sigma", "float", 25.0, "target_detection", _TARGET_GROUP,
             "Background sigma", 1.0, 120.0, 1.0,
         ),
         ConfigFieldSpec(
-            "parasite_core_snr", "float", 7.5, "target_detection", "CH2",
+            "parasite_core_snr", "float", 7.5, "target_detection", _TARGET_GROUP,
             "Core SNR", 1.0, 30.0, 0.1,
         ),
         ConfigFieldSpec(
-            "parasite_core_min_intensity", "float", 22.0, "target_detection", "CH2",
+            "parasite_core_min_intensity", "float", 22.0, "target_detection", _TARGET_GROUP,
             "Core minimum intensity", 0.0, 120.0, 1.0,
         ),
         ConfigFieldSpec(
-            "parasite_tail_snr", "float", 2.6, "target_detection", "CH2",
+            "parasite_tail_snr", "float", 2.6, "target_detection", _TARGET_GROUP,
             "Tail SNR", 0.5, 20.0, 0.1,
         ),
         ConfigFieldSpec(
-            "parasite_tail_min_intensity", "float", 6.0, "target_detection", "CH2",
+            "parasite_tail_min_intensity", "float", 6.0, "target_detection", _TARGET_GROUP,
             "Tail minimum intensity", 0.0, 80.0, 1.0,
         ),
         ConfigFieldSpec(
-            "parasite_min_peak_intensity", "float", 28.0, "target_detection", "CH2",
+            "parasite_min_peak_intensity", "float", 28.0, "target_detection", _TARGET_GROUP,
             "Minimum peak intensity", 0.0, 160.0, 1.0,
         ),
         ConfigFieldSpec(
-            "parasite_min_area", "int", 10, "target_detection", "CH2",
+            "parasite_min_area", "int", 10, "target_detection", _TARGET_GROUP,
             "Minimum core area (px)", 1, 500, 1,
         ),
         ConfigFieldSpec(
-            "parasite_max_single_area", "int", 900, "target_detection", "CH2",
+            "parasite_max_single_area", "int", 900, "target_detection", _TARGET_GROUP,
             "Maximum single area (px)", 20, 20000, 10,
         ),
         ConfigFieldSpec(
-            "parasite_split_min_distance", "int", 7, "target_detection", "CH2",
+            "parasite_split_min_distance", "int", 7, "target_detection", _TARGET_GROUP,
             "Split peak distance", 2, 80, 1,
         ),
         ConfigFieldSpec(
-            "parasite_split_smooth_sigma", "float", 1.2, "target_detection", "CH2",
+            "parasite_split_smooth_sigma", "float", 1.2, "target_detection", _TARGET_GROUP,
             "Split smoothing sigma", 0.1, 8.0, 0.1,
         ),
         # CH2 flagellum classification (6 fields)
         ConfigFieldSpec(
-            "flagellum_max_tail_length", "float", 24.0, "target_classification", "CH2",
+            "flagellum_max_tail_length", "float", 24.0, "target_classification", _TARGET_GROUP,
             "Flagellum tail length", 1.0, 120.0, 0.5,
         ),
         ConfigFieldSpec(
-            "flagellum_max_aspect_ratio", "float", 2.35, "target_classification", "CH2",
+            "flagellum_max_aspect_ratio", "float", 2.35, "target_classification", _TARGET_GROUP,
             "Flagellum aspect ratio", 1.0, 100.0, 0.05,
         ),
         ConfigFieldSpec(
-            "flagellum_min_solidity", "float", 0.78, "target_classification", "CH2",
+            "flagellum_min_solidity", "float", 0.78, "target_classification", _TARGET_GROUP,
             "Flagellum minimum solidity", 0.0, 1.0, 0.01,
         ),
         ConfigFieldSpec(
-            "flagellum_max_enclosing_fill", "float", 0.42, "target_classification", "CH2",
+            "flagellum_max_enclosing_fill", "float", 0.42, "target_classification", _TARGET_GROUP,
             "Flagellum enclosing fill", 0.05, 1.0, 0.01,
         ),
         ConfigFieldSpec(
-            "flagellum_max_major_axis", "float", 36.0, "target_classification", "CH2",
+            "flagellum_max_major_axis", "float", 36.0, "target_classification", _TARGET_GROUP,
             "Flagellum major axis", 1.0, 200.0, 0.5,
         ),
         ConfigFieldSpec(
-            "flagellum_tail_area_ratio", "float", 3.5, "target_classification", "CH2",
+            "flagellum_tail_area_ratio", "float", 3.5, "target_classification", _TARGET_GROUP,
             "Tail/core area ratio", 1.0, 100.0, 0.1,
         ),
         # Association (10 fields)
@@ -191,8 +203,8 @@ CONFIG_SCHEMA = ConfigSchema(
         ),
     ),
     groups=(
-        ConfigGroupSpec("CH1", "Nuclei (CH1)", 0),
-        ConfigGroupSpec("CH2", "Parasites & Flagella (CH2)", 1),
+        ConfigGroupSpec(_HOST_GROUP, _HOST_LABEL, 0),
+        ConfigGroupSpec(_TARGET_GROUP, f"{_TARGET_LABEL} & Flagella", 1),
         ConfigGroupSpec("ASSOC", "Cell-Parasite Association", 2),
     ),
 )

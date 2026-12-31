@@ -121,12 +121,12 @@ def test_canvas_selection_highlights_only_selected_split_part(qapp):
 
 
 def test_split_and_merge_are_rejected_in_host_scope():
-    assert not scope_allows_action("CH1", "split_cluster", UI_METADATA)
-    assert not scope_allows_action("CH1", "merge_clusters", UI_METADATA)
-    assert scope_allows_action("CH2", "split_cluster", UI_METADATA)
-    assert scope_allows_action("CH2", "merge_clusters", UI_METADATA)
-    assert scope_allows_action("CH4", "split_cluster", UI_METADATA)
-    assert scope_allows_action("CH4", "merge_clusters", UI_METADATA)
+    assert not scope_allows_action("ch1", "split_cluster", UI_METADATA)
+    assert not scope_allows_action("ch1", "merge_clusters", UI_METADATA)
+    assert scope_allows_action("ch2", "split_cluster", UI_METADATA)
+    assert scope_allows_action("ch2", "merge_clusters", UI_METADATA)
+    assert scope_allows_action("combined", "split_cluster", UI_METADATA)
+    assert scope_allows_action("combined", "merge_clusters", UI_METADATA)
 
 
 def test_canvas_radial_split_and_merge_visibility(qapp):

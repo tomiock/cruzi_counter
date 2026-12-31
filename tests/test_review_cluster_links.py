@@ -351,10 +351,10 @@ def test_canvas_cluster_links_styles_scope_toggle_and_zoom():
     assert len(_line_items(canvas)) == 4
 
     # Scope: links require both roles visible.
-    for scope in ("CH1", "CH2"):
+    for scope in ("ch1", "ch2"):
         canvas.set_scope(scope)
         assert _line_items(canvas) == []
-    canvas.set_scope("CH4")
+    canvas.set_scope("combined")
     assert len(_line_items(canvas)) == 4
 
 

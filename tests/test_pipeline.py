@@ -481,25 +481,32 @@ def test_gui_offscreen_smoke(tmp_path: Path):
         ]
         assert px_items and not px_items[0].pixmap().isNull()
         combined_key = px_items[0].pixmap().cacheKey()
-        assert editor.cmb_channel.currentText() == "CH4" and canvas.scope == "CH4"
+        assert (
+            editor.cmb_channel.currentText() == "Combinado"
+            and canvas.scope == "combined"
+        )
         assert np.array_equal(
-            editor._channels["CH4"],
-            make_merged_rgb(editor._channels["CH1"], editor._channels["CH2"]),
+            editor._channels["combined"],
+            make_merged_rgb(editor._channels["ch1"], editor._channels["ch2"]),
         )
 
-        editor.cmb_channel.setCurrentText("CH1")
+        editor.cmb_channel.setCurrentIndex(editor.cmb_channel.findData("ch1"))
         app.processEvents()
-        assert canvas.scope == "CH1"
+        assert canvas.scope == "ch1"
+        assert editor.cmb_channel.currentText() == "Nuclei (CH1)"
         assert px_items[0].pixmap().cacheKey() != combined_key
 
-        editor.cmb_channel.setCurrentText("CH2")
+        editor.cmb_channel.setCurrentIndex(editor.cmb_channel.findData("ch2"))
         app.processEvents()
-        assert canvas.scope == "CH2"
+        assert canvas.scope == "ch2"
+        assert editor.cmb_channel.currentText() == "Parasites (CH2)"
         ch2_key = px_items[0].pixmap().cacheKey()
 
-        editor.cmb_channel.setCurrentText("CH4")
+        editor.cmb_channel.setCurrentIndex(
+            editor.cmb_channel.findData("combined")
+        )
         app.processEvents()
-        assert canvas.scope == "CH4"
+        assert canvas.scope == "combined"
         assert px_items[0].pixmap().cacheKey() != ch2_key
 
         # Fit keeps the image inside the viewport; 1:1 resets to unit scale.

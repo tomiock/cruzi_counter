@@ -155,6 +155,7 @@ class UiMetadata:
     channel_keys: tuple[tuple[str, str], ...] = ()
     # Maps visual channel scope name to role: "host", "target", or "combined".
     channel_roles: Mapping[str, str] = field(default_factory=dict)
+    channel_tooltips: Mapping[str, str] = field(default_factory=dict)
     parameter_widget_names: Mapping[str, str] = field(default_factory=dict)
     host_label: str = "Host"
     target_label: str = "Target"

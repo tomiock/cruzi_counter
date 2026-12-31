@@ -16,6 +16,7 @@ from ...core.api import (
     EvaluationSpec,
     GroundTruthRecord,
     ImageAnalysisResult,
+    apply_channel_color,
     load_rgb_image,
     make_merged_rgb,
     render_overlay,
@@ -200,9 +201,20 @@ def render_benchmark_visuals(
 
         host_id = resolve_channel_id(CHANNELS, "host")
         target_id = resolve_channel_id(CHANNELS, "target")
-        ch1 = load_rgb_image(img_set.channels[host_id])
-        ch2 = load_rgb_image(img_set.channels[target_id])
+        host_spec = next(spec for spec in CHANNELS if spec.id == host_id)
+        target_spec = next(spec for spec in CHANNELS if spec.id == target_id)
+        host_color = getattr(host_spec, "color", None)
+        target_color = getattr(target_spec, "color", None)
+        ch1 = apply_channel_color(
+            load_rgb_image(img_set.channels[host_id]), host_color
+        )
+        ch2 = apply_channel_color(
+            load_rgb_image(img_set.channels[target_id]), target_color
+        )
         ch4 = make_merged_rgb(ch1, ch2)
+        combined_label = (
+            f"Combined ({host_spec.label} + {target_spec.label})"
+        )
         overlay = render_overlay(
             ch4,
             result.hosts,
@@ -231,9 +243,9 @@ def render_benchmark_visuals(
                     )
                 )
             else:
-                panels.append(("Combined (derived max CH1/CH2)", ch4))
+                panels.append((combined_label, ch4))
         else:
-            panels.append((f"Combined (derived max CH1/CH2) ({sample_id})", ch4))
+            panels.append((f"{combined_label} ({sample_id})", ch4))
 
         stats_vals = result.stats.values
         pred_cells = int(stats_vals.get("n_cells_total", 0))
