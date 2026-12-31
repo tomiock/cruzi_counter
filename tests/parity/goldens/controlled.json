@@ -1002,7 +1002,7 @@
       "descriptor": {
         "config_overrides": {},
         "fixture": "empty_ch4",
-        "fixture_description": "80x100 stretch with no nuclei/parasites and a pixel-drawn CH4 (red plane 220, single green pixel at (0,0))",
+        "fixture_description": "80x100 stretch with no nuclei/parasites and an ignored CH4 file (red plane 220, single green pixel at (0,0))",
         "metadata": {
           "condition": "controlled-empty",
           "field_label": "N1",
