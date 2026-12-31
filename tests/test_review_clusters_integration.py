@@ -211,3 +211,298 @@ def test_canvas_live_cluster_contours_style_and_toggle():
 
     canvas.draw_detections(result, show_overlays=False)
     assert canvas._overlay_items == []
+
+
+def _dashed_cluster_contours(canvas: ContourCanvas) -> list[QGraphicsPolygonItem]:
+    return [
+        item
+        for item in canvas._overlay_items
+        if isinstance(item, QGraphicsPolygonItem)
+        and item.pen().style() == Qt.CustomDashLine
+    ]
+
+
+def _make_window_with_field(tmp_path, hosts, targets, *, shape=(300, 300)):
+    from pathlib import Path
+    from PIL import Image
+    from PySide6.QtCore import QSettings
+    from biocounter.profiles.tcruzi.association import compute_stats
+    from biocounter.profiles.tcruzi.io import discover_image_sets
+    from biocounter.review.session import SessionData
+    from biocounter.ui.gui import BiocounterMainWindow
+    from tests._field_helpers import make_field
+
+    app = QApplication.instance() or QApplication([])
+    ch1_path = Path(tmp_path) / "sample_CH1.tif"
+    if not ch1_path.exists():
+        h, w = shape
+        Image.fromarray(np.zeros((h, w, 3), dtype=np.uint8)).save(ch1_path)
+    res = make_field(
+        sample_id="sample",
+        condition="cond",
+        field_label="4hpi_1",
+        field_number=1,
+        timepoint="4hpi",
+        ch1_path=ch1_path,
+        ch2_path=ch1_path,
+        ch4_path=None,
+        hosts=list(hosts),
+        border_hosts=[],
+        targets=list(targets),
+        stats=compute_stats(list(hosts), list(targets)),
+        applied_config=copy.deepcopy(DEFAULT_CONFIG),
+        reviewed=False,
+        image_height=shape[0],
+        image_width=shape[1],
+    )
+    settings = QSettings(str(Path(tmp_path) / "settings.ini"), QSettings.IniFormat)
+    win = BiocounterMainWindow(
+        settings=settings,
+        autosave_dir=Path(tmp_path) / "autosave",
+        profile=TCRUZI_PROFILE,
+        discover_fn=discover_image_sets,
+    )
+    sess = SessionData(
+        root_dir=str(tmp_path),
+        config=copy.deepcopy(DEFAULT_CONFIG),
+        results=[res],
+    )
+    win._load_session_object(sess, dirty=False)
+    app.processEvents()
+    return win, res, app
+
+
+def test_gui_assign_dispatch_and_lasso_expand_cluster_and_undo(tmp_path):
+    h1 = make_host(1, 80.0, 50.0, equiv_radius=20.0)
+    h2 = make_host(2, 220.0, 50.0, equiv_radius=20.0)
+    t1 = _target(1, 100.0, 100.0, 5.0, host_id=1)
+    t2 = _target(2, 112.0, 100.0, 5.0, host_id=1)
+    t3 = _target(3, 124.0, 100.0, 5.0, host_id=1)
+    win, res, app = _make_window_with_field(tmp_path, [h1, h2], [t1, t2, t3])
+    try:
+        # Single assign via real editor dispatch (click / A / radial path).
+        win.editor.canvas._set_selection(("parasite", 1))
+        win.editor._dispatch("assign", 2)
+        app.processEvents()
+
+        state = res.review_state
+        for t in res.targets:
+            assert t.host_id == 2
+            assert t.manual is True
+            assert int(t.id) in state.explicit_owner_targets
+            assert int(t.id) in state.manual_kind_targets
+
+        # Undo restores exact previous owners and override sets.
+        assert win.editor.undo() is True
+        app.processEvents()
+        state = res.review_state
+        for t in res.targets:
+            assert t.host_id == 1
+            assert t.manual is False
+            assert int(t.id) not in state.explicit_owner_targets
+            assert int(t.id) not in state.manual_kind_targets
+
+        # Lasso / batch assign dispatch also expands atomically and undoes cleanly.
+        win.editor._dispatch_batch("assign", (("parasite", 2),), 2)
+        app.processEvents()
+        state = res.review_state
+        for t in res.targets:
+            assert t.host_id == 2
+            assert t.manual is True
+            assert int(t.id) in state.explicit_owner_targets
+            assert int(t.id) in state.manual_kind_targets
+
+        assert win.editor.undo() is True
+        app.processEvents()
+        state = res.review_state
+        for t in res.targets:
+            assert t.host_id == 1
+            assert t.manual is False
+            assert int(t.id) not in state.explicit_owner_targets
+            assert int(t.id) not in state.manual_kind_targets
+    finally:
+        win._dirty = False
+        win.editor.stop()
+        win.close()
+        app.processEvents()
+
+
+def test_single_target_move_unassign_reclassify_delete_regroup_live():
+    QApplication.instance() or QApplication([])
+
+    def _setup():
+        h1 = make_host(1, 100.0, 50.0, equiv_radius=20.0)
+        t1 = _target(1, 100.0, 100.0, 5.0, host_id=1)
+        t2 = _target(2, 112.0, 100.0, 5.0, host_id=1)
+        t3 = _target(3, 124.0, 100.0, 5.0, host_id=1)
+        res, st = _make_field_result([h1], [t1, t2, t3])
+        cv = ContourCanvas(ui_metadata=TCRUZI_PROFILE.ui)
+        cv.setScene(QGraphicsScene())
+        cv.draw_detections(res, show_overlays=True)
+        assert len(st.cluster_contour_groups(res)) == 1
+        assert len(_dashed_cluster_contours(cv)) == 1
+        return res, st, cv
+
+    # Move t1 away: t2 & t3 remain grouped immediately.
+    res, st, cv = _setup()
+    assert st.apply(res, "move_target", ("parasite", 1), (250.0, 250.0)) is True
+    cv.draw_detections(res, show_overlays=True)
+    assert [[t.id for t in g] for g in st.cluster_contour_groups(res)] == [[2, 3]]
+    assert len(_dashed_cluster_contours(cv)) == 1
+
+    # Unassign t2: only t3 left (singleton) -> 0 contours immediately.
+    assert st.apply(res, "unassign", ("parasite", 2), None) is True
+    cv.draw_detections(res, show_overlays=True)
+    assert st.cluster_contour_groups(res) == []
+    assert len(_dashed_cluster_contours(cv)) == 0
+
+    # Reclassify t1 to flagellated: leaves t2 & t3 grouped immediately.
+    res, st, cv = _setup()
+    assert st.apply(res, "reclassify_trypomastigote", ("parasite", 1), None) is True
+    cv.draw_detections(res, show_overlays=True)
+    assert [[t.id for t in g] for g in st.cluster_contour_groups(res)] == [[2, 3]]
+    assert len(_dashed_cluster_contours(cv)) == 1
+
+    # Discard (delete) t1 leaves t2 & t3 grouped; discarding t2 drops to 0.
+    res, st, cv = _setup()
+    assert st.apply(res, "discard", ("parasite", 1), None) is True
+    cv.draw_detections(res, show_overlays=True)
+    assert [[t.id for t in g] for g in st.cluster_contour_groups(res)] == [[2, 3]]
+    assert len(_dashed_cluster_contours(cv)) == 1
+    assert st.apply(res, "discard", ("parasite", 2), None) is True
+    cv.draw_detections(res, show_overlays=True)
+    assert st.cluster_contour_groups(res) == []
+    assert len(_dashed_cluster_contours(cv)) == 0
+
+
+def test_merge_and_redetection_preserve_cluster_overrides_and_undo(tmp_path):
+    h1 = make_host(1, 80.0, 50.0, equiv_radius=20.0)
+    h2 = make_host(2, 220.0, 50.0, equiv_radius=20.0)
+    t1 = _target(1, 100.0, 100.0, 5.0, host_id=1)
+    t2 = _target(2, 112.0, 100.0, 5.0, host_id=1)
+    t3 = _target(3, 124.0, 100.0, 5.0, host_id=1)
+    win, res, app = _make_window_with_field(tmp_path, [h1, h2], [t1, t2, t3])
+    try:
+        # Atomically assign the whole cluster to host 2 (explicit overrides).
+        win.editor.canvas._set_selection(("parasite", 1))
+        win.editor._dispatch("assign", 2)
+        app.processEvents()
+        for t in res.targets:
+            assert t.host_id == 2
+            assert int(t.id) in res.review_state.explicit_owner_targets
+
+        # Redetect with fresh hosts + a brand-new auto cluster [t4, t5].
+        fresh_t4 = _target(4, 200.0, 180.0, 5.0, host_id=None)
+        fresh_t5 = _target(5, 212.0, 180.0, 5.0, host_id=None)
+        win.editor.apply_redetection(
+            fresh_nuclei=[copy.deepcopy(h1), copy.deepcopy(h2)],
+            fresh_border_nuclei=[],
+            fresh_parasites=[
+                _target(1, 100.0, 100.0, 5.0, host_id=1),
+                _target(2, 112.0, 100.0, 5.0, host_id=1),
+                _target(3, 124.0, 100.0, 5.0, host_id=1),
+                fresh_t4,
+                fresh_t5,
+            ],
+            image_shape=(300, 300),
+        )
+        app.processEvents()
+
+        by_id = {int(t.id): t for t in res.targets}
+        state = res.review_state
+        for tid in (1, 2, 3):
+            assert by_id[tid].host_id == 2
+            assert tid in state.explicit_owner_targets
+        # New automatic pair forms a spatial cluster contour group.
+        groups = state.cluster_contour_groups(res)
+        assert any({int(t.id) for t in g} == {4, 5} for g in groups)
+
+        # Undo restores exact pre-redetection state.
+        assert win.editor.undo() is True
+        app.processEvents()
+        by_id = {int(t.id): t for t in res.targets}
+        assert set(by_id.keys()) == {1, 2, 3}
+        for tid in (1, 2, 3):
+            assert by_id[tid].host_id == 2
+            assert tid in res.review_state.explicit_owner_targets
+    finally:
+        win._dirty = False
+        win.editor.stop()
+        win.close()
+        app.processEvents()
+
+
+def test_gui_click_assign_expands_cluster_and_undo(tmp_path):
+    from PySide6.QtCore import QPointF
+    from PySide6.QtTest import QTest
+
+
+    h1 = make_host(1, 80.0, 50.0, equiv_radius=20.0)
+    h2 = make_host(2, 220.0, 50.0, equiv_radius=20.0)
+    t1 = _target(1, 100.0, 100.0, 5.0, host_id=1)
+    t2 = _target(2, 112.0, 100.0, 5.0, host_id=1)
+    t3 = _target(3, 124.0, 100.0, 5.0, host_id=1)
+    win, res, app = _make_window_with_field(tmp_path, [h1, h2], [t1, t2, t3])
+    try:
+        canvas = win.editor.canvas
+        def click_scene(x: float, y: float) -> None:
+            viewport = canvas.viewport()
+            pos = canvas.mapFromScene(QPointF(float(x), float(y)))
+            QTest.mouseClick(viewport, Qt.LeftButton, Qt.NoModifier, pos)
+            app.processEvents()
+
+        click_scene(100.0, 100.0)  # select first cluster member
+        win.editor._dispatch("tool:assign")  # same as pressing 'A'
+        app.processEvents()
+        click_scene(220.0, 50.0)  # host 2 nucleus -> emits assign
+        app.processEvents()
+
+        dashed = [
+            item
+            for item in canvas._overlay_items
+            if isinstance(item, QGraphicsPolygonItem)
+            and item.pen().style() == Qt.CustomDashLine
+        ]
+        # Explicit overrides leave the cluster graph immediately, no auto timer.
+        assert dashed == []
+        canvas.draw_detections(res, show_overlays=True)
+        app.processEvents()
+        dashed = [
+            item
+            for item in canvas._overlay_items
+            if isinstance(item, QGraphicsPolygonItem)
+            and item.pen().style() == Qt.CustomDashLine
+        ]
+        assert dashed == []
+
+
+        state = res.review_state
+        for t in res.targets:
+            assert t.host_id == 2
+            assert t.manual is True
+            assert int(t.id) in state.explicit_owner_targets
+            assert int(t.id) in state.manual_kind_targets
+
+        assert win.editor.undo() is True
+        app.processEvents()
+        state = res.review_state
+        for t in res.targets:
+            assert t.host_id == 1
+            assert t.manual is False
+            assert int(t.id) not in state.explicit_owner_targets
+            assert int(t.id) not in state.manual_kind_targets
+
+        canvas.draw_detections(res, show_overlays=True)
+        app.processEvents()
+        restored = [
+            item
+            for item in canvas._overlay_items
+            if isinstance(item, QGraphicsPolygonItem)
+            and item.pen().style() == Qt.CustomDashLine
+        ]
+        assert len(restored) == 1
+    finally:
+        win._dirty = False
+        win.editor.stop()
+        win.close()
+        app.processEvents()
