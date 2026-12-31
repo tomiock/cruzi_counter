@@ -543,6 +543,7 @@ def _assign_cluster_units(
     eff_max: float,
     counts: dict[str, int],
     owner_by_id: dict[int, HostObject],
+    warnings: list[str],
 ) -> set[int]:
     """Assign whole spatial clusters (and Voronoi-split subgroups) to owners."""
     cand_hosts = _unit_candidate_hosts(hosts, owned_borders)
@@ -618,13 +619,25 @@ def _assign_cluster_units(
                 if best_host is None or g < best_d - 1e-12:
                     best_d = g
                     best_host = host
-                elif abs(g - best_d) <= 1e-12 and host.id < best_host.id:
-                    best_host = host
+                elif abs(g - best_d) <= 1e-12:
+                    counts["n_exact_ties"] += 1
+                    chosen = host if host.id < best_host.id else best_host
+                    warnings.append(
+                        f"Target {target.id}: Exact Voronoi tie between hosts "
+                        f"{best_host.id} and {host.id}; chose host {chosen.id}"
+                    )
+                    if host.id < best_host.id:
+                        best_host = host
             assert best_host is not None
             buckets.setdefault(best_host.id, []).append(target)
 
         for hid, members in sorted(buckets.items()):
             owner = owner_by_id.get(hid)
+            if owner is None:
+                for target in members:
+                    _set_member(target, None)
+                counts["n_out_of_range"] += len(members)
+                continue
             is_cluster_group = len(members) >= 2
             if is_cluster_group:
                 counts["n_clusters"] += 1
@@ -632,7 +645,7 @@ def _assign_cluster_units(
             for target in members:
                 _set_member(target, owner)
                 target.in_cluster = is_cluster_group
-            if owner is not None and owner.id < 0:
+            if owner.id < 0:
                 counts["n_border_owned"] += len(members)
             else:
                 counts["n_assigned"] += len(members)
@@ -671,7 +684,9 @@ def associate(
         "n_orphan_clusters": 0,
         "n_tied_clusters": 0,
         "n_split_clusters": 0,
+        "n_exact_ties": 0,
     }
+    warnings: list[str] = []
     owner_labels, owned_borders = _prepare_owner_labels(
         hosts, border_hosts, host_labels, params
     )
@@ -730,6 +745,7 @@ def associate(
         eff_max,
         counts,
         owner_by_id,
+        warnings,
     )
 
     for target in targets:
@@ -845,6 +861,7 @@ def associate(
         stage_id=stage_id,
         duration_ms=(perf_counter() - t0) * 1000.0,
         counts=counts,
+        warnings=warnings,
         metrics={
             "max_cytoplasm_distance_px": float(params.max_distance),
             "effective_max_cytoplasm_distance_px": eff_max,

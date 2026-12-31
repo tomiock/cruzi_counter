@@ -77,6 +77,7 @@ DIAGNOSTIC_SPECS: tuple[DiagnosticSpec, ...] = (
     DiagnosticSpec("n_orphan_clusters", "Orphan clusters", "association"),
     DiagnosticSpec("n_tied_clusters", "Tied clusters", "association"),
     DiagnosticSpec("n_split_clusters", "Split clusters", "association"),
+    DiagnosticSpec("n_exact_ties", "Exact tie warnings", "association"),
     DiagnosticSpec("r_mem_px", "Reference margin (px)", "association", "{:.4f}"),
     DiagnosticSpec("border_eval_state", "Border state", "association"),
     DiagnosticSpec("border_warning", "Border warning", "association"),

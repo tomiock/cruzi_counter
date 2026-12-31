@@ -222,6 +222,8 @@ def test_exact_tie_breaks_by_host_id_ascending() -> None:
     assert [t.host_id for t in targets] == [1, 1]
     assert all(t.in_cluster for t in targets)
     assert diag.counts["n_tied_clusters"] == 1
+    assert diag.counts["n_exact_ties"] == 2
+    assert any("Exact Voronoi tie" in warning for warning in diag.warnings)
 
 
 def test_border_out_owner_excludes_whole_cluster() -> None:
