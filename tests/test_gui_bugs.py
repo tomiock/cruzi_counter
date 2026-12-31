@@ -852,6 +852,33 @@ def test_canvas_single_infected_ring_and_sidebar_infected_row(
     assert rings[0] == rings[1]
     assert rings[0][1] == pytest.approx(3.1)
 
+    def polygon_colors(res):
+        canvas.draw_detections(
+            res, show_overlays=True, show_links=False, show_numbers=False
+        )
+        return {
+            tuple(item.pen().color().getRgb()[:3])
+            for item in canvas._overlay_items
+            if hasattr(item, "pen") and hasattr(item, "polygon")
+        }
+
+    res2 = results[2]
+    host.border_state = "out"
+    border_colors = polygon_colors(res2)
+    assert (7, 8, 9) not in border_colors
+    assert tuple(canvas._border_out_color.getRgb()[:3]) in border_colors
+    host.border_state = "in"
+
+    canvas.set_review_marks(excluded_nuclei={7}, redraw=False)
+    excluded_colors = polygon_colors(res2)
+    assert (7, 8, 9) not in excluded_colors
+    assert tuple(canvas._excluded_color.getRgb()[:3]) in excluded_colors
+    canvas.set_review_marks(discarded_nuclei={7}, redraw=False)
+    discarded_colors = polygon_colors(res2)
+    assert (7, 8, 9) not in discarded_colors
+    assert tuple(canvas._discarded_color.getRgb()[:3]) in discarded_colors
+    canvas.set_review_marks(redraw=False)
+
     sess = SessionData(
         root_dir=str(tmp_path),
         config=make_config(),
