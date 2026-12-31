@@ -23,6 +23,7 @@ from ..core.api import (
     FieldStats,
     Geometry,
     HostDetectionResult,
+    LinkAnchor,
     HostObject,
     LoadedField,
     StageDiagnostics,
@@ -2499,6 +2500,99 @@ class ReviewState(MergeMixin):
                     if len(members) >= 2:
                         contour_groups.append(members)
         return contour_groups
+
+    def cluster_link_anchors(
+        self,
+        result: Any,
+        config: Optional[ConfigValues] = None,
+    ) -> list[LinkAnchor]:
+        """Return one deterministic link anchor per assignment unit.
+
+        Units are: spatial cluster (>=2), tie subcluster, each manual split
+        family part (even singleton), and each assigned singleton.  Orphans,
+        unassigned targets, and non-assignable targets (host_id is None) are
+        omitted.  Anchors use the arithmetic unweighted mean of member centers
+        as start and the owning host center as end.
+        """
+        host_map = {
+            int(h.id): h
+            for h in (
+                *getattr(result, "hosts", ()),
+                *getattr(result, "border_hosts", ()),
+            )
+        }
+        if not host_map:
+            return []
+        discarded_targets = {int(v) for v in self.discarded_targets}
+        active_targets = [
+            t
+            for t in getattr(result, "targets", ())
+            if int(t.id) not in discarded_targets
+        ]
+        by_id = {int(t.id): t for t in active_targets}
+        anchors: list[LinkAnchor] = []
+        grouped_ids: set[int] = set()
+
+        def _emit_unit(members: list[Any]) -> None:
+            if not members:
+                return
+            by_host: dict[int, list[Any]] = {}
+            for m in members:
+                hid = m.host_id
+                if hid is None:
+                    continue
+                hid_int = int(hid)
+                if hid_int not in host_map:
+                    continue
+                by_host.setdefault(hid_int, []).append(m)
+            for hid_int, sub in by_host.items():
+                host = host_map[hid_int]
+                n = len(sub)
+                sx = sum(float(m.x) for m in sub) / n
+                sy = sum(float(m.y) for m in sub) / n
+                mids = tuple(sorted(int(m.id) for m in sub))
+                anchors.append(
+                    LinkAnchor(
+                        start_x=sx,
+                        start_y=sy,
+                        end_x=float(host.x),
+                        end_y=float(host.y),
+                        host_id=hid_int,
+                        member_ids=mids,
+                    )
+                )
+
+        # 1. Automatic spatial clusters / tie subclusters.
+        for group in self.cluster_groups(result, config):
+            for m in group:
+                grouped_ids.add(int(m.id))
+            _emit_unit(list(group))
+
+        # 2. Manual split family parts (even singletons).
+        if self.split_families:
+            for family in self.split_families:
+                for part in family:
+                    members = [
+                        by_id[int(tid)]
+                        for tid in part
+                        if int(tid) in by_id
+                        and self._is_host_assignable(by_id[int(tid)])
+                    ]
+                    for m in members:
+                        grouped_ids.add(int(m.id))
+                    _emit_unit(members)
+
+        # 3. Assigned singletons.
+        for t in active_targets:
+            tid = int(t.id)
+            if tid in grouped_ids:
+                continue
+            if not self._is_host_assignable(t):
+                continue
+            _emit_unit([t])
+
+        anchors.sort(key=lambda a: (a.host_id, a.member_ids))
+        return anchors
 
     def _associate(
         self,

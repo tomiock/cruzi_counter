@@ -15,7 +15,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from PIL import Image
 
-from ..core.api import load_rgb_image, make_merged_rgb, render_overlay
+from ..core.api import LinkAnchor, load_rgb_image, make_merged_rgb, render_overlay
 from .contracts import (
     CellStyle,
     ExcelExportContext,
@@ -282,6 +282,125 @@ def _cluster_groups_for_overlay(
     return truth_groups
 
 
+def _link_anchors_for_overlay(
+    item: Any,
+    profile: ReviewProfile,
+    overlay_hosts: list[Any],
+    overlay_targets: list[Any],
+) -> list[LinkAnchor]:
+    """Return truth-only link anchors for exported overlays.
+
+    Only assignment units retained by ``_overlay_inputs`` whose owning host
+    is included (not discarded, excluded, or border-out) produce a link.
+    """
+    state = getattr(item, "review_state", None)
+    result = getattr(item, "result", None) or item
+    included_hosts = {int(h.id): h for h in overlay_hosts}
+    if state is not None:
+        excluded_hosts = {int(v) for v in getattr(state, "excluded_hosts", ())}
+        for hid in excluded_hosts:
+            included_hosts.pop(hid, None)
+    # Filter out border-out hosts if present.
+    border_out_ids = {
+        hid
+        for hid, h in included_hosts.items()
+        if getattr(h, "border_state", None) == "out"
+    }
+    for hid in border_out_ids:
+        included_hosts.pop(hid, None)
+    if not included_hosts:
+        return []
+    target_by_id = {int(t.id): t for t in overlay_targets}
+
+    anchor_fn = getattr(state, "cluster_link_anchors", None)
+    if anchor_fn is not None:
+        raw_anchors = list(anchor_fn(result))
+        anchors: list[LinkAnchor] = []
+        for a in raw_anchors:
+            host = included_hosts.get(int(a.host_id))
+            if host is None:
+                continue
+            kept = [
+                target_by_id[int(mid)]
+                for mid in a.member_ids
+                if int(mid) in target_by_id
+                and _host_id(target_by_id[int(mid)]) is not None
+                and int(_host_id(target_by_id[int(mid)])) == int(a.host_id)
+            ]
+            if not kept:
+                continue
+            n = len(kept)
+            sx = sum(float(m.x) for m in kept) / n
+            sy = sum(float(m.y) for m in kept) / n
+            anchors.append(
+                LinkAnchor(
+                    start_x=sx,
+                    start_y=sy,
+                    end_x=float(host.x),
+                    end_y=float(host.y),
+                    host_id=int(host.id),
+                    member_ids=tuple(sorted(int(m.id) for m in kept)),
+                )
+            )
+        anchors.sort(key=lambda a: (a.host_id, a.member_ids))
+        return anchors
+
+    # Fallback when no ReviewState exists: use profile associator + singletons.
+    assignable_classes = {
+        spec.id for spec in profile.classes if spec.assignable_to_host
+    }
+    anchors = []
+    grouped_ids: set[int] = set()
+    associator = getattr(
+        getattr(profile, "strategies", None), "associator", None
+    )
+    group_fn = getattr(associator, "cluster_groups", None)
+    if group_fn is not None:
+        cfg = getattr(result, "applied_config", None)
+        for group in group_fn(overlay_targets, list(included_hosts.values()), cfg):
+            by_host: dict[int, list[Any]] = {}
+            for m in group:
+                grouped_ids.add(int(m.id))
+                hid = _host_id(m)
+                if hid is not None and int(hid) in included_hosts:
+                    by_host.setdefault(int(hid), []).append(m)
+            for hid_int, sub in by_host.items():
+                host = included_hosts[hid_int]
+                n = len(sub)
+                anchors.append(
+                    LinkAnchor(
+                        start_x=sum(float(m.x) for m in sub) / n,
+                        start_y=sum(float(m.y) for m in sub) / n,
+                        end_x=float(host.x),
+                        end_y=float(host.y),
+                        host_id=hid_int,
+                        member_ids=tuple(sorted(int(m.id) for m in sub)),
+                    )
+                )
+    for t in overlay_targets:
+        tid = int(t.id)
+        if tid in grouped_ids:
+            continue
+        if _class_id(t) not in assignable_classes:
+            continue
+        hid = _host_id(t)
+        if hid is None or int(hid) not in included_hosts:
+            continue
+        host = included_hosts[int(hid)]
+        anchors.append(
+            LinkAnchor(
+                start_x=float(t.x),
+                start_y=float(t.y),
+                end_x=float(host.x),
+                end_y=float(host.y),
+                host_id=int(host.id),
+                member_ids=(tid,),
+            )
+        )
+    anchors.sort(key=lambda a: (a.host_id, a.member_ids))
+    return anchors
+
+
 def _metadata_for(
     item: Any,
     profile: ReviewProfile,
@@ -377,6 +496,9 @@ def _prepare_item(
         cluster_groups = _cluster_groups_for_overlay(
             raw, profile, overlay_hosts, overlay_targets
         )
+        link_anchors = _link_anchors_for_overlay(
+            raw, profile, overlay_hosts, overlay_targets
+        )
         rendered = render_overlay(
             base,
             overlay_hosts,
@@ -385,6 +507,7 @@ def _prepare_item(
             style=overlay.style,
             labels=overlay.labels,
             cluster_groups=cluster_groups,
+            link_anchors=link_anchors,
         )
         original_image = _encode_image(base, image_width_px)
         overlay_image = _encode_image(rendered, image_width_px)

@@ -1162,21 +1162,51 @@ class ContourCanvas(QGraphicsView):
         ):
             style = self._overlay_style
             pen_link = QPen(QColor(*style.link_color, _DEFAULT_LINK_ALPHA), style.link_width)
+            pen_link.setCosmetic(True)
             pen_link_subdued = QPen(QColor(135, 145, 155, 90), style.link_width)
+            pen_link_subdued.setCosmetic(True)
             pen_link_border = QPen(self._border_out_color, style.link_width, Qt.DashLine)
-            for p in result.parasites:
-                visual = style.class_visuals.get(style.visual_key_for(p))
-                if visual is not None and visual.draw_link and p.assigned_cell_id in nuc_map:
-                    n = nuc_map[p.assigned_cell_id]
-                    if int(p.id) in discarded_parasites or int(n.id) in discarded_nuclei:
+            pen_link_border.setCosmetic(True)
+            state = getattr(result, "review_state", None)
+            anchor_fn = getattr(state, "cluster_link_anchors", None)
+            if anchor_fn is not None:
+                for anchor in anchor_fn(result):
+                    n = nuc_map.get(anchor.host_id)
+                    if n is None:
+                        continue
+                    nid = int(n.id)
+                    if nid in discarded_nuclei or nid in self._excluded_nuclei:
                         line_pen = pen_link_subdued
                     elif _is_border_out(n):
                         line_pen = pen_link_border
                     else:
                         line_pen = pen_link
-                    line = scene.addLine(p.x, p.y, n.x, n.y, line_pen)
+                    line = scene.addLine(
+                        anchor.start_x, anchor.start_y, anchor.end_x, anchor.end_y, line_pen
+                    )
                     line.setZValue(5)
+                    line.setAcceptedMouseButtons(Qt.NoButton)
+                    line.setFlag(QGraphicsItem.ItemIsSelectable, False)
+                    line.setFlag(QGraphicsItem.ItemIsFocusable, False)
                     self._overlay_items.append(line)
+            else:
+                for p in result.parasites:
+                    visual = style.class_visuals.get(style.visual_key_for(p))
+                    if visual is not None and visual.draw_link and p.assigned_cell_id in nuc_map:
+                        n = nuc_map[p.assigned_cell_id]
+                        nid = int(n.id)
+                        if int(p.id) in discarded_parasites or nid in discarded_nuclei or nid in self._excluded_nuclei:
+                            line_pen = pen_link_subdued
+                        elif _is_border_out(n):
+                            line_pen = pen_link_border
+                        else:
+                            line_pen = pen_link
+                        line = scene.addLine(p.x, p.y, n.x, n.y, line_pen)
+                        line.setZValue(5)
+                        line.setAcceptedMouseButtons(Qt.NoButton)
+                        line.setFlag(QGraphicsItem.ItemIsSelectable, False)
+                        line.setFlag(QGraphicsItem.ItemIsFocusable, False)
+                        self._overlay_items.append(line)
 
         font_num = QFont("Sans", 9, QFont.Bold)
         for n in nuclei if self._scope_allows("nucleus") else ():

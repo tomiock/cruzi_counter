@@ -78,6 +78,17 @@ class OverlayLabels:
     should_show_uncertain_ring: Callable[[TargetObject], bool]
     format_hud: Callable[[FieldStats], str]
 
+@dataclass(frozen=True)
+class LinkAnchor:
+    """Resolved geometric link from an assignment unit centroid to its host center."""
+
+    start_x: float
+    start_y: float
+    end_x: float
+    end_y: float
+    host_id: int
+    member_ids: tuple[int, ...]
+
 
 def _px(value: float) -> int:
     """Round a style dimension to an OpenCV integer pixel value."""
@@ -237,6 +248,7 @@ def render_overlay(
     show_numbers: bool = True,
     show_hud: bool = True,
     cluster_groups: Optional[list[list[TargetObject]]] = None,
+    link_anchors: Optional[list[LinkAnchor]] = None,
 ) -> np.ndarray:
     """Draw numbered hosts, class-specific targets, links and the HUD banner."""
     canvas = base_rgb.copy()
@@ -260,23 +272,34 @@ def render_overlay(
                     style.cluster_contour_gap_px,
                 )
 
-    # 1. Draw connection lines from linked targets to their host.
+    # 1. Draw connection lines from resolved unit centroids (or targets) to their host.
     if show_links:
-        for target in parasites:
-            visual = style.class_visuals.get(style.visual_key_for(target))
-            if visual is None or not visual.draw_link:
-                continue
-            host = host_map.get(target.host_id)
-            if host is None:
-                continue
-            cv2.line(
-                canvas,
-                (int(round(target.x)), int(round(target.y))),
-                (int(round(host.x)), int(round(host.y))),
-                color=style.link_color,
-                thickness=_px(style.link_width),
-                lineType=cv2.LINE_AA,
-            )
+        if link_anchors is not None:
+            for anchor in link_anchors:
+                cv2.line(
+                    canvas,
+                    (int(round(anchor.start_x)), int(round(anchor.start_y))),
+                    (int(round(anchor.end_x)), int(round(anchor.end_y))),
+                    color=style.link_color,
+                    thickness=_px(style.link_width),
+                    lineType=cv2.LINE_AA,
+                )
+        else:
+            for target in parasites:
+                visual = style.class_visuals.get(style.visual_key_for(target))
+                if visual is None or not visual.draw_link:
+                    continue
+                host = host_map.get(target.host_id)
+                if host is None:
+                    continue
+                cv2.line(
+                    canvas,
+                    (int(round(target.x)), int(round(target.y))),
+                    (int(round(host.x)), int(round(host.y))),
+                    color=style.link_color,
+                    thickness=_px(style.link_width),
+                    lineType=cv2.LINE_AA,
+                )
 
     # 2. Draw host circles and labels.
     for host in nuclei:

@@ -147,6 +147,7 @@ from .models import (
     TargetObject,
 )
 from .overlay import (
+    LinkAnchor,
     OverlayClassVisual,
     OverlayLabels,
     OverlayStyle,
@@ -227,6 +228,7 @@ __all__ = [
     "OverlayClassVisual",
     "OverlayLabels",
     "OverlayStyle",
+    "LinkAnchor",
     "Profile",
     "ProfileContractError",
     "Provenance",
