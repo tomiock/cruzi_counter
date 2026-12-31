@@ -70,7 +70,7 @@ CONFIG_SCHEMA = ConfigSchema(
             "target_detection", "CH2", "Illumination compensation (CH2)",
             help=(
                 "Opt-in multiplicative illumination correction for CH2. "
-                "Enabling changes counts and requires re-baseline/re-baselining; "
+                "Enabling changes counts and requires re-baseline; "
                 "default off preserves parity and goldens."
             ),
         ),
