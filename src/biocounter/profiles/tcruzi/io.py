@@ -12,7 +12,12 @@ import unicodedata
 
 import numpy as np
 
-from ...core.api import ChannelSpec, ImageSet, MetadataFieldSpec
+from ...core.api import (
+    ChannelSpec,
+    ImageSet,
+    MetadataFieldSpec,
+    format_channel_tooltip,
+)
 
 
 CHANNELS = (
@@ -96,22 +101,7 @@ def channel_display_label(spec: ChannelSpec) -> str:
 
 def channel_tooltip_text(spec: ChannelSpec) -> str:
     """Build a tooltip including stable id, role, and optical metadata."""
-    parts = [
-        channel_display_label(spec),
-        f"id: {getattr(spec, 'id', '')}",
-        f"role: {getattr(spec, 'role', '')}",
-    ]
-    fluorophore = str(getattr(spec, "fluorophore", "") or "").strip()
-    if fluorophore:
-        parts.append(f"fluorophore: {fluorophore}")
-    color = getattr(spec, "color", None)
-    if color is not None:
-        try:
-            r, g, b = (int(component) for component in color)
-            parts.append(f"color: RGB({r}, {g}, {b})")
-        except (TypeError, ValueError):
-            pass
-    return " · ".join(parts)
+    return format_channel_tooltip(channel_display_label(spec), spec)
 
 
 _TOKEN_SPLIT_RE = re.compile(r"[_\-\.\s]+")

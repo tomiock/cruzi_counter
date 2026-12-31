@@ -135,7 +135,7 @@ CONFIG_SCHEMA = ConfigSchema(
             "parasite_split_smooth_sigma", "float", 1.2, "target_detection", _TARGET_GROUP,
             "Split smoothing sigma", 0.1, 8.0, 0.1,
         ),
-        # CH2 flagellum classification (6 fields)
+        # Target classification / flagellum (6 fields)
         ConfigFieldSpec(
             "flagellum_max_tail_length", "float", 24.0, "target_classification", _TARGET_GROUP,
             "Flagellum tail length", 1.0, 120.0, 0.5,

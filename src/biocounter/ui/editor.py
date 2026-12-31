@@ -32,6 +32,7 @@ from ..core.api import (
     ConfigValues,
     HostObject,
     apply_channel_color,
+    format_channel_tooltip,
     detect_image_stages,
     load_rgb_image,
     make_merged_rgb,
@@ -273,22 +274,9 @@ class ReviewEditor(QWidget):
                 continue
             spec = self._spec_for_scope(scope)
             if spec is not None:
-                parts = [
-                    labels.get(scope, scope),
-                    f"id: {getattr(spec, 'id', '')}",
-                    f"role: {getattr(spec, 'role', '')}",
-                ]
-                fluorophore = str(getattr(spec, "fluorophore", "") or "").strip()
-                if fluorophore:
-                    parts.append(f"fluorophore: {fluorophore}")
-                color = getattr(spec, "color", None)
-                if color is not None:
-                    try:
-                        r, g, b = (int(component) for component in color)
-                        parts.append(f"color: RGB({r}, {g}, {b})")
-                    except (TypeError, ValueError):
-                        pass
-                tips[scope] = " · ".join(parts)
+                tips[scope] = format_channel_tooltip(
+                    labels.get(scope, scope), spec
+                )
             elif scope_is_combined(scope, self._ui):
                 tips[scope] = (
                     f"{labels.get(scope, 'Combined')} "

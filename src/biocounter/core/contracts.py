@@ -43,6 +43,22 @@ class ChannelSpec:
     excitation_nm: Optional[int] = None
 
 
+def format_channel_tooltip(label: str, spec: ChannelSpec) -> str:
+    """Build a channel tooltip from label and generic spec metadata."""
+    parts = [str(label), f"id: {spec.id}", f"role: {spec.role}"]
+    fluorophore = str(spec.fluorophore or "").strip()
+    if fluorophore:
+        parts.append(f"fluorophore: {fluorophore}")
+    color = spec.color
+    if color is not None:
+        try:
+            r, g, b = (int(component) for component in color)
+            parts.append(f"color: RGB({r}, {g}, {b})")
+        except (TypeError, ValueError):
+            pass
+    return " · ".join(parts)
+
+
 @dataclass(frozen=True)
 class MetadataFieldSpec:
     key: str
