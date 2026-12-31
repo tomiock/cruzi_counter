@@ -79,7 +79,9 @@ def _normalize_field_views(raw: Any) -> dict[str, dict[str, float]]:
         return {}
     cleaned: dict[str, dict[str, float]] = {}
     for key, value in raw.items():
-        key_str = str(key).strip()
+        if not isinstance(key, str):
+            continue
+        key_str = key.strip()
         if not key_str or not isinstance(value, Mapping):
             continue
         zoom_raw = value.get("zoom")

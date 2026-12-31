@@ -310,6 +310,7 @@ __all__ = [
     "unpack_label_map",
     "validate_dataset",
     "validate_image_shapes",
+    "field_view_key",
 ]
 
 

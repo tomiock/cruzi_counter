@@ -121,6 +121,7 @@ def test_field_views_v6_roundtrip_and_fallbacks(tmp_path: Path):
             "bad_nan": {"zoom": float("nan"), "cx": 0.5, "cy": 0.5},
             "bad_zero": {"zoom": 0.0, "cx": 0.5, "cy": 0.5},
             "bad_type": "not-a-dict",  # type: ignore[dict-item]
+            123: {"zoom": 2.0, "cx": 0.5, "cy": 0.5},  # type: ignore[dict-item]
         },
     )
     payload = session_to_dict(sess, TCRUZI_PROFILE)
