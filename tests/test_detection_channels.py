@@ -85,7 +85,10 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
 
     base = wrap_result(analyze_image_set(img_set, TCRUZI_PROFILE, cfg))
     assert base.nuclei and base.parasites
-    assert base.ch1_path == ch1_path and base.ch2_path == ch2_path
+    assert (
+        base.result.image_set.channels["ch1"] == ch1_path
+        and base.result.image_set.channels["ch2"] == ch2_path
+    )
     base_nuclei, base_parasites = _nuclei(base), _parasites(base)
     assert base_nuclei and base_parasites
 

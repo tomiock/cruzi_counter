@@ -15,7 +15,7 @@ from ....core.api import (
     segment_nuclei as _segment_nuclei,
 )
 from ..config import DEFAULT_CONFIG
-from ..io import extract_dominant_channel
+from ..io import CHANNELS, extract_dominant_channel, resolve_channel_id
 
 STRATEGY_ID = "tcruzi.host_detector.v1"
 STAGE_ID = "host_detection"
@@ -85,9 +85,13 @@ class TcruziHostDetector:
     strategy_id = STRATEGY_ID
 
     def detect(self, field: LoadedField, config: ConfigValues) -> HostDetectionResult:
-        image = field.channels.get("ch1")
+        channel_id = resolve_channel_id(CHANNELS, "host")
+        image = field.channels.get(channel_id)
         if image is None:
-            raise InputError("Loaded field is missing required channel 'ch1'")
+            if len(field.channels) == 1:
+                image = next(iter(field.channels.values()))
+            else:
+                raise InputError(f"Loaded field is missing required host channel {channel_id!r}")
         gray = _grayscale(image)
         params = nuclei_params(config)
         hosts, labels, diagnostics = _segment_nuclei(

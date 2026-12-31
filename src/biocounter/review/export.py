@@ -461,11 +461,24 @@ def _channel_path(item: Any, image_set: Any, channel_id: str) -> Any:
     return None
 
 
-def _load_base_rgb(item: Any) -> np.ndarray:
+def _load_base_rgb(item: Any, profile: Any = None) -> np.ndarray:
     result = getattr(item, "result", None)
     image_set = getattr(result, "image_set", None) if result is not None else None
-    ch1_path = _channel_path(item, image_set, "ch1")
-    ch2_path = _channel_path(item, image_set, "ch2")
+    host_id: Optional[str] = None
+    target_id: Optional[str] = None
+    if profile is not None:
+        for spec in getattr(profile, "channels", ()):
+            if getattr(spec, "role", None) == "host" and host_id is None:
+                host_id = str(spec.id)
+            elif getattr(spec, "role", None) == "target" and target_id is None:
+                target_id = str(spec.id)
+    if (host_id is None or target_id is None) and image_set is not None:
+        keys = list(getattr(image_set, "channels", {}).keys())
+        if len(keys) >= 2:
+            host_id = host_id or keys[0]
+            target_id = target_id or keys[1]
+    ch1_path = _channel_path(item, image_set, host_id) if host_id else None
+    ch2_path = _channel_path(item, image_set, target_id) if target_id else None
     if not ch1_path or not ch2_path:
         raise ValueError("Field is missing channel paths for image export")
     return make_merged_rgb(
@@ -490,7 +503,7 @@ def _prepare_item(
     original_image: Optional[ExcelImage] = None
     overlay_image: Optional[ExcelImage] = None
     if embed_images:
-        base = _load_base_rgb(raw)
+        base = _load_base_rgb(raw, profile=profile)
         overlay_hosts, overlay_targets = _overlay_inputs(raw, profile)
         overlay = profile.ui.overlay
         cluster_groups = _cluster_groups_for_overlay(

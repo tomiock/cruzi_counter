@@ -313,11 +313,19 @@ def _write_overlays(
     overlay_meta = getattr(getattr(profile, "ui", None), "overlay", None)
     if overlay_meta is None:
         raise ProfileContractError("Profile does not define overlay metadata.")
+    host_id = target_id = None
+    for spec in getattr(profile, "channels", ()) or ():
+        if getattr(spec, "role", None) == "host" and host_id is None:
+            host_id = str(spec.id)
+        elif getattr(spec, "role", None) == "target" and target_id is None:
+            target_id = str(spec.id)
+    if host_id is None or target_id is None:
+        raise ProfileContractError("Profile must declare host and target channels.")
     used_names: set[str] = set()
     for res in results:
         ch_map = res.image_set.channels
-        ch1 = load_rgb_image(ch_map["ch1"])
-        ch2 = load_rgb_image(ch_map["ch2"])
+        ch1 = load_rgb_image(ch_map[host_id])
+        ch2 = load_rgb_image(ch_map[target_id])
         ch4 = make_merged_rgb(ch1, ch2)
         ov = render_overlay(
             ch4,

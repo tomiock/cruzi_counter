@@ -3731,8 +3731,8 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         call = calls[0]
         assert call["run_ch1"] and call["run_ch2"]
         assert call["expected_shape"] == (HEIGHT, WIDTH)
-        assert call["img_set"].ch1_path == result.ch1_path
-        assert call["img_set"].ch2_path == result.ch2_path
+        assert call["img_set"].channels["ch1"] == result.result.image_set.channels["ch1"]
+        assert call["img_set"].channels["ch2"] == result.result.image_set.channels["ch2"]
         assert call["config"] == make_config(
             parasite_split_min_distance=13, max_cytoplasm_distance_px=150.0
         )

@@ -743,8 +743,8 @@ def test_validate_image_shapes_and_pipeline_mismatch(tmp_path: Path):
     with pytest.raises(ValueError) as ei_pipe:
         analyze_image_set(img_set, TCRUZI_PROFILE, make_config())
     pipeline_msg = str(ei_pipe.value)
-    assert str(img_set.ch1_path) in pipeline_msg
-    assert str(img_set.ch2_path) in pipeline_msg
+    assert str(img_set.channels["ch1"]) in pipeline_msg
+    assert str(img_set.channels["ch2"]) in pipeline_msg
     assert "(30, 40, 3)" in pipeline_msg and "(30, 41, 3)" in pipeline_msg
 
 

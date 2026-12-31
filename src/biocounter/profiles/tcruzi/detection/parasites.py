@@ -21,8 +21,8 @@ from ....core.api import (
     compensate_target_illumination,
     detect_targets as _detect_targets,
 )
+from ..io import CHANNELS, extract_dominant_channel, resolve_channel_id
 from ..config import DEFAULT_CONFIG
-from ..io import extract_dominant_channel
 
 ParasiteKind = Literal["amastigote"]
 VALID_PARASITE_KINDS: tuple[ParasiteKind, ...] = ("amastigote",)
@@ -214,9 +214,13 @@ class TcruziTargetDetector:
     def detect(
         self, field: LoadedField, hosts: Optional[HostDetectionResult], config: ConfigValues
     ) -> TargetDetectionResult:
-        image = field.channels.get("ch2")
+        channel_id = resolve_channel_id(CHANNELS, "target")
+        image = field.channels.get(channel_id)
         if image is None:
-            raise InputError("Loaded field is missing required channel 'ch2'")
+            if len(field.channels) == 1:
+                image = next(iter(field.channels.values()))
+            else:
+                raise InputError(f"Loaded field is missing required target channel {channel_id!r}")
         target_list, diag = _detect_targets(
             _target_gray(image, config),
             target_detection_params(config),

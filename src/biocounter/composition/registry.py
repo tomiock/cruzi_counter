@@ -85,13 +85,22 @@ def image_set_from_channels(
 ) -> ImageSet:
     """Build an ImageSet from explicit channel file paths without scanning a folder."""
     resolved = _resolve_profile_id(profile_id)
-    get_profile(resolved)
+    profile = get_profile(resolved)
     ch1_path = Path(ch1)
     ch2_path = Path(ch2)
     for label, path in (("ch1", ch1_path), ("ch2", ch2_path)):
         if path is not None and not path.is_file():
             raise InputError(f"Channel file for --{label} does not exist: {path}")
-    channels: dict[str, Path] = {"ch1": ch1_path, "ch2": ch2_path}
+    host_id = target_id = None
+    for spec in getattr(profile, "channels", ()) or ():
+        if getattr(spec, "role", None) == "host" and host_id is None:
+            host_id = str(spec.id)
+        elif getattr(spec, "role", None) == "target" and target_id is None:
+            target_id = str(spec.id)
+    channels: dict[str, Path] = {
+        host_id or "ch1": ch1_path,
+        target_id or "ch2": ch2_path,
+    }
     meta = dict(metadata) if metadata is not None else {}
     if sample_id is None or not str(sample_id).strip():
         name = ch1_path.name
@@ -135,6 +144,7 @@ def discover_image_sets(
     *,
     profile_id: str | None = None,
     input_format: str = "auto",
+    diagnostics: Any = None,
 ) -> list[Any]:
     resolved = _resolve_profile_id(profile_id)
     profile = get_profile(resolved)
@@ -154,6 +164,11 @@ def discover_image_sets(
         raise ProfileContractError(
             f"No image-set discovery registered for profile {resolved!r}"
         )
+    if diagnostics is not None:
+        try:
+            return list(discoverer(root, diagnostics=diagnostics))
+        except TypeError:
+            pass
     return list(discoverer(root))
 
 

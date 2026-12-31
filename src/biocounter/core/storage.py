@@ -512,7 +512,7 @@ def image_set_to_dict(image_set: ImageSet) -> dict[str, Any]:
         raise ValueError(
             f"image_set must be an ImageSet instance, got {type(image_set).__name__}"
         )
-    return {
+    payload: dict[str, Any] = {
         "sample_id": str(image_set.sample_id),
         "metadata": _json_value(dict(image_set.metadata), "image_set.metadata"),
         "channels": {
@@ -520,6 +520,12 @@ def image_set_to_dict(image_set: ImageSet) -> dict[str, Any]:
             for key, value in image_set.channels.items()
         },
     }
+    if image_set.reference_paths:
+        payload["reference_paths"] = {
+            str(key): (None if value is None else str(value))
+            for key, value in image_set.reference_paths.items()
+        }
+    return payload
 
 
 def image_set_from_dict(raw: Any) -> ImageSet:
@@ -530,14 +536,41 @@ def image_set_from_dict(raw: Any) -> ImageSet:
     metadata = _mapping_value(data.get("metadata", {}), "image_set.metadata")
     channels_raw = _mapping_value(data.get("channels"), "image_set.channels")
     channels: dict[str, Any] = {}
+    reference_paths: dict[str, Any] = {}
     for key, value in channels_raw.items():
+        k = str(key)
         if value is None:
-            channels[str(key)] = None
+            path_val: Any = None
         elif isinstance(value, str):
-            channels[str(key)] = Path(value)
+            path_val = Path(value)
         else:
             raise ValueError(f"image_set.channels[{key!r}] must be a path string")
-    return ImageSet(sample_id=sample_id, metadata=metadata, channels=channels)
+        lower = k.casefold()
+        if lower == "ch4":
+            continue
+        if lower == "contar":
+            if path_val is not None:
+                reference_paths["contar"] = path_val
+            continue
+        channels[k] = path_val
+    ref_raw = data.get("reference_paths")
+    if ref_raw is not None:
+        ref_map = _mapping_value(ref_raw, "image_set.reference_paths")
+        for key, value in ref_map.items():
+            if value is None:
+                reference_paths[str(key)] = None
+            elif isinstance(value, str):
+                reference_paths[str(key)] = Path(value)
+            else:
+                raise ValueError(
+                    f"image_set.reference_paths[{key!r}] must be a path string"
+                )
+    return ImageSet(
+        sample_id=sample_id,
+        metadata=metadata,
+        channels=channels,
+        reference_paths=reference_paths,
+    )
 
 
 def provenance_to_dict(provenance: Optional[Provenance]) -> Optional[dict[str, Any]]:

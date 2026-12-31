@@ -110,6 +110,9 @@ class TcruziLegacyAdapter:
         field_number = int(d.get("field_number", 0) or 0)
         timepoint = d.get("timepoint", "unknown")
         channels = {"ch1": Path(d["ch1_path"]), "ch2": Path(d["ch2_path"])}
+        reference_paths: dict[str, Path] = {}
+        if d.get("contar_path"):
+            reference_paths["contar"] = Path(d["contar_path"])
         image_set = ImageSet(
             sample_id=sample_id,
             metadata={
@@ -119,6 +122,7 @@ class TcruziLegacyAdapter:
                 "timepoint": timepoint,
             },
             channels=channels,
+            reference_paths=reference_paths,
         )
 
         nuclei = [HostObject.from_dict(item) for item in d.get("nuclei", [])]

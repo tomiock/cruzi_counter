@@ -21,7 +21,7 @@ from .detection.nuclei import HOST_DETECTOR
 from .detection.parasites import TARGET_CLASSIFIER, TARGET_DETECTOR
 from .evaluation import TCRUZI_EVALUATION_SPEC
 from .excel import TCRUZI_EXCEL_SPEC
-from .io import CHANNELS, METADATA_FIELDS
+from .io import CHANNELS, METADATA_FIELDS, validate_channel_specs
 from .legacy import LEGACY_ADAPTER
 from .review import TCRUZI_REVIEW_POLICY
 from .ui import UI_METADATA
@@ -144,6 +144,9 @@ class TcruziProfile:
     ui: object = UI_METADATA
     legacy_sessions: tuple[object, ...] = (LEGACY_ADAPTER,)
 
+    def __post_init__(self) -> None:
+        validate_channel_specs(self.channels)
+
     def normalize_target_payload(self, target: object) -> object:
         if not isinstance(target, dict):
             return target
@@ -172,18 +175,62 @@ class TcruziProfile:
         image_set = payload.get("image_set")
         if not isinstance(image_set, dict):
             return payload
-        channels = image_set.get("channels")
-        if not isinstance(channels, dict) or not any(
-            str(key).casefold() == "ch4" for key in channels
-        ):
+        channels_raw = image_set.get("channels")
+        ref_raw = image_set.get("reference_paths")
+        if channels_raw is not None and not isinstance(channels_raw, dict):
             return payload
+        if ref_raw is not None and not isinstance(ref_raw, dict):
+            return payload
+
+        changed = False
+        channels: dict[str, object] = (
+            dict(channels_raw) if isinstance(channels_raw, dict) else {}
+        )
+        if not isinstance(channels_raw, dict):
+            for legacy_key, channel_id in (
+                ("ch1_path", "ch1"),
+                ("ch2_path", "ch2"),
+            ):
+                if image_set.get(legacy_key) is not None:
+                    channels[channel_id] = image_set.get(legacy_key)
+                    changed = True
+            if any(
+                key in image_set
+                for key in ("ch1_path", "ch2_path", "ch4_path", "contar_path")
+            ):
+                changed = True
+
+        reference_paths: dict[str, object] = (
+            dict(ref_raw) if isinstance(ref_raw, dict) else {}
+        )
+        normalized_channels: dict[str, object] = {}
+        for key, value in channels.items():
+            folded = str(key).casefold()
+            if folded == "ch4":
+                changed = True
+                continue
+            if folded == "contar":
+                if value is not None:
+                    reference_paths.setdefault("contar", value)
+                changed = True
+                continue
+            normalized_channels[key] = value
+        if image_set.get("contar_path") is not None:
+            reference_paths.setdefault("contar", image_set.get("contar_path"))
+            changed = True
+        if image_set.get("ch4_path") is not None:
+            changed = True
+        if not changed:
+            return payload
+
         normalized = dict(payload)
         normalized_image_set = dict(image_set)
-        normalized_image_set["channels"] = {
-            key: value
-            for key, value in channels.items()
-            if str(key).casefold() != "ch4"
-        }
+        if isinstance(channels_raw, dict) or normalized_channels:
+            normalized_image_set["channels"] = normalized_channels
+        for legacy_key in ("ch1_path", "ch2_path", "ch4_path", "contar_path"):
+            normalized_image_set.pop(legacy_key, None)
+        if reference_paths or isinstance(ref_raw, dict):
+            normalized_image_set["reference_paths"] = reference_paths
         normalized["image_set"] = normalized_image_set
         return normalized
 

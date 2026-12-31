@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import numpy as np
 
 from ..core.api import (
+    ChannelSpec,
     ConfigValues,
     FieldStats,
     HostObject,
@@ -356,14 +357,6 @@ class ReviewedField:
         return self.result.image_set.timepoint
 
     @property
-    def ch1_path(self):
-        return self.result.image_set.channels.get("ch1")
-
-    @property
-    def ch2_path(self):
-        return self.result.image_set.channels.get("ch2")
-
-    @property
     def r_mem_px(self) -> float:
         return float(association_value(self.result, "r_mem_px", 0.0) or 0.0)
 
@@ -473,3 +466,9 @@ class SessionData:
     cancelled: bool = False
     display_settings: dict[str, dict[str, float]] = field(default_factory=dict)
     field_views: dict[str, dict[str, float]] = field(default_factory=dict)
+    channels: tuple[ChannelSpec, ...] = ()
+
+    @property
+    def channel_manifest(self) -> tuple[ChannelSpec, ...]:
+        """Return the resolved channel manifest persisted with the session."""
+        return self.channels

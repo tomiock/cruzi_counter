@@ -169,8 +169,8 @@ def legacy_field_payload(
         "field_label": field.field_label,
         "field_number": field.field_number,
         "timepoint": field.timepoint,
-        "ch1_path": str(field.ch1_path),
-        "ch2_path": str(field.ch2_path),
+        "ch1_path": str(_channel_path(field.result.image_set, 0)),
+        "ch2_path": str(_channel_path(field.result.image_set, 1)),
         "ch4_path": None,
         "nuclei": [n.to_dict() for n in field.hosts],
         "border_nuclei": [b.to_dict() for b in field.border_hosts],
@@ -212,3 +212,11 @@ def legacy_session_payload(
         "errors": list(errors or []),
         "cancelled": bool(cancelled),
     }
+
+
+def _channel_path(image_set: ImageSet, index: int) -> Any:
+    keys = ("ch1", "ch2")
+    if index < len(keys) and keys[index] in image_set.channels:
+        return image_set.channels[keys[index]]
+    values = list(image_set.channels.values())
+    return values[index] if index < len(values) else None

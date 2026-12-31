@@ -426,8 +426,8 @@ def test_legacy_session_versions_convert_to_review_session(version: int) -> None
     assert field.sample_id == "legacy/field"
     assert field.condition == "old" and field.field_label == "L1"
     assert field.field_number == 2 and field.timepoint == "24hpi"
-    assert field.ch1_path == Path("legacy_CH1.tif")
-    assert field.ch2_path == Path("legacy_CH2.tif")
+    assert field.result.image_set.channels["ch1"] == Path("legacy_CH1.tif")
+    assert field.result.image_set.channels["ch2"] == Path("legacy_CH2.tif")
     assert "ch4" not in field.result.image_set.channels
     assert field.image_shape == (120, 240)
     assert field.image_width == 240 and field.image_height == 120

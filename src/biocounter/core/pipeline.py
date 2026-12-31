@@ -306,10 +306,20 @@ def detect_image_stages(
     for spec in stage_specs:
         strategy = _strategy_for(profile, spec)
         stage_id = spec.id
+        stage_field = (
+            LoadedField(
+                image_set=image_set,
+                channels={
+                    cid: loaded[cid] for cid in spec.input_channels if cid in loaded
+                },
+            )
+            if spec.input_channels
+            else field
+        )
         stage_started = time.perf_counter()
         try:
             if spec.strategy_kind == "host_detector":
-                result = strategy.detect(field, cfg)
+                result = strategy.detect(stage_field, cfg)
                 if not isinstance(result, HostDetectionResult):
                     raise ProfileContractError(
                         f"Host detector for {stage_id!r} must return HostDetectionResult"
@@ -322,7 +332,7 @@ def detect_image_stages(
                     stage_id, result.diagnostics
                 )
             elif spec.strategy_kind == "target_detector":
-                result = strategy.detect(field, host_result, cfg)
+                result = strategy.detect(stage_field, host_result, cfg)
                 if not isinstance(result, TargetDetectionResult):
                     raise ProfileContractError(
                         f"Target detector for {stage_id!r} must return TargetDetectionResult"
@@ -338,7 +348,7 @@ def detect_image_stages(
                         f"Target classifier for {stage_id!r} received no TargetDetectionResult"
                     )
                 result = strategy.classify(
-                    field, host_result, target_detection_result, cfg
+                    stage_field, host_result, target_detection_result, cfg
                 )
                 if not isinstance(result, TargetClassificationResult):
                     raise ProfileContractError(
@@ -356,7 +366,7 @@ def detect_image_stages(
                         f"Associator for {stage_id!r} requires host and classification results"
                     )
                 result = strategy.associate(
-                    field, host_result, classification_result, cfg
+                    stage_field, host_result, classification_result, cfg
                 )
                 if not isinstance(result, AssociationResult):
                     raise ProfileContractError(

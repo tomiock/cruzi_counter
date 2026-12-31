@@ -60,6 +60,13 @@ def _fmt_pct(value: float | int | None) -> str:
     return "N/A" if value is None else f"{float(value):.1f}%"
 
 
+def _channel_id_for_role(profile: Any, role: str) -> str | None:
+    for spec in getattr(profile, "channels", ()) or ():
+        if getattr(spec, "role", None) == role:
+            return str(spec.id)
+    return None
+
+
 def _build_override_profile(profile: Any, *, segment_fn=None, detect_fn=None, associate_fn=None) -> Any:
     """Wrap injected legacy callables into profile strategies for test compatibility."""
     if segment_fn is None and detect_fn is None and associate_fn is None:
@@ -69,6 +76,8 @@ def _build_override_profile(profile: Any, *, segment_fn=None, detect_fn=None, as
     host_detector = base_strategies.host_detector
     target_detector = base_strategies.target_detector
     associator = base_strategies.associator
+    host_channel_id = _channel_id_for_role(profile, "host")
+    target_channel_id = _channel_id_for_role(profile, "target")
 
     classifier = base_strategies.target_classifier
     if segment_fn is not None:
@@ -76,7 +85,13 @@ def _build_override_profile(profile: Any, *, segment_fn=None, detect_fn=None, as
             strategy_id = getattr(host_detector, "strategy_id", "override_host")
 
             def detect(self, field, config):
-                ch1 = field.channels.get("ch1")
+                ch1 = (
+                    field.channels.get(host_channel_id)
+                    if host_channel_id is not None
+                    else None
+                )
+                if ch1 is None and len(field.channels) == 1:
+                    ch1 = next(iter(field.channels.values()))
                 if ch1 is None:
                     return host_detector.detect(field, config)
                 result = segment_fn(ch1, config)
@@ -98,7 +113,13 @@ def _build_override_profile(profile: Any, *, segment_fn=None, detect_fn=None, as
             strategy_id = getattr(target_detector, "strategy_id", "override_target")
 
             def detect(self, field, hosts, config):
-                ch2 = field.channels.get("ch2")
+                ch2 = (
+                    field.channels.get(target_channel_id)
+                    if target_channel_id is not None
+                    else None
+                )
+                if ch2 is None and len(field.channels) == 1:
+                    ch2 = next(iter(field.channels.values()))
                 if ch2 is None:
                     return target_detector.detect(field, hosts, config)
                 targets = detect_fn(ch2, config)

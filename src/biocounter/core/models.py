@@ -509,7 +509,7 @@ class ImageSet:
     sample_id: str
     metadata: dict[str, str | int]
     channels: dict[str, Any]
-
+    reference_paths: dict[str, Any] = field(default_factory=dict)
     # Compatibility properties for legacy phase-2 consumers.
     @property
     def condition(self) -> str:
@@ -527,18 +527,6 @@ class ImageSet:
     @property
     def timepoint(self) -> str:
         return str(self.metadata.get("timepoint", ""))
-
-    @property
-    def ch1_path(self):
-        return self.channels.get("ch1")
-
-    @property
-    def ch2_path(self):
-        return self.channels.get("ch2")
-
-    @property
-    def contar_path(self):
-        return self.channels.get("contar")
 
     def metadata_for(self, key: str, default: Any = None) -> Any:
         return self.metadata.get(key, default)

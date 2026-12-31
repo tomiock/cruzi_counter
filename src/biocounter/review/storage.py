@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..core.api import (
+    ChannelSpec,
     ConfigValues,
     ImageAnalysisResult,
     result_from_dict,
@@ -105,6 +106,110 @@ def _normalize_field_views(raw: Any) -> dict[str, dict[str, float]]:
     return cleaned
 
 
+def _channel_spec_to_dict(spec: ChannelSpec) -> dict[str, Any]:
+    color = getattr(spec, "color", None)
+    return {
+        "id": str(spec.id),
+        "label": str(spec.label),
+        "order": int(spec.order),
+        "role": str(getattr(spec, "role", "aux")),
+        "required": bool(getattr(spec, "required", True)),
+        "aliases": [str(alias) for alias in getattr(spec, "aliases", ())],
+        "fluorophore": str(getattr(spec, "fluorophore", "")),
+        "color": [int(component) for component in color] if color is not None else None,
+        "emission_nm": getattr(spec, "emission_nm", None),
+        "excitation_nm": getattr(spec, "excitation_nm", None),
+    }
+
+
+def _parse_channel_manifest(raw: Any) -> tuple[ChannelSpec, ...]:
+    if not isinstance(raw, list):
+        raise ValueError(
+            f"Session 'channels' must be a list, got {type(raw).__name__}"
+        )
+    specs: list[ChannelSpec] = []
+    seen_ids: set[str] = set()
+    seen_orders: set[int] = set()
+    for index, entry in enumerate(raw):
+        label = f"Session channels[{index}]"
+        if not isinstance(entry, Mapping):
+            raise ValueError(
+                f"{label} must be a JSON object, got {type(entry).__name__}"
+            )
+        channel_id = entry.get("id")
+        if not isinstance(channel_id, str) or not channel_id.strip():
+            raise ValueError(f"{label} 'id' must be a non-empty string")
+        if channel_id in seen_ids:
+            raise ValueError(f"Session has duplicate channel id {channel_id!r}")
+        seen_ids.add(channel_id)
+        display_label = entry.get("label")
+        if not isinstance(display_label, str):
+            raise ValueError(f"{label} 'label' must be a string")
+        order = entry.get("order")
+        if isinstance(order, bool) or not isinstance(order, int):
+            raise ValueError(f"{label} 'order' must be an integer")
+        if order in seen_orders:
+            raise ValueError(f"Session has duplicate channel order {order!r}")
+        seen_orders.add(order)
+        role = entry.get("role", "aux")
+        if role not in ("host", "target", "aux"):
+            raise ValueError(f"{label} 'role' must be host, target, or aux")
+        required = entry.get("required", True)
+        if not isinstance(required, bool):
+            raise ValueError(f"{label} 'required' must be a boolean")
+        aliases_raw = entry.get("aliases", [])
+        if not isinstance(aliases_raw, (list, tuple)) or not all(
+            isinstance(alias, str) for alias in aliases_raw
+        ):
+            raise ValueError(f"{label} 'aliases' must be a list of strings")
+        fluorophore = entry.get("fluorophore", "")
+        if not isinstance(fluorophore, str):
+            raise ValueError(f"{label} 'fluorophore' must be a string")
+        color_raw = entry.get("color")
+        if color_raw is None:
+            color: tuple[int, int, int] | None = None
+        elif (
+            isinstance(color_raw, (list, tuple))
+            and len(color_raw) == 3
+            and all(
+                isinstance(component, int)
+                and not isinstance(component, bool)
+                and 0 <= component <= 255
+                for component in color_raw
+            )
+        ):
+            color = (int(color_raw[0]), int(color_raw[1]), int(color_raw[2]))
+        else:
+            raise ValueError(
+                f"{label} 'color' must be null or [r, g, b] integers in 0..255"
+            )
+        emission = entry.get("emission_nm")
+        excitation = entry.get("excitation_nm")
+        for field_name, value in (
+            ("emission_nm", emission),
+            ("excitation_nm", excitation),
+        ):
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int)
+            ):
+                raise ValueError(f"{label} {field_name!r} must be an integer or null")
+        specs.append(
+            ChannelSpec(
+                id=channel_id,
+                label=display_label,
+                order=order,
+                required=required,
+                role=role,
+                aliases=tuple(aliases_raw),
+                fluorophore=fluorophore,
+                color=color,
+                emission_nm=emission,
+                excitation_nm=excitation,
+            )
+        )
+    return tuple(specs)
+
+
 def _require_mapping(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(
@@ -157,7 +262,7 @@ def _supported_versions(profile: Any) -> list[int]:
 
 
 def session_to_dict(session: SessionData, profile: Any) -> dict[str, Any]:
-    """Serialize a review session to the v5 JSON payload."""
+    """Serialize a review session to the v6 JSON payload."""
     if not isinstance(session, SessionData):
         raise ValueError(
             f"session must be a SessionData instance, got {type(session).__name__}"
@@ -205,6 +310,13 @@ def session_to_dict(session: SessionData, profile: Any) -> dict[str, Any]:
     normalized_display = _normalize_display_settings(session.display_settings)
     if normalized_display:
         payload["display_settings"] = normalized_display
+    manifest = tuple(session.channels) or tuple(
+        getattr(profile, "channels", ()) or ()
+    )
+    if manifest:
+        payload["channels"] = [
+            _channel_spec_to_dict(spec) for spec in manifest
+        ]
     normalized_views = _normalize_field_views(session.field_views)
     if normalized_views:
         payload["field_views"] = normalized_views
@@ -316,6 +428,11 @@ def _parse_session_payload(
         if allow_excluded
         else {}
     )
+    channels_raw = payload.get("channels")
+    if channels_raw is None:
+        channels = tuple(getattr(profile, "channels", ()) or ())
+    else:
+        channels = _parse_channel_manifest(channels_raw)
     return SessionData(
         root_dir=root_raw,
         config=config,
@@ -324,6 +441,7 @@ def _parse_session_payload(
         cancelled=bool(payload.get("cancelled", False)),
         display_settings=display_settings,
         field_views=field_views,
+        channels=channels,
     )
 
 
@@ -380,6 +498,10 @@ def session_from_dict(payload: Any, profile: Any) -> SessionData:
             if not isinstance(session, SessionData):
                 raise ValueError(
                     "Legacy session adapter must return a SessionData instance"
+                )
+            if not session.channels:
+                session.channels = tuple(
+                    getattr(profile, "channels", ()) or ()
                 )
             return session
     raise ValueError(

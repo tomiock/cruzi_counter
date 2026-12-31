@@ -20,7 +20,7 @@ from ...core.api import (
     make_merged_rgb,
     render_overlay,
 )
-from .io import safe_overlay_filename
+from .io import CHANNELS, resolve_channel_id, safe_overlay_filename
 from .ui import UI_METADATA
 
 LEGACY_GT_KEYS: dict[str, str] = {
@@ -198,8 +198,10 @@ def render_benchmark_visuals(
         if not (is_gt or is_extra):
             continue
 
-        ch1 = load_rgb_image(img_set.ch1_path)
-        ch2 = load_rgb_image(img_set.ch2_path)
+        host_id = resolve_channel_id(CHANNELS, "host")
+        target_id = resolve_channel_id(CHANNELS, "target")
+        ch1 = load_rgb_image(img_set.channels[host_id])
+        ch2 = load_rgb_image(img_set.channels[target_id])
         ch4 = make_merged_rgb(ch1, ch2)
         overlay = render_overlay(
             ch4,
@@ -214,8 +216,9 @@ def render_benchmark_visuals(
 
         panels: list[tuple[str, np.ndarray]] = []
         if gt is not None:
-            if img_set.contar_path and img_set.contar_path.exists():
-                gt_rgb = load_rgb_image(img_set.contar_path)
+            contar_path = img_set.reference_paths.get("contar")
+            if contar_path and contar_path.exists():
+                gt_rgb = load_rgb_image(contar_path)
                 gt_cells = gt.get("n_cells_total", gt.get("cells", 0)) or 0
                 gt_inf = gt.get("n_cells_infected", gt.get("infected_cells", 0)) or 0
                 gt_amas = gt.get("n_amas", gt.get("amas", 0)) or 0

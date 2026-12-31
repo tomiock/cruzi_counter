@@ -26,12 +26,21 @@ StageStrategyKind = Literal[
 ]
 
 
+ChannelRole = Literal["host", "target", "aux"]
+
+
 @dataclass(frozen=True)
 class ChannelSpec:
     id: str
     label: str
     order: int
     required: bool = True
+    role: ChannelRole = "aux"
+    aliases: tuple[str, ...] = ()
+    fluorophore: str = ""
+    color: Optional[tuple[int, int, int]] = None
+    emission_nm: Optional[int] = None
+    excitation_nm: Optional[int] = None
 
 
 @dataclass(frozen=True)
