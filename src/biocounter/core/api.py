@@ -7,6 +7,7 @@ from .association import (
     effective_border_state,
     effective_max_distance,
     field_scale,
+    group_spatial_clusters,
 )
 from .config import (
     ConfigFieldSpec,
@@ -144,6 +145,7 @@ from .overlay import (
     OverlayLabels,
     OverlayStyle,
     render_overlay,
+    build_cluster_contour_polygon,
 )
 from .pipeline import (
     BatchProgress,
@@ -289,6 +291,8 @@ __all__ = [
     "rasterize_polygon_crop",
     "read_microscope_metadata",
     "render_overlay",
+    "build_cluster_contour_polygon",
+    "group_spatial_clusters",
     "resolve_layout",
     "result_from_dict",
     "result_to_dict",

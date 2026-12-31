@@ -1445,15 +1445,14 @@ class ReviewState(MergeMixin):
         if assignment_class is None or parasite.flagellated:
             raise ValueError("Only host-assignable targets can be assigned.")
         owner_id = _owner_id(payload)
+        cfg = self._resolve_config(None, result)
         if owner_id < 0:
             owner = next(
                 (b for b in result.border_hosts if int(b.id) == owner_id), None
             )
             if owner is None:
                 raise ValueError("Select a valid target nucleus.")
-            self._can_assign_host(
-                owner, parasite, result, self._resolve_config(None, result)
-            )
+            self._can_assign_host(owner, parasite, result, cfg)
         else:
             owner = next(
                 (n for n in result.hosts if int(n.id) == owner_id), None
@@ -1464,27 +1463,57 @@ class ReviewState(MergeMixin):
             raise ValueError("The target nucleus is discarded.")
         if owner_id in self.locked_hosts:
             raise ValueError("The target nucleus is locked.")
-        changed = (
-            parasite.class_id != assignment_class
-            or parasite.host_id != owner_id
-            or not parasite.manual
-            or parasite_id in self.unassigned_targets
-            or parasite.count_state is not None
-            or bool(parasite.membrane_unknown)
-            or parasite.uncertainty_reason is not None
-            or parasite_id not in self.explicit_owner_targets
-            or parasite_id not in self.manual_kind_targets
-        )
-        parasite.class_id = assignment_class
-        parasite.host_id = owner_id
-        parasite.manual = True
-        self.unassigned_targets.discard(parasite_id)
-        self.explicit_owner_targets.add(parasite_id)
-        self.manual_kind_targets.add(parasite_id)
-        parasite.count_state = None
-        parasite.membrane_unknown = False
-        parasite.uncertainty_reason = None
-        return changed
+
+        # Expand atomic assign to the whole automatic spatial cluster (or
+        # tie-split subcluster sharing the selected target's current host_id).
+        targets_to_assign = [parasite]
+        for group in self.cluster_groups(result, cfg):
+            if any(int(m.id) == parasite_id for m in group):
+                distinct_hosts = {m.host_id for m in group}
+                if len(distinct_hosts) > 1:
+                    targets_to_assign = [
+                        m for m in group if m.host_id == parasite.host_id
+                    ]
+                else:
+                    targets_to_assign = list(group)
+                break
+
+        # Prevalidate all members before mutating any state.
+        validated: list[tuple[int, Any, str]] = []
+        for member in targets_to_assign:
+            mid = int(member.id)
+            self._ensure_parasite_editable(member, "assigning it")
+            m_class = self._manual_assignment_class(member.class_id)
+            if m_class is None or member.flagellated:
+                raise ValueError("Only host-assignable targets can be assigned.")
+            if owner_id < 0:
+                self._can_assign_host(owner, member, result, cfg)
+            validated.append((mid, member, m_class))
+
+        any_changed = False
+        for mid, member, m_class in validated:
+            changed = (
+                member.class_id != m_class
+                or member.host_id != owner_id
+                or not member.manual
+                or mid in self.unassigned_targets
+                or member.count_state is not None
+                or bool(member.membrane_unknown)
+                or member.uncertainty_reason is not None
+                or mid not in self.explicit_owner_targets
+                or mid not in self.manual_kind_targets
+            )
+            member.class_id = m_class
+            member.host_id = owner_id
+            member.manual = True
+            self.unassigned_targets.discard(mid)
+            self.explicit_owner_targets.add(mid)
+            self.manual_kind_targets.add(mid)
+            member.count_state = None
+            member.membrane_unknown = False
+            member.uncertainty_reason = None
+            any_changed = any_changed or changed
+        return any_changed
 
     def _unassign(self, result: Any, selection: Any) -> bool:
         _, parasite_id, parasite = self._require_selection(
@@ -1949,6 +1978,78 @@ class ReviewState(MergeMixin):
 
     # -------------------------------------------------------------- association
 
+    def cluster_excluded_target_ids(self, result: Any) -> frozenset[int]:
+        """Return target IDs that must stay out of the spatial cluster graph."""
+        excluded: set[int] = (
+            {int(v) for v in self.manual_kind_targets}
+            | {int(v) for v in self.explicit_owner_targets}
+            | {int(v) for v in self.unassigned_targets}
+            | {int(v) for v in self.locked_targets}
+            | {int(v) for v in self.moved_targets}
+            | {int(v) for v in self.created_targets}
+            | {int(v) for v in self.discarded_targets}
+        )
+        locked_hosts = {int(v) for v in self.locked_hosts}
+        if locked_hosts:
+            for p in getattr(result, "targets", ()):
+                if p.host_id is not None and int(p.host_id) in locked_hosts:
+                    excluded.add(int(p.id))
+        return frozenset(excluded)
+
+    def cluster_groups(
+        self,
+        result: Any,
+        config: Optional[ConfigValues] = None,
+    ) -> list[list[Any]]:
+        """Return current automatic spatial clusters (>=2) via the active profile."""
+        associator = getattr(
+            getattr(self.profile, "strategies", None), "associator", None
+        )
+        group_fn = getattr(associator, "cluster_groups", None)
+        if group_fn is None:
+            return []
+        cfg = self._resolve_config(config, result)
+        discarded_hosts = {int(v) for v in self.discarded_hosts}
+        discarded_targets = {int(v) for v in self.discarded_targets}
+        active_hosts = [
+            h for h in getattr(result, "hosts", ()) if int(h.id) not in discarded_hosts
+        ]
+        active_targets = [
+            t
+            for t in getattr(result, "targets", ())
+            if int(t.id) not in discarded_targets
+        ]
+        excluded = self.cluster_excluded_target_ids(result)
+        return list(
+            group_fn(
+                active_targets,
+                active_hosts,
+                cfg,
+                excluded_target_ids=excluded,
+            )
+        )
+
+    def cluster_contour_groups(
+        self,
+        result: Any,
+        config: Optional[ConfigValues] = None,
+    ) -> list[list[Any]]:
+        """Return cluster/subcluster groups (>=2) for contour rendering."""
+        contour_groups: list[list[Any]] = []
+        for group in self.cluster_groups(result, config):
+            distinct_hosts = {m.host_id for m in group}
+            if len(distinct_hosts) <= 1:
+                if len(group) >= 2:
+                    contour_groups.append(group)
+            else:
+                by_host: dict[Optional[int], list[Any]] = {}
+                for m in group:
+                    by_host.setdefault(m.host_id, []).append(m)
+                for sub in by_host.values():
+                    if len(sub) >= 2:
+                        contour_groups.append(sub)
+        return contour_groups
+
     def _associate(
         self,
         result: Any,
@@ -1959,6 +2060,7 @@ class ReviewState(MergeMixin):
         labels: Optional[np.ndarray],
         borders: list[HostObject],
         shape: Optional[tuple[int, int]],
+        excluded_target_ids: Optional[frozenset[int]] = None,
     ) -> AssociationResult:
         field = LoadedField(
             image_set=getattr(result, "image_set", None),
@@ -1976,6 +2078,7 @@ class ReviewState(MergeMixin):
             TargetClassificationResult(
                 targets=targets,
                 diagnostics=empty_diag,
+                excluded_target_ids=excluded_target_ids,
             ),
             config,
         )
@@ -2137,6 +2240,7 @@ class ReviewState(MergeMixin):
         # First pass identifies auto parasites that would newly enter a locked
         # nucleus.  A second pass computes the final deterministic border/R_mem
         # state after those parasites are redirected to unlocked hosts.
+        cluster_excluded = self.cluster_excluded_target_ids(result)
         assoc = self._associate(
             result,
             work_nuclei,
@@ -2145,6 +2249,7 @@ class ReviewState(MergeMixin):
             labels=association_labels,
             borders=work_borders,
             shape=shape,
+            excluded_target_ids=cluster_excluded,
         )
         diag = assoc.diagnostics
 

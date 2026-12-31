@@ -59,6 +59,11 @@ class OverlayStyle:
     uncertain_ring_segments: int
     uncertain_ring_gap_fraction: float
     target_visual_key: Optional[Callable[[TargetObject], str]] = None
+    cluster_contour_color: RGB = (27, 94, 32)
+    cluster_contour_width: float = 2.0
+    cluster_contour_dash_px: float = 7.0
+    cluster_contour_gap_px: float = 5.0
+    cluster_contour_padding_px: float = 6.0
 
     def visual_key_for(self, target: TargetObject) -> str:
         """Resolve the class visual key for a target (profile-owned)."""
@@ -109,6 +114,118 @@ def _draw_dashed_circle(
             cv2.LINE_AA,
         )
 
+def build_cluster_contour_polygon(
+    targets: list[TargetObject],
+    padding_px: float = 6.0,
+) -> Optional[np.ndarray]:
+    """Build a deterministic smooth closed contour enveloping a cluster (>=2).
+
+    Uses each member's ``contour_xy`` if available, otherwise a circle of
+    ``equiv_radius`` (fallback 5.0 px).  The union mask is dilated by
+    ``padding_px`` and gently smoothed into a closed ``(N, 2)`` float32 polygon.
+    """
+    if len(targets) < 2:
+        return None
+    pad = max(1, int(round(padding_px)))
+    margin = pad + 4
+    min_x = float("inf")
+    min_y = float("inf")
+    max_x = float("-inf")
+    max_y = float("-inf")
+    for t in targets:
+        if t.contour_xy is not None and len(t.contour_xy) >= 3:
+            pts = np.asarray(t.contour_xy, dtype=np.float64)
+            min_x = min(min_x, float(pts[:, 0].min()))
+            min_y = min(min_y, float(pts[:, 1].min()))
+            max_x = max(max_x, float(pts[:, 0].max()))
+            max_y = max(max_y, float(pts[:, 1].max()))
+        else:
+            r = max(1.0, float(t.equiv_radius or 5.0))
+            min_x = min(min_x, float(t.x) - r)
+            min_y = min(min_y, float(t.y) - r)
+            max_x = max(max_x, float(t.x) + r)
+            max_y = max(max_y, float(t.y) + r)
+    x0 = int(np.floor(min_x)) - margin
+    y0 = int(np.floor(min_y)) - margin
+    w = int(np.ceil(max_x)) + margin - x0 + 1
+    h = int(np.ceil(max_y)) + margin - y0 + 1
+    if w <= 0 or h <= 0:
+        return None
+    mask = np.zeros((h, w), dtype=np.uint8)
+    for t in targets:
+        if t.contour_xy is not None and len(t.contour_xy) >= 3:
+            pts = np.asarray(t.contour_xy, dtype=np.float64)
+            shifted = np.round(pts - np.array([x0, y0])).astype(np.int32)
+            cv2.fillPoly(mask, [shifted], 255)
+        else:
+            r = max(1, int(round(float(t.equiv_radius or 5.0))))
+            cx = int(round(float(t.x) - x0))
+            cy = int(round(float(t.y) - y0))
+            cv2.circle(mask, (cx, cy), r, 255, -1)
+    ksize = 2 * pad + 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+    dilated = cv2.dilate(mask, kernel)
+    contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return None
+    largest = max(contours, key=cv2.contourArea)
+    pts = largest.reshape(-1, 2).astype(np.float64)
+    if len(pts) < 3:
+        return None
+    # Light periodic moving-average smoothing to avoid stair-stepping.
+    if len(pts) >= 7:
+        smoothed = pts.copy()
+        for _ in range(2):
+            smoothed = (
+                np.roll(smoothed, -1, axis=0)
+                + 2.0 * smoothed
+                + np.roll(smoothed, 1, axis=0)
+            ) * 0.25
+        pts = smoothed
+    pts[:, 0] += float(x0)
+    pts[:, 1] += float(y0)
+    return pts.astype(np.float32)
+
+
+def _draw_dashed_polygon(
+    canvas: np.ndarray,
+    pts: np.ndarray,
+    color: RGB,
+    thickness: int,
+    dash_px: float,
+    gap_px: float,
+) -> None:
+    """Draw a closed polygon outline with alternating dash and gap segments."""
+    n = len(pts)
+    if n < 2:
+        return
+    dash = max(1.0, float(dash_px))
+    gap = max(1.0, float(gap_px))
+    drawing = True
+    remaining = dash
+    for i in range(n):
+        p0 = pts[i]
+        p1 = pts[(i + 1) % n]
+        dx = float(p1[0] - p0[0])
+        dy = float(p1[1] - p0[1])
+        seg_len = float(np.hypot(dx, dy))
+        if seg_len <= 1e-6:
+            continue
+        pos = 0.0
+        while pos < seg_len:
+            step = min(remaining, seg_len - pos)
+            if drawing:
+                t0 = pos / seg_len
+                t1 = (pos + step) / seg_len
+                a = (int(round(p0[0] + dx * t0)), int(round(p0[1] + dy * t0)))
+                b = (int(round(p0[0] + dx * t1)), int(round(p0[1] + dy * t1)))
+                cv2.line(canvas, a, b, color, thickness, cv2.LINE_AA)
+            pos += step
+            remaining -= step
+            if remaining <= 1e-6:
+                drawing = not drawing
+                remaining = dash if drawing else gap
+
 
 def render_overlay(
     base_rgb: np.ndarray,
@@ -121,10 +238,29 @@ def render_overlay(
     show_links: bool = True,
     show_numbers: bool = True,
     show_hud: bool = True,
+    cluster_groups: Optional[list[list[TargetObject]]] = None,
 ) -> np.ndarray:
     """Draw numbered hosts, class-specific targets, links and the HUD banner."""
     canvas = base_rgb.copy()
     host_map = {n.id: n for n in nuclei}
+
+    # 0. Draw cluster contours underneath links and nuclei.
+    if cluster_groups:
+        for group in cluster_groups:
+            if len(group) < 2:
+                continue
+            poly = build_cluster_contour_polygon(
+                group, padding_px=style.cluster_contour_padding_px
+            )
+            if poly is not None:
+                _draw_dashed_polygon(
+                    canvas,
+                    poly,
+                    style.cluster_contour_color,
+                    _px(style.cluster_contour_width),
+                    style.cluster_contour_dash_px,
+                    style.cluster_contour_gap_px,
+                )
 
     # 1. Draw connection lines from linked targets to their host.
     if show_links:

@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.api import (
+    build_cluster_contour_polygon,
     compact_polygon,
     point_in_polygon,
     segments_intersect,
@@ -1048,6 +1049,45 @@ class ContourCanvas(QGraphicsView):
             txt.setPos(min_x, ty)
             txt.setZValue(16)
             self._overlay_items.append(txt)
+
+        if self._scope_allows("parasite"):
+            state = getattr(result, "review_state", None)
+            contour_fn = getattr(state, "cluster_contour_groups", None)
+            cluster_groups = contour_fn(result) if contour_fn is not None else ()
+            if cluster_groups:
+                style = self._overlay_style
+                c_width = max(1.0, float(style.cluster_contour_width))
+                cluster_pen = QPen(
+                    QColor(*style.cluster_contour_color),
+                    c_width,
+                )
+                cluster_pen.setCosmetic(True)
+                cluster_pen.setStyle(Qt.CustomDashLine)
+                cluster_pen.setDashPattern(
+                    [
+                        max(1.0, float(style.cluster_contour_dash_px)) / c_width,
+                        max(1.0, float(style.cluster_contour_gap_px)) / c_width,
+                    ]
+                )
+                for group in cluster_groups:
+                    if len(group) < 2:
+                        continue
+                    poly_pts = build_cluster_contour_polygon(
+                        group,
+                        padding_px=style.cluster_contour_padding_px,
+                    )
+                    if poly_pts is None:
+                        continue
+                    qpoly = QPolygonF(
+                        [QPointF(float(x), float(y)) for x, y in poly_pts]
+                    )
+                    item = scene.addPolygon(qpoly, cluster_pen)
+                    item.setBrush(QBrush(Qt.NoBrush))
+                    item.setZValue(3)
+                    item.setAcceptedMouseButtons(Qt.NoButton)
+                    item.setFlag(QGraphicsItem.ItemIsSelectable, False)
+                    item.setFlag(QGraphicsItem.ItemIsFocusable, False)
+                    self._overlay_items.append(item)
 
         if (
             self._show_links

@@ -232,6 +232,56 @@ def _overlay_inputs(
     return filtered_hosts, filtered_targets
 
 
+def _cluster_groups_for_overlay(
+    item: Any,
+    profile: ReviewProfile,
+    overlay_hosts: list[Any],
+    overlay_targets: list[Any],
+) -> list[list[Any]]:
+    """Return truth-only cluster contours for exported overlays.
+
+    Only members retained by ``_overlay_inputs`` that still have a valid
+    non-excluded host are included; orphan clusters are canvas-only.
+    """
+    state = getattr(item, "review_state", None)
+    result = getattr(item, "result", None) or item
+    included_host_ids = {int(h.id) for h in overlay_hosts}
+    if state is not None:
+        excluded_hosts = {int(v) for v in getattr(state, "excluded_hosts", ())}
+        included_host_ids -= excluded_hosts
+    target_by_id = {int(t.id): t for t in overlay_targets}
+
+    raw_groups: list[list[Any]] = []
+    contour_fn = getattr(state, "cluster_contour_groups", None)
+    if contour_fn is not None:
+        raw_groups = list(contour_fn(result))
+    else:
+        associator = getattr(
+            getattr(profile, "strategies", None), "associator", None
+        )
+        group_fn = getattr(associator, "cluster_groups", None)
+        if group_fn is not None:
+            cfg = getattr(result, "applied_config", None)
+            raw_groups = list(
+                group_fn(overlay_targets, overlay_hosts, cfg)
+            )
+
+    truth_groups: list[list[Any]] = []
+    for group in raw_groups:
+        kept: list[Any] = []
+        for member in group:
+            t = target_by_id.get(int(member.id))
+            if t is None:
+                continue
+            hid = _host_id(t)
+            if hid is None or int(hid) not in included_host_ids:
+                continue
+            kept.append(t)
+        if len(kept) >= 2:
+            truth_groups.append(kept)
+    return truth_groups
+
+
 def _metadata_for(
     item: Any,
     profile: ReviewProfile,
@@ -329,6 +379,9 @@ def _prepare_item(
         base = _load_base_rgb(raw)
         overlay_hosts, overlay_targets = _overlay_inputs(raw, profile)
         overlay = profile.ui.overlay
+        cluster_groups = _cluster_groups_for_overlay(
+            raw, profile, overlay_hosts, overlay_targets
+        )
         rendered = render_overlay(
             base,
             overlay_hosts,
@@ -336,6 +389,7 @@ def _prepare_item(
             stats,
             style=overlay.style,
             labels=overlay.labels,
+            cluster_groups=cluster_groups,
         )
         original_image = _encode_image(base, image_width_px)
         overlay_image = _encode_image(rendered, image_width_px)

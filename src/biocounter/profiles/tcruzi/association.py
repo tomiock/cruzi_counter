@@ -21,6 +21,7 @@ from ...core.api import (
     effective_border_state,
     effective_max_distance,
     field_scale as _field_scale,
+    group_spatial_clusters,
 )
 from .config import DEFAULT_CONFIG
 
@@ -203,6 +204,25 @@ class TcruziAssociator:
             targets=associated_targets,
             diagnostics=diagnostics,
         )
+
+    def cluster_groups(
+        self,
+        targets: list[TargetObject],
+        hosts: list[HostObject],
+        config: ConfigValues | None = None,
+        *,
+        excluded_target_ids: Optional[frozenset[int]] = None,
+    ) -> list[list[TargetObject]]:
+        """Return current spatial clusters (>=2) using this profile's params."""
+        params = _params(config)
+        scale = _field_scale(list(hosts), params)
+        clusters, _singletons = group_spatial_clusters(
+            list(targets),
+            params,
+            scale=scale,
+            excluded_target_ids=excluded_target_ids,
+        )
+        return clusters
 
 
 class TcruziCountPolicy:
