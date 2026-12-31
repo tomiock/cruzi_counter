@@ -1,4 +1,4 @@
-"""CH1/CH2/CH4 isolation through the real ``analyze_image_set`` pipeline."""
+"""CH1/CH2 isolation and ignored CH4 files through ``analyze_image_set``."""
 
 from __future__ import annotations
 
@@ -8,12 +8,7 @@ import numpy as np
 from PIL import Image
 
 from _config_helpers import make_config
-from biocounter.core.models import ImageSet
-from biocounter.core.storage import (
-    image_set_from_dict,
-    image_set_to_dict,
-    result_to_dict,
-)
+from biocounter.core.storage import result_to_dict
 from biocounter.core.api import analyze_image_set
 from biocounter.profiles.tcruzi.io import discover_image_sets
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
@@ -134,19 +129,17 @@ def test_analyze_image_set_isolates_ch1_ch2_and_ch4_metadata(tmp_path: Path):
     assert blank_payload == composite_payload
 
 
-def test_image_set_storage_drops_legacy_ch4_channel(tmp_path: Path):
-    image_set = ImageSet(
-        sample_id="legacy-ch4",
-        metadata={},
-        channels={
-            "ch1": tmp_path / "CH1.tif",
-            "ch2": tmp_path / "CH2.tif",
-            "ch4": tmp_path / "CH4.tif",
-        },
-    )
-    data = image_set_to_dict(image_set)
-    assert set(data["channels"]) == {"ch1", "ch2"}
-
-    data["channels"]["ch4"] = "legacy_CH4.tif"
-    loaded = image_set_from_dict(data)
-    assert set(loaded.channels) == {"ch1", "ch2"}
+def test_profile_normalization_drops_legacy_ch4_channel():
+    payload = {
+        "image_set": {
+            "sample_id": "legacy-ch4",
+            "metadata": {},
+            "channels": {
+                "ch1": "CH1.tif",
+                "ch2": "CH2.tif",
+                "ch4": "CH4.tif",
+            },
+        }
+    }
+    normalized = TCRUZI_PROFILE.normalize_result_payload(payload)
+    assert set(normalized["image_set"]["channels"]) == {"ch1", "ch2"}

@@ -166,5 +166,26 @@ class TcruziProfile:
                     normalized[owner_key] = None
         return normalized
 
+    def normalize_result_payload(self, payload: object) -> object:
+        if not isinstance(payload, dict):
+            return payload
+        image_set = payload.get("image_set")
+        if not isinstance(image_set, dict):
+            return payload
+        channels = image_set.get("channels")
+        if not isinstance(channels, dict) or not any(
+            str(key).casefold() == "ch4" for key in channels
+        ):
+            return payload
+        normalized = dict(payload)
+        normalized_image_set = dict(image_set)
+        normalized_image_set["channels"] = {
+            key: value
+            for key, value in channels.items()
+            if str(key).casefold() != "ch4"
+        }
+        normalized["image_set"] = normalized_image_set
+        return normalized
+
 
 TCRUZI_PROFILE = TcruziProfile()

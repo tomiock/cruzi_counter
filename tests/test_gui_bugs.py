@@ -586,19 +586,18 @@ def test_contour_edit_recomputes_association_and_coalesces_undo(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("corrupt_channel", ["CH2", "CH4"])
 def test_select_image_partial_load_failure_preserves_previous_state(
-    window, tmp_path: Path, monkeypatch, corrupt_channel
+    window, tmp_path: Path, monkeypatch
 ):
     folder = tmp_path / "files"
     folder.mkdir()
     for name in ("4hpi_1", "4hpi_2"):
-        for ch in ("CH1", "CH2", "CH4"):
+        for ch in ("CH1", "CH2"):
             value = 10 if name == "4hpi_1" else 30
             Image.fromarray(np.full((60, 60, 3), value, dtype=np.uint8)).save(
                 folder / f"{name}_{ch}.tif"
             )
-    (folder / f"4hpi_2_{corrupt_channel}.tif").write_bytes(b"corrupt image bytes")
+    (folder / "4hpi_2_CH2.tif").write_bytes(b"corrupt image bytes")
     results = []
     for name in ("4hpi_1", "4hpi_2"):
         results.append(
@@ -626,26 +625,14 @@ def test_select_image_partial_load_failure_preserves_previous_state(
 
     window.list_images.setCurrentRow(1)
 
-    if corrupt_channel == "CH2":
-        assert warnings, "load failure must show QMessageBox.warning"
-        assert window.current_index == 0
-        assert window.current_result() is original_result
-        assert window.list_images.currentRow() == 0
-        assert window.editor._channels["CH1"] is original_channels["CH1"]
-        assert window.editor._channels["CH2"] is original_channels["CH2"]
-        assert window.editor._channels["CH4"] is original_channels["CH4"]
-        assert window.editor.undo() is False
-    else:
-        # CH4 is optional display data; a corrupt CH4 falls back to a merged
-        # CH1/CH2 image while CH1 and CH2 are still loaded atomically.
-        assert not warnings
-        assert window.current_index == 1
-        assert window.current_result() is sess.results[1]
-        assert window.list_images.currentRow() == 1
-        assert window.editor._channels["CH1"].shape == (60, 60, 3)
-        assert window.editor._channels["CH2"].shape == (60, 60, 3)
-        assert window.editor._channels["CH4"].shape == (60, 60, 3)
-        assert window.editor.undo() is False
+    assert warnings, "load failure must show QMessageBox.warning"
+    assert window.current_index == 0
+    assert window.current_result() is original_result
+    assert window.list_images.currentRow() == 0
+    assert window.editor._channels["CH1"] is original_channels["CH1"]
+    assert window.editor._channels["CH2"] is original_channels["CH2"]
+    assert window.editor._channels["CH4"] is original_channels["CH4"]
+    assert window.editor.undo() is False
 
 
 # ---------------------------------------------------------------------------

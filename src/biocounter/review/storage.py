@@ -187,6 +187,9 @@ def _parse_session_payload(
                 raise ValueError(f"{label} 'excluded' must be a boolean")
         try:
             result_payload = entry["result"]
+            payload_normalizer = getattr(profile, "normalize_result_payload", None)
+            if callable(payload_normalizer) and isinstance(result_payload, Mapping):
+                result_payload = payload_normalizer(result_payload)
             normalizer = getattr(profile, "normalize_target_payload", None)
             if callable(normalizer) and isinstance(result_payload, Mapping):
                 result_payload = dict(result_payload)

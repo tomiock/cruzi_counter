@@ -11,7 +11,7 @@ It automates the tedious counting step (nuclei, individual amastigotes even in d
 - **Automatic Nuclei Counting (`CH1`):** Corrects microscope lens vignetting (recovering dim corner nuclei), splits touching nuclei, and automatically excludes cells partially cut off at the image borders.
 - **Automatic Parasite Counting & Flagellum Detection (`CH2`):** Separates compact round **amastigotes** from flagellated **trypomastigotes**, splits dense 24 hpi intracellular clusters into individual parasites, and works regardless of fluorophore color (green GFP/FITC or red mCherry/RFP).
 - **Conservative Infection Assignment:** Links amastigotes to their nearest interior host nucleus while avoiding false-positive "over-infections" and flagging borderline parasites with a dashed white ring for quick visual review.
-- **Interactive Verification GUI:** Zoom/pan, toggle `CH1`/`CH2`/`CH4` views, boost channel brightness, right-click radial actions to reclassify, exclude, discard, lock or delete marks, undo (`Ctrl+Z`), and save/resume work anytime.
+- **Interactive Verification GUI:** Zoom/pan, toggle `CH1`/`CH2`/`Combinado` views, boost channel brightness, right-click radial actions to reclassify, exclude, discard, lock or delete marks, undo (`Ctrl+Z`), and save/resume work anytime.
 - **Formatted Excel Export (`.xlsx`):** Produces one sheet per experimental condition (`Nº amas`, `Nº tripos`, `Total`, `Uninfected`, `With 1 ama`, `With 2 or more ama`, `Total Cells`, `% Infected`, `Amas / Inf. Cell`, live Excel formulas, and optional side-by-side `Foto original` + `Conteo` images) plus a cross-condition `Summary` sheet.
 - **Runs on a Standard Windows Laptop:** Pure traditional computer vision on CPU (~1 second per image; no GPU required).
 
@@ -21,10 +21,9 @@ It automates the tedious counting step (nuclei, individual amastigotes even in d
 
 Place your exported microscope `.tif` images in a folder (subfolders for experimental conditions are supported automatically).
 
-Each field of view needs at least **`CH1`** and **`CH2`** as separate TIFF channels (`CH4` merged image is optional and visualization-only — if absent, the app merges `CH1` + `CH2` automatically for display):
+Each field of view needs **`CH1`** and **`CH2`** as separate TIFF channels. The `Combinado` view is derived automatically as the max of `CH1` and `CH2`; any `*_CH4.tif` files found on disk are ignored:
 - **`*_CH1.tif`** — Host cell nuclei (e.g., DAPI / Hoechst) — **quantitative**
 - **`*_CH2.tif`** — *Trypanosoma cruzi* parasites — **quantitative**
-- **`*_CH4.tif`** — Merged composite image *(optional; visualization only, never used for counting)*
 
 Fused or composite RGB images (a single JPG/PNG/RGB image containing all channels) are **not currently accepted as quantitative input**: acquire `CH1` and `CH2` separately. The planned policy is an explicit opt-in experimental importer with heuristic channel separation and an uncertainty warning; it will not replace separate-channel acquisition or be treated as first-class input.
 
@@ -35,7 +34,6 @@ my_experiment/
 │   ├── New/
 │   │   ├── 4hpi_1_CH1.tif
 │   │   ├── 4hpi_1_CH2.tif
-│   │   ├── 4hpi_1_CH4.tif
 │   │   ├── 4hpi_2_CH1.tif
 │   │   ├── ...
 │   │   └── 24hpi_1_CH1.tif
