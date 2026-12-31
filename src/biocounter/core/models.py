@@ -574,6 +574,7 @@ class TargetDetectionResult:
 class TargetClassificationResult:
     targets: list[TargetObject]
     diagnostics: StageDiagnostics
+    excluded_target_ids: frozenset[int] = field(default_factory=frozenset)
 
 
 @dataclass

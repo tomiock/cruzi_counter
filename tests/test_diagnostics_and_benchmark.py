@@ -87,7 +87,7 @@ def test_stage_diagnostics_are_optional_and_populated():
     assert p_diag.n_core_cc >= 1
     assert p_diag.n_peaks >= 4
     assert p_diag.n_candidates >= 4
-    assert p_diag.n_clusters >= 1
+    assert p_diag.n_multicore_components >= 1
     assert p_diag.ms >= 0.0
 
     assert "n_collapse" in p_diag.counts

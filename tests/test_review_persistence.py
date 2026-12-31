@@ -865,8 +865,8 @@ def test_config_stage_fields_partition_schema():
         "target_detection",
         "target_classification",
         "association",
-    )] == [14, 10, 6, 7]
-    assert len(CONFIG_SCHEMA.fields) == 37
+    )] == [14, 10, 6, 10]
+    assert len(CONFIG_SCHEMA.fields) == 40
     assert set().union(*keys.values()) == set(CONFIG_SCHEMA.fields_by_key)
     values = list(keys.values())
     assert all(

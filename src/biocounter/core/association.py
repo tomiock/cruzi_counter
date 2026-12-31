@@ -43,6 +43,209 @@ class AssociationParams:
     fallback_eval_state: str = "fallback_geometric_unknown"
     primary_mode: str = "primary_edge_reference"
     fallback_all_mode: str = "fallback_all_linked"
+    cluster_max_gap_px: float = 8.0
+    cluster_max_span_px: float = 120.0
+    cluster_tie_tolerance_px: float = 5.0
+
+
+def _valid_contour(contour_xy: Optional[list[tuple[float, float]]]) -> Optional[np.ndarray]:
+    if contour_xy is None or len(contour_xy) < 3:
+        return None
+    arr = np.asarray(contour_xy, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[1] != 2:
+        return None
+    return arr
+
+
+def _point_to_segments_distance(
+    px: float, py: float, poly: np.ndarray
+) -> float:
+    p = np.array([px, py], dtype=np.float64)
+    a = poly
+    b = np.roll(poly, -1, axis=0)
+    ab = b - a
+    denom = np.sum(ab * ab, axis=1)
+    t = np.where(denom > 0.0, np.sum((p - a) * ab, axis=1) / np.where(denom > 0.0, denom, 1.0), 0.0)
+    t = np.clip(t, 0.0, 1.0)
+    proj = a + t[:, None] * ab
+    diff = proj - p
+    dists = np.hypot(diff[:, 0], diff[:, 1])
+    return float(np.min(dists))
+
+
+def _point_to_polygon_distance(px: float, py: float, poly: np.ndarray) -> float:
+    poly32 = poly.astype(np.float32).reshape(-1, 1, 2)
+    if cv2.pointPolygonTest(poly32, (float(px), float(py)), False) >= 0:
+        return 0.0
+    return _point_to_segments_distance(px, py, poly)
+
+
+def _segments_intersect(
+    p1: np.ndarray, p2: np.ndarray, q1: np.ndarray, q2: np.ndarray
+) -> bool:
+    def _orient(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> float:
+        return float((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+
+    o1 = _orient(p1, p2, q1)
+    o2 = _orient(p1, p2, q2)
+    o3 = _orient(q1, q2, p1)
+    o4 = _orient(q1, q2, p2)
+    if (o1 > 0) != (o2 > 0) and (o3 > 0) != (o4 > 0):
+        return True
+    return False
+
+
+def _polygon_to_polygon_distance(poly_a: np.ndarray, poly_b: np.ndarray) -> float:
+    poly_b32 = poly_b.astype(np.float32).reshape(-1, 1, 2)
+    for pt in poly_a:
+        if cv2.pointPolygonTest(poly_b32, (float(pt[0]), float(pt[1])), False) >= 0:
+            return 0.0
+    poly_a32 = poly_a.astype(np.float32).reshape(-1, 1, 2)
+    for pt in poly_b:
+        if cv2.pointPolygonTest(poly_a32, (float(pt[0]), float(pt[1])), False) >= 0:
+            return 0.0
+    n_a = len(poly_a)
+    n_b = len(poly_b)
+    for i in range(n_a):
+        p1, p2 = poly_a[i], poly_a[(i + 1) % n_a]
+        for j in range(n_b):
+            if _segments_intersect(p1, p2, poly_b[j], poly_b[(j + 1) % n_b]):
+                return 0.0
+    best = float("inf")
+    for pt in poly_a:
+        best = min(best, _point_to_segments_distance(float(pt[0]), float(pt[1]), poly_b))
+    for pt in poly_b:
+        best = min(best, _point_to_segments_distance(float(pt[0]), float(pt[1]), poly_a))
+    return max(0.0, float(best))
+
+
+def target_footprint_gap(a: TargetObject, b: TargetObject) -> float:
+    """Border-to-border gap between two targets (contour if present, else equiv_radius)."""
+    poly_a = _valid_contour(a.contour_xy)
+    poly_b = _valid_contour(b.contour_xy)
+    if poly_a is not None and poly_b is not None:
+        return _polygon_to_polygon_distance(poly_a, poly_b)
+    if poly_a is not None:
+        return max(0.0, _point_to_polygon_distance(b.x, b.y, poly_a) - float(b.equiv_radius))
+    if poly_b is not None:
+        return max(0.0, _point_to_polygon_distance(a.x, a.y, poly_b) - float(a.equiv_radius))
+    return max(
+        0.0,
+        float(np.hypot(a.x - b.x, a.y - b.y)) - (float(a.equiv_radius) + float(b.equiv_radius)),
+    )
+
+
+def target_to_host_gap(
+    target: TargetObject,
+    host: HostObject,
+    border_cap: Optional[float] = None,
+) -> float:
+    """Border-to-border gap between a target footprint and a host footprint."""
+    host_r = (
+        min(float(host.equiv_radius), float(border_cap))
+        if (host.id < 0 and border_cap is not None)
+        else float(host.equiv_radius)
+    )
+    poly_t = _valid_contour(target.contour_xy)
+    poly_h = _valid_contour(host.contour_xy)
+    if poly_t is not None and poly_h is not None:
+        return _polygon_to_polygon_distance(poly_t, poly_h)
+    if poly_t is not None:
+        return max(0.0, _point_to_polygon_distance(host.x, host.y, poly_t) - host_r)
+    if poly_h is not None:
+        return max(0.0, _point_to_polygon_distance(target.x, target.y, poly_h) - float(target.equiv_radius))
+    return max(
+        0.0,
+        float(np.hypot(target.x - host.x, target.y - host.y))
+        - (float(target.equiv_radius) + host_r),
+    )
+
+
+def group_spatial_clusters(
+    targets: list[TargetObject],
+    params: AssociationParams,
+    *,
+    scale: float = 1.0,
+    excluded_target_ids: Optional[frozenset[int]] = None,
+) -> tuple[list[list[TargetObject]], list[TargetObject]]:
+    """Group eligible non-flagellated assigned-class targets into spatial clusters.
+
+    Returns ``(clusters, singletons)`` where each cluster has size >= 2.
+    Deterministic and idempotent: never mutates targets or persists cluster IDs.
+    """
+    excluded = excluded_target_ids or frozenset()
+    eligible = sorted(
+        (
+            t
+            for t in targets
+            if not t.flagellated
+            and t.class_id == params.assigned_class
+            and not t.manual
+            and t.id not in excluded
+        ),
+        key=lambda t: t.id,
+    )
+    n = len(eligible)
+    if n == 0:
+        return [], []
+
+    max_gap = float(params.cluster_max_gap_px) * float(scale)
+    max_span = float(params.cluster_max_span_px) * float(scale)
+
+    edges: list[tuple[float, int, int, int, int]] = []
+    for i in range(n):
+        ti = eligible[i]
+        for j in range(i + 1, n):
+            tj = eligible[j]
+            gap = target_footprint_gap(ti, tj)
+            if gap <= max_gap:
+                lo, hi = (ti.id, tj.id) if ti.id <= tj.id else (tj.id, ti.id)
+                edges.append((gap, lo, hi, i, j))
+    edges.sort(key=lambda e: (e[0], e[1], e[2]))
+
+    parent = list(range(n))
+    members: dict[int, list[int]] = {i: [i] for i in range(n)}
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for _, _, _, i, j in edges:
+        ri, rj = _find(i), _find(j)
+        if ri == rj:
+            continue
+        comp_i = members[ri]
+        comp_j = members[rj]
+        too_wide = False
+        for a_idx in comp_i:
+            ta = eligible[a_idx]
+            for b_idx in comp_j:
+                tb = eligible[b_idx]
+                if float(np.hypot(ta.x - tb.x, ta.y - tb.y)) > max_span:
+                    too_wide = True
+                    break
+            if too_wide:
+                break
+        if too_wide:
+            continue
+        if ri > rj:
+            ri, rj = rj, ri
+        parent[rj] = ri
+        members[ri].extend(members.pop(rj))
+
+    clusters: list[list[TargetObject]] = []
+    singletons: list[TargetObject] = []
+    for comp_indices in members.values():
+        group = sorted((eligible[idx] for idx in comp_indices), key=lambda t: t.id)
+        if len(group) >= 2:
+            clusters.append(group)
+        else:
+            singletons.append(group[0])
+    clusters.sort(key=lambda g: g[0].id)
+    singletons.sort(key=lambda t: t.id)
+    return clusters, singletons
 
 
 def distance_to_host_boundary(x: float, y: float, host: HostObject) -> float:
@@ -307,6 +510,137 @@ def _nearest_by_circle(
     return best_id, float(best_d), is_border_owner
 
 
+def _unit_candidate_hosts(
+    hosts: list[HostObject],
+    owned_borders: list[HostObject],
+) -> list[HostObject]:
+    cands = [h for h in hosts if h.id > 0]
+    cands.extend(owned_borders)
+    cands.sort(key=lambda h: h.id)
+    return cands
+
+
+def _unit_host_gap(
+    members: list[TargetObject],
+    host: HostObject,
+    border_cap: float,
+) -> float:
+    best = float("inf")
+    cap = border_cap if host.id < 0 else None
+    for member in members:
+        g = target_to_host_gap(member, host, border_cap=cap)
+        if g < best:
+            best = g
+    return float(best)
+
+
+def _assign_cluster_units(
+    clusters: list[list[TargetObject]],
+    hosts: list[HostObject],
+    owned_borders: list[HostObject],
+    params: AssociationParams,
+    scale: float,
+    eff_max: float,
+    counts: dict[str, int],
+    owner_by_id: dict[int, HostObject],
+) -> set[int]:
+    """Assign whole spatial clusters (and Voronoi-split subgroups) to owners."""
+    cand_hosts = _unit_candidate_hosts(hosts, owned_borders)
+    border_cap = float(params.border_max_radius)
+    tie_tol = float(params.cluster_tie_tolerance_px) * float(scale)
+    handled_ids: set[int] = set()
+
+    def _set_member(target: TargetObject, owner: Optional[HostObject]) -> None:
+        target.count_state = None
+        target.uncertainty_reason = None
+        target.membrane_unknown = False
+        target.manual = False
+        if owner is None:
+            target.class_id = params.unassigned_class
+            target.host_id = None
+            target.distance_to_host = None
+            return
+        target.class_id = params.assigned_class
+        target.host_id = owner.id
+        if owner.id < 0:
+            radius = min(float(owner.equiv_radius), border_cap)
+            target.distance_to_host = max(
+                0.0, float(np.hypot(target.x - owner.x, target.y - owner.y)) - radius
+            )
+        else:
+            target.distance_to_host = distance_to_host_boundary(
+                target.x, target.y, owner
+            )
+
+    for group in clusters:
+        for target in group:
+            handled_ids.add(target.id)
+        dists: list[tuple[float, HostObject]] = []
+        for host in cand_hosts:
+            d = _unit_host_gap(group, host, border_cap)
+            if not params.require_near_host or d <= eff_max:
+                dists.append((d, host))
+        dists.sort(key=lambda item: (item[0], item[1].id))
+        if not dists:
+            counts["n_orphan_clusters"] += 1
+            counts["n_clusters"] += 1
+            counts["n_cluster_members"] += len(group)
+            for target in group:
+                _set_member(target, None)
+                target.in_cluster = True
+            counts["n_out_of_range"] += len(group)
+            continue
+
+        d1, h1 = dists[0]
+        split = len(dists) >= 2 and (dists[1][0] - d1) <= tie_tol
+        if not split:
+            counts["n_clusters"] += 1
+            counts["n_cluster_members"] += len(group)
+            for target in group:
+                _set_member(target, h1)
+                target.in_cluster = True
+            if h1.id < 0:
+                counts["n_border_owned"] += len(group)
+            else:
+                counts["n_assigned"] += len(group)
+            continue
+
+        counts["n_tied_clusters"] += 1
+        counts["n_split_clusters"] += 1
+        buckets: dict[int, list[TargetObject]] = {}
+        for target in group:
+            best_host: Optional[HostObject] = None
+            best_d = float("inf")
+            for _, host in dists:
+                g = target_to_host_gap(
+                    target, host, border_cap=border_cap if host.id < 0 else None
+                )
+                if best_host is None or g < best_d - 1e-12:
+                    best_d = g
+                    best_host = host
+                elif abs(g - best_d) <= 1e-12 and host.id < best_host.id:
+                    best_host = host
+            assert best_host is not None
+            buckets.setdefault(best_host.id, []).append(target)
+
+        for hid, members in sorted(buckets.items()):
+            owner = owner_by_id.get(hid)
+            is_cluster_group = len(members) >= 2
+            if is_cluster_group:
+                counts["n_clusters"] += 1
+                counts["n_cluster_members"] += len(members)
+            for target in members:
+                _set_member(target, owner)
+                target.in_cluster = is_cluster_group
+            if owner is not None and owner.id < 0:
+                counts["n_border_owned"] += len(members)
+            else:
+                counts["n_assigned"] += len(members)
+
+    return handled_ids
+
+
+
 def associate(
     hosts: list[HostObject],
     border_hosts: list[HostObject],
@@ -316,6 +650,7 @@ def associate(
     host_labels: Optional[np.ndarray] = None,
     image_shape: Optional[tuple[int, int]] = None,
     stage_id: str = "association",
+    excluded_target_ids: Optional[frozenset[int]] = None,
 ) -> tuple[list[HostObject], list[HostObject], list[TargetObject], StageDiagnostics]:
     """Assign targets to nearest hosts and apply border/class association rules.
 
@@ -331,6 +666,11 @@ def associate(
         "n_border_owned": 0,
         "n_out_of_range": 0,
         "n_skipped": 0,
+        "n_clusters": 0,
+        "n_cluster_members": 0,
+        "n_orphan_clusters": 0,
+        "n_tied_clusters": 0,
+        "n_split_clusters": 0,
     }
     owner_labels, owned_borders = _prepare_owner_labels(
         hosts, border_hosts, host_labels, params
@@ -375,7 +715,27 @@ def associate(
                 return _nearest_by_circle(px, py, hosts, owned_borders, border_cap)
         return _nearest_by_circle(px, py, hosts, owned_borders, border_cap)
 
+    clusters, _ = group_spatial_clusters(
+        targets,
+        params,
+        scale=scale,
+        excluded_target_ids=excluded_target_ids,
+    )
+    handled_cluster_ids = _assign_cluster_units(
+        clusters,
+        hosts,
+        owned_borders,
+        params,
+        scale,
+        eff_max,
+        counts,
+        owner_by_id,
+    )
+
     for target in targets:
+        if target.id in handled_cluster_ids:
+            continue
+        target.in_cluster = False
         target.count_state = None
         target.uncertainty_reason = None
         target.membrane_unknown = False

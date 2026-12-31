@@ -41,6 +41,9 @@ def _params(config: ConfigValues | None = None) -> AssociationParams:
         border_min_solidity=cfg.get_float("nuclei_min_solidity"),
         border_max_radius=cfg.get_float("border_blocker_max_radius_px"),
         require_near_host=cfg.get_bool("require_near_nucleus_for_infection"),
+        cluster_max_gap_px=cfg.get_float("cluster_max_gap_px"),
+        cluster_max_span_px=cfg.get_float("cluster_max_span_px"),
+        cluster_tie_tolerance_px=cfg.get_float("cluster_tie_tolerance_px"),
         assigned_class="amastigote",
         unassigned_class="amastigote",
         skip_classes=(),
@@ -191,6 +194,7 @@ class TcruziAssociator:
             host_labels=host_labels,
             image_shape=image_shape,
             stage_id="association",
+            excluded_target_ids=targets.excluded_target_ids,
         )
         diagnostics.counts["n_trypos"] = int(diagnostics.counts.get("n_skipped", 0))
         return AssociationResult(

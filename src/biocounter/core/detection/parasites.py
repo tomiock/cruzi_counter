@@ -73,7 +73,7 @@ def detect_targets(
         "n_peaks": 0,
         "n_multi_peak_cc": 0,
         "n_candidates": 0,
-        "n_clusters": 0,
+        "n_multicore_components": 0,
         "n_collapse": 0,
         "n_detections": 0,
     }
@@ -216,7 +216,7 @@ def detect_targets(
 
         is_cluster = len(cores) >= 2
         if is_cluster:
-            counts["n_clusters"] += 1
+            counts["n_multicore_components"] += 1
 
         for cp in cores:
             cy, cx = cp.centroid
@@ -238,8 +238,6 @@ def detect_targets(
                     "collapse": 0.0,
                     "cluster_like": 1.0,
                 }
-                if is_cluster:
-                    measurements["in_cluster"] = 1.0
             else:
                 major = float(tp.axis_major_length)
                 minor = max(float(tp.axis_minor_length), 1.0)

@@ -1,4 +1,4 @@
-"""T. cruzi profile configuration schema (37 fields across four stages)."""
+"""T. cruzi profile configuration schema (40 fields across four stages)."""
 
 from __future__ import annotations
 
@@ -129,7 +129,7 @@ CONFIG_SCHEMA = ConfigSchema(
             "flagellum_tail_area_ratio", "float", 3.5, "target_classification", "CH2",
             "Tail/core area ratio", 1.0, 100.0, 0.1,
         ),
-        # Association (7 fields)
+        # Association (10 fields)
         ConfigFieldSpec(
             "max_cytoplasm_distance_px", "float", 95.0, "association", "ASSOC",
             "Max cytoplasm distance", 0.0, 300.0, 1.0,
@@ -157,6 +157,18 @@ CONFIG_SCHEMA = ConfigSchema(
         ConfigFieldSpec(
             "require_near_nucleus_for_infection", "bool", True, "association", "ASSOC",
             "Require near nucleus",
+        ),
+        ConfigFieldSpec(
+            "cluster_max_gap_px", "float", 8.0, "association", "ASSOC",
+            "Cluster max gap (px)", 0.0, 100.0, 0.5,
+        ),
+        ConfigFieldSpec(
+            "cluster_max_span_px", "float", 120.0, "association", "ASSOC",
+            "Cluster max span (px)", 10.0, 1000.0, 5.0,
+        ),
+        ConfigFieldSpec(
+            "cluster_tie_tolerance_px", "float", 5.0, "association", "ASSOC",
+            "Cluster tie tolerance (px)", 0.0, 100.0, 0.5,
         ),
     ),
     groups=(
