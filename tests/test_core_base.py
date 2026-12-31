@@ -93,10 +93,10 @@ def test_config_schema_and_values_validation_and_stage_diff() -> None:
 
 
 def test_tcruzi_profile_config_has_expected_defaults_partition_and_stages() -> None:
-    assert len(CONFIG_SCHEMA.fields) == 40
+    assert len(CONFIG_SCHEMA.fields) == 42
     assert {k: len(v) for k, v in CONFIG_SCHEMA.fields_by_stage.items()} == {
         "host_detection": 14,
-        "target_detection": 10,
+        "target_detection": 12,
         "target_classification": 6,
         "association": 10,
     }

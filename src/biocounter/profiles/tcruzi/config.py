@@ -1,4 +1,4 @@
-"""T. cruzi profile configuration schema (40 fields across four stages)."""
+"""T. cruzi profile configuration schema (42 fields across four stages)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ CONFIG_SCHEMA = ConfigSchema(
         ),
         ConfigFieldSpec(
             "nuclei_illum_floor", "float", 0.22, "host_detection", "CH1",
-            "Illumination floor", 0.05, 1.0, 0.01,
+            "Illumination floor", 0.10, 0.50, 0.01,
+            help="Safe range 0.10-0.50 for CH1 multiplicative illumination compensation.",
         ),
         ConfigFieldSpec(
             "nuclei_smooth_sigma", "float", 1.8, "host_detection", "CH1",
@@ -63,7 +64,25 @@ CONFIG_SCHEMA = ConfigSchema(
             "border_blocker_max_radius_px", "float", 60.0, "host_detection", "CH1",
             "Border blocker max radius", 1.0, 500.0, 1.0,
         ),
-        # CH2 target detection (10 fields)
+        # CH2 target detection (12 fields)
+        ConfigFieldSpec(
+            "parasite_illumination_compensation", "bool", False,
+            "target_detection", "CH2", "Illumination compensation (CH2)",
+            help=(
+                "Opt-in multiplicative illumination correction for CH2. "
+                "Enabling changes counts and requires re-baseline/re-baselining; "
+                "default off preserves parity and goldens."
+            ),
+        ),
+        ConfigFieldSpec(
+            "parasite_illum_floor", "float", 0.50,
+            "target_detection", "CH2", "Illumination floor (CH2)",
+            0.22, 0.50, 0.01,
+            help=(
+                "Lower clamp for CH2 illumination compensation when enabled "
+                "(safe range 0.22-0.50; default 0.50)."
+            ),
+        ),
         ConfigFieldSpec(
             "parasite_bg_sigma", "float", 25.0, "target_detection", "CH2",
             "Background sigma", 1.0, 120.0, 1.0,

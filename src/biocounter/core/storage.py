@@ -669,7 +669,9 @@ def result_from_dict(
         image_shape = (int(host_labels.shape[0]), int(host_labels.shape[1]))
     diagnostics = diagnostics_from_dict(data.get("diagnostics", {}))
     if "applied_config" in data and data["applied_config"] is not None:
-        applied_config = config_from_dict(schema, data["applied_config"])
+        applied_config = config_from_dict(
+            schema, data["applied_config"], allow_partial=True
+        )
     elif fallback_config is not None:
         applied_config = ConfigValues.from_dict(schema, fallback_config.to_dict())
     else:

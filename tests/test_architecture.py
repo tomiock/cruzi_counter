@@ -536,7 +536,7 @@ def test_profile_registry_and_tcruzi_contract_shape() -> None:
     assert TCRUZI_PROFILE.profile_id == "tcruzi"
     assert TCRUZI_PROFILE.profile_version == 1
     assert TCRUZI_PROFILE.config_schema is CONFIG_SCHEMA
-    assert len(CONFIG_SCHEMA.fields) == 40
+    assert len(CONFIG_SCHEMA.fields) == 42
 
     stages = {stage.id: stage for stage in TCRUZI_PROFILE.stages}
     assert stages["target_classification"].depends_on == ("target_detection",)

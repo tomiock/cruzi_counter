@@ -72,7 +72,11 @@ from .detection.nuclei import (
     extract_border_nuclei,
     segment_nuclei,
 )
-from .detection.parasites import TargetDetectionParams, detect_targets
+from .detection.parasites import (
+    TargetDetectionParams,
+    compensate_target_illumination,
+    detect_targets,
+)
 from .errors import (
     BiocounterError,
     ConfigError,
@@ -242,6 +246,7 @@ __all__ = [
     "collect_inventory",
     "changed_stages",
     "compact_polygon",
+    "compensate_target_illumination",
     "point_in_polygon",
     "segments_intersect",
     "signed_polygon_area",

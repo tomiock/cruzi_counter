@@ -257,12 +257,12 @@ class ConfigValues:
 
 
 def load_config_file(path: str | Path, schema: ConfigSchema) -> ConfigValues:
-    """Load a complete JSON configuration exported by :func:`save_config_file`."""
+    """Load a JSON configuration, filling keys added after the file was saved."""
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise ConfigError(f"Could not load config from {path}: {exc}") from exc
-    return ConfigValues.from_dict(schema, raw)
+    return ConfigValues.from_partial(schema, raw)
 
 
 def save_config_file(values: ConfigValues, path: str | Path) -> None:

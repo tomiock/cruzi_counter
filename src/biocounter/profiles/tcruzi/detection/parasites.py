@@ -18,6 +18,7 @@ from ....core.api import (
     TargetDetectionParams,
     TargetDetectionResult,
     TargetObject,
+    compensate_target_illumination,
     detect_targets as _detect_targets,
 )
 from ..config import DEFAULT_CONFIG
@@ -78,6 +79,16 @@ def _grayscale(image: np.ndarray) -> np.ndarray:
     if arr.ndim == 2:
         return arr.astype(np.float32)
     return extract_dominant_channel(arr)
+
+
+def _target_gray(image: np.ndarray, config: ConfigValues | None) -> np.ndarray:
+    gray = _grayscale(image)
+    cfg = config or DEFAULT_CONFIG
+    if cfg.get_bool("parasite_illumination_compensation"):
+        gray = compensate_target_illumination(
+            gray, floor=cfg.get_float("parasite_illum_floor")
+        )
+    return gray
 
 
 def classify_targets(
@@ -170,7 +181,7 @@ def detect_parasites(
     return_diagnostics: bool = False,
 ):
     """Legacy harness adapter over the split target strategies."""
-    gray = _grayscale(ch2_rgb)
+    gray = _target_gray(ch2_rgb, config)
     targets, det_diag = _detect_targets(
         gray,
         target_detection_params(config),
@@ -207,7 +218,7 @@ class TcruziTargetDetector:
         if image is None:
             raise InputError("Loaded field is missing required channel 'ch2'")
         target_list, diag = _detect_targets(
-            _grayscale(image),
+            _target_gray(image, config),
             target_detection_params(config),
             stage_id=STAGE_ID,
             return_diagnostics=True,

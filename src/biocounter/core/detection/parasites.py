@@ -13,6 +13,7 @@ from skimage.measure import regionprops
 from skimage.segmentation import watershed
 
 from ..models import Geometry, StageDiagnostics, TargetObject
+from .nuclei import estimate_background_and_illumination
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,22 @@ class TargetDetectionParams:
     split_min_distance: int
     split_smooth_sigma: float
     collapse_min_tail_length: float
+
+
+def compensate_target_illumination(
+    gray: np.ndarray,
+    *,
+    floor: float = 0.50,
+    bg_radius: int = 85,
+    clip_max: float = 1.8,
+) -> np.ndarray:
+    """Divide a 2-D target channel by its clipped smooth illumination field."""
+    if gray.ndim != 2:
+        raise ValueError("gray must be a 2-D array")
+    gray32 = np.asarray(gray, dtype=np.float32)
+    _, illum = estimate_background_and_illumination(gray32, bg_radius)
+    gain = np.clip(illum, float(floor), float(clip_max))
+    return gray32 / gain
 
 
 def detect_targets(
