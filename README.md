@@ -8,11 +8,11 @@ It automates the tedious counting step (nuclei, individual amastigotes even in d
 
 ## Features
 
-- **Automatic Nuclei Counting (`CH1`):** Corrects microscope lens vignetting (recovering dim corner nuclei), splits touching nuclei, and automatically excludes cells partially cut off at the image borders.
-- **Automatic Parasite Counting & Flagellum Detection (`CH2`):** Separates compact round **amastigotes** from flagellated **trypomastigotes**, splits dense 24 hpi intracellular clusters into individual parasites, and works regardless of fluorophore color (green GFP/FITC or red mCherry/RFP).
-- **Conservative Infection Assignment:** Links amastigotes to their nearest interior host nucleus while avoiding false-positive "over-infections" and flagging borderline parasites with a dashed white ring for quick visual review.
-- **Interactive Verification GUI:** Zoom/pan, toggle `CH1`/`CH2`/`Combinado` views, boost channel brightness, right-click radial actions to reclassify, exclude, discard, lock or delete marks, undo (`Ctrl+Z`), and save/resume work anytime.
-- **Formatted Excel Export (`.xlsx`):** Produces one sheet per experimental condition (`Nº amas`, `Nº tripos`, `Total`, `Uninfected`, `With 1 ama`, `With 2 or more ama`, `Total Cells`, `% Infected`, `Amas / Inf. Cell`, live Excel formulas, and optional side-by-side `Foto original` + `Conteo` images) plus a cross-condition `Summary` sheet.
+- **Automatic Nuclei Counting (`CH1`):** Corrects microscope lens vignetting (recovering dim corner nuclei), splits touching nuclei, and automatically excludes cells partially cut off at the image borders. The safe illumination-floor range for uneven fields is configurable (`nuclei_illum_floor`, 0.10–0.50; default 0.22).
+- **Automatic Parasite Counting & Flagellum Detection (`CH2`):** Separates compact round **amastigotes** from flagellated **trypomastigotes**, groups spatial clusters, splits dense 24 hpi infections into individual parasites, and works regardless of fluorophore color (green GFP/FITC or red mCherry/RFP). Optional multiplicative illumination compensation is available as an opt-in configuration (`parasite_illumination_compensation`, default off).
+- **Cluster-Aware Infection Assignment:** Builds spatial clusters of free amastigotes, assigns a whole cluster to its single nearest valid host nucleus (splitting close ties deterministically), lets you split/merge clusters manually (`S` / `Shift+S`), and flags borderline parasites with a dashed white ring for quick visual review.
+- **Interactive Verification GUI:** Per-field remembered zoom/pan, three fixed views (Nuclei `CH1`, Parasites `CH2`, derived `Combinado`), per-channel display adjustments (gain, black point, contrast/gamma, sharpening, illumination) in two bottom-left popovers, radial actions to reclassify/exclude/discard/lock/delete marks, cluster contours/links, optional channel tinting, per-photo exclusion, non-destructive `Guardar` / `Guardar como` / autosave, and undo (`Ctrl+Z`).
+- **Formatted Excel Export (`.xlsx`):** Produces one sheet per experimental condition (`Nº amas`, `Nº tripos`, `Total`, `Uninfected`, `With 1 ama` … `With 14 ama`, `With 15+ ama`, `Total Cells`, `% Infected`, `Amas / Inf. Cell`, live Excel formulas, and optional side-by-side `Foto original` + `Conteo` images) plus a cross-condition `Summary` sheet. Photos excluded from analysis are omitted from export.
 - **Runs on a Standard Windows Laptop:** Pure traditional computer vision on CPU (~1 second per image; no GPU required).
 
 ---
@@ -21,7 +21,7 @@ It automates the tedious counting step (nuclei, individual amastigotes even in d
 
 Place your exported microscope `.tif` images in a folder (subfolders for experimental conditions are supported automatically).
 
-Each field of view needs **`CH1`** and **`CH2`** as separate TIFF channels. The `Combinado` view is derived automatically as the max of `CH1` and `CH2`; any `*_CH4.tif` files found on disk are ignored:
+Each field of view needs a **host** channel and a **target** channel as separate TIFF files. Default filenames are **`CH1`** and **`CH2`** (profile aliases such as `CH<n>`, color/fluorophore tokens and configured host/target aliases are also resolved by the T. cruzi profile; ambiguous or duplicate channels are reported instead of guessed). The `Combinado` view is derived automatically as the max of host and target; any `*_CH4.tif` files found on disk are ignored. Optional `*_contar.tif` reference files are used only for human ground-truth panels and never enter detection or counts:
 - **`*_CH1.tif`** — Host cell nuclei (e.g., DAPI / Hoechst) — **quantitative**
 - **`*_CH2.tif`** — *Trypanosoma cruzi* parasites — **quantitative**
 
@@ -110,11 +110,12 @@ Select any image in the left-hand list to inspect it in the center viewer. The *
 | Visual Marker | Meaning |
 |---|---|
 | **Blue ring** | Uninfected host cell nucleus |
-| **Red ring** | Infected cell with **1 amastigote** |
-| **Magenta ring** | Infected cell with **2 or more amastigotes** |
-| **Red dot + red line** | **Amastigote** linked to its host nucleus |
-| **Yellow `X` (`T1`, `T2`, ...)** | **Trypomastigote** (flagellated — not counted as infection) |
-| **Orange circle** | Extracellular / floating parasite, or parasite near a border-excluded cell |
+| **Red thick ring** | Infected host cell nucleus (one consistent style for any positive count) |
+| **Red centroid-to-host line** | Assignment link: one per spatial cluster, tie sub-cluster, manual split part or assigned singleton; starts at the unweighted member-centroid and ends at the host nucleus center; subdued gray for discarded/excluded host, dashed for border-out, none for unassigned/extracellular groups |
+| **Green dashed contour** | Spatial cluster (or tie sub-cluster) of free amastigotes; follows the cluster live and hides with overlays |
+| **Red dot** | **Amastigote** (round, non-flagellated) |
+| **Yellow `X` (`T1`, `T2`, ...)** | **Trypomastigote** (flagellated amastigote — not counted as infection) |
+| **Orange circle** | Extracellular / floating amastigote (no valid host nucleus) |
 | **Dashed white ring** | **Borderline parasite** — flagged for quick human verification |
 
 #### Radial Actions & Shortcuts
@@ -127,24 +128,26 @@ Right-click a nucleus, parasite, empty image area or overlap to open the radial 
 | **Nuclei contour tool** | `N`: **Left-click** inside an active nucleus to edit its contour, outside active nuclei to draw a new contour, or on an active contour edge to insert a vertex; **drag** a vertex to move it, drag between two nuclei to merge; **Enter** or click the start point closes a contour; **`Esc`** cancels |
 | **Draw or edit an estimated territory** | In CH1 or Combined, right-click an interior nucleus and choose **Territory** to draw, or **Edit territory** to edit. Click an edge to insert a vertex, drag to move it, or press `X` to remove it. Choose **Delete territory** to remove only the territory. |
 | **Move a parasite** | Choose **Move** from its radial menu, then **Left-click** its new center (or drag it when the move tool is active) |
-| **Switch parasite class** | Right-click it and choose **Switch to amastigote / trypomastigote / extracellular** |
-| **Add a parasite** | Right-click empty image area and choose **Add amastigote / trypomastigote / extracellular here**, or press `4` / `5` / `6` and click the image |
-| **Assign / unassign amastigotes** | In Combined view (`3`), choose **Assign** (`A`) then click the target nucleus, or choose **Unassign** (`Shift+A`). Both also work from the lasso menu; one `Ctrl+Z` undoes a group action. |
+| **Switch parasite class** | Right-click it and choose **Switch to amastigote (sin flagelo) / trypomastigote (con flagelo)**. Extracellular is derived automatically from an unassigned amastigote; there is no separate extracellular class. |
+| **Add a parasite** | Right-click empty image area and choose **Add amastigote / trypomastigote here**, or press `4` / `5` and click the image |
+| **Assign / unassign amastigotes** | In Combined view (`3`), choose **Assign** (`A`) then click the target nucleus (assigning one member of a cluster assigns the whole cluster; manual split parts stay atomic), or choose **Unassign** (`Shift+A`) to release it from its host. Both also work from the lasso menu; one `Ctrl+Z` undoes a group action. |
+| **Split / merge clusters** | Select a non-empty proper subset of one current spatial cluster (click or lasso), then choose **Separar cúmulo** (`S`) to split into manual parts; choose **Unir subcúmulos** (`Shift+S`) on a member of a split family to merge its parts back into automatic grouping. Conflicting part owners require unassigning/reassigning first; one `Ctrl+Z` undoes the split/merge. |
 | **Exclude a nucleus** | Choose **Exclude** (`E`) or press `E` then click the nucleus; repeat to remove the exclusion |
 | **Discard / restore a detection** | Choose **Discard** (`D`) then click the nucleus or parasite; discarded marks stay visible and can be restored by repeating **D** |
 | **Lock / unlock a mark** | Choose **Lock** (`K`); in the CH1 nuclei view `K` locks nucleus geometry, in the combined view it locks the nucleus and its owned parasites |
 | **Delete an added mark** | Choose **Delete** (`Del`) or press `Del` then click a nucleus or parasite you added manually; detector marks are discarded, not deleted |
 | **Undo last edit** | `Ctrl+Z` (or the **Undo** button; undo is per field) |
 | **Recalculate counts** | `R` or the **Recalculate** button; **Auto recalculate** runs after 8 edits or 1.5 s and pauses during gestures/menus |
-| **Zoom in / out** | Mouse scroll wheel (anchored at the cursor) |
+| **Zoom in / out** | Mouse scroll wheel (anchored at the cursor); each field remembers its zoom/pan view in memory and in the saved session |
 | **Pan image** | Hold **Space** + Left-Drag, or Middle-Click Drag |
-| **Fit image to window / actual size** | `F` fits; `Shift+F` shows 1:1 pixels |
-| **Marks visibility / loupe** | Tap `V` to hide or show overlays; hold `V` for a magnifier lens without marks |
-| **Switch channels** | View dropdown or `1` CH1 nuclei, `2` CH2 parasites, `3` CH4 combined |
-| **Boost dim signal** | **CH1 Gain** and **CH2 Gain** sliders (50–350%, default 100%; display-only, does not alter image data) |
-| **Overlays** | `L` toggles parasite-to-nucleus links; `S` toggles the segmented border of the selected nucleus |
-| **Mark Reviewed & jump to next** | Click **Mark Reviewed & Next** or press `Ctrl+Enter`; use `←` / `→` to browse fields |
-| **Save / Export / Close** | `Ctrl+S` saves the session; `Ctrl+E` exports Excel; `Esc` cancels the active gesture/menu or an active batch; closing prompts for unsaved changes |
+| **Fit image to window / actual size** | `F` fits the current field centered; `Shift+F` shows 1:1 pixels preserving the visible center |
+| **Marks visibility / loupe** | Tap `V` to hide or show overlays (including cluster contours and links); hold `V` for a magnifier lens without marks |
+| **Switch channels** | View dropdown or `1` Núcleos (`CH1`), `2` Parásitos (`CH2`), `3` `Combinado` (derived max of host+target; no stored CH4 file). |
+| **Display adjustments** | Two bottom-left icons (host / target) open popovers: Gain 50–350%, Black point 0–64, Contrast/gamma 0.5–2.0, Sharpening 0–100%, Illumination 0–100%. Hover previews, pin keeps open; Reset restores defaults. Display-only (does not alter images/detection/export) and persisted per session (`display_settings`). |
+| **Overlays** | `L` toggles assignment links; cluster contours follow overlays (`V`); segmented border of the selected nucleus is available from the radial/toolbar (no `S` shortcut, since `S` splits clusters). |
+| **Excluded photos** | Toolbar **Excluir foto** / **Restaurar foto** or right-click a row in the image list. Excluding a photo with edits asks for confirmation; the row shows a closed-eye indicator and strikethrough, navigation skips it, and opening it shows a read-only `Foto excluida` banner with restore. Excluded photos are omitted from Excel export. |
+| **Mark Reviewed & jump to next** | Click **Mark Reviewed & Next** or press `Ctrl+Enter`; use `←` / `→` to browse fields (skips excluded photos) |
+| **Save / Export / Close** | Visible **Guardar** button or `Ctrl+S` (saves directly to the current path, or opens Save As if unnamed); `Ctrl+Shift+S` **Guardar como…**; `Ctrl+E` exports Excel; `Esc` cancels the active gesture/menu or an active batch; closing prompts only for unsaved data edits |
 
 **Recalculate links** updates automatic associations for selected parasites, using
 the whole field to find possible hosts. `R` still recalculates the entire field.
@@ -171,16 +174,20 @@ recalculation until repaired.
 > **Tip:** Remember that cells partially cut off by the image borders are automatically excluded (along with their surrounding parasites) so `% Infected` stays unbiased.
 
 ### Step 3 — Auto-Save & Manual Save Anytime
-- **Automatic backup:** The app **auto-saves every 10 minutes** (and on window close) whenever you have unsaved edits—writing a sidecar `<session>.autosave.json` file when working from a named session (never overwriting the named session file), or `biocounter_autosave.json` in your application data folder when no session file is named.
-- Press **`Ctrl + S`** (or click **Save Session**) anytime to save a named `.json` session file containing all counts, manual corrections and review decisions.
-- Later, click **Load Session** to resume exactly where you left off.
+- **Guardar rápido:** Click the visible **Guardar** button or press **`Ctrl + S`**. If the session already has a path it saves immediately (no dialog); otherwise it opens Save As. Use **`Ctrl + Shift + S`** / **Guardar como…** to always choose a new path.
+- **What is saved:** Counts, manual corrections, review decisions, split families, per-photo exclusions, per-field zoom/pan views and display adjustments, and the channel session manifest. Save takes an immediate snapshot of the current state without waiting for a pending auto-recalculation.
+- **Dirty indicator:** Data edits and exclude/restore actions mark the session dirty in the title/button; zoom, pan and visual display adjustments alone do not mark it dirty or trigger a close prompt. They are still saved with the next real save or any manual save.
+- **Automatic backup:** The app auto-saves every 10 minutes while there are unsaved data edits, writing an atomic sidecar `<session>.autosave.json` for named sessions (never overwriting the named session) or `biocounter_autosave.json` in the application data folder for unnamed sessions. A successful manual save marks the session clean and cleans up stale sidecars; Save As redirects autosave; save failures show a modal error and leave your work dirty and intact.
+- Later, click **Load Session** to resume exactly where you left off (per-field views and excluded photos included). Autosave sidecars are safety copies and are not opened automatically on startup.
 
 ### Step 4 — Export Results to Excel
-1. Press **`Ctrl + E`** (or click **Export Excel (.xlsx)**). Pending review edits are resolved before the export snapshot is taken.
+1. Press **`Ctrl + E`** (or click **Export Excel (.xlsx)**). Pending review edits are resolved before the export snapshot is taken; photos marked as excluded are omitted. If every photo is excluded, the app informs you and does not create an empty export.
 2. Choose a filename (e.g., `experiment_results.xlsx`).
 3. Choose whether to embed side-by-side **Original + Annotated (`Conteo`)** images inside the Excel sheets:
    - **Yes:** Full visual report (larger file, takes ~20–60s for 100+ images).
    - **No:** Fast, lightweight tables-only workbook (instant).
+
+Each condition sheet includes the per-cell distribution `With 1 ama` … `With 14 ama` and `With 15+ ama`; the `Summary` sheet mirrors those bins alongside totals, `% Infected` and parasites per infected cell.
 
 ---
 
@@ -189,8 +196,11 @@ recalculation until repaired.
 If a future experiment has noticeably dimmer or brighter fluorescence:
 1. Open the **Parameters** tab on the right-hand panel.
 2. Adjust thresholds (for example, lower **SNR threshold** to catch dimmer nuclei, or adjust **Min peak intensity** / **Flagellum tail len** for parasites).
-3. Click **Apply Parameters to Current Image** to rerun only the affected detection channels and recalculate associations. **Re-run Auto-Detect** reruns both detection channels. Both actions preserve locks and manual edits, and **Ctrl+Z** undoes the change on the current image.
-4. Click **Save Config** to store a reusable `.json` preset for that protocol.
+3. For uneven illumination, the **host** detector exposes `nuclei_illum_floor` in its safe calibrated range (`0.10–0.50`, default `0.22`). For **targets**, multiplicative illumination compensation is opt-in and off by default: enable `parasite_illumination_compensation` and, if needed, tune `parasite_illum_floor` (default `0.50`). Enabling it changes detection counts — re-baseline comparisons before mixing results; leaving it off preserves the historical behavior and parity.
+4. Click **Apply Parameters to Current Image** to rerun only the affected detection channels and recalculate associations. **Re-run Auto-Detect** reruns both detection channels. Both actions preserve locks and manual edits, and **Ctrl+Z** undoes the change on the current image.
+5. Click **Save Config** to store a reusable `.json` preset for that protocol.
+
+Display adjustments (bottom-left host/target popovers) are visual only and never modify detection thresholds or exported quantitative data.
 
 ---
 
@@ -209,20 +219,21 @@ You can also auto-count an entire folder headlessly (emitting compact JSON to st
 Biocounter keeps the headless engine independent of the Qt desktop layer:
 
 - **`biocounter.core`** — generic detection, association, geometry/raster, configuration, storage, evaluation, data-layer codecs and the public API (`biocounter.core.api`). No Qt or profile-specific imports.
-- **`biocounter.review`** — review state, merge/recompute service, session v4 storage and generic Excel/overlay export (`biocounter.review.api`).
-- **`biocounter.ui`** — PySide6 widgets, canvas and radial editor built over the public core/review APIs. Qt lives only in this package and `biocounter.composition.gui`.
-- **`biocounter.profiles.tcruzi`** — the T. cruzi profile: configuration schema/defaults, channel discovery, detection/classification/association strategies, review policy, UI labels/icons/palette, Excel layout hooks and legacy session/data adapters.
+- **`biocounter.review`** — review state, cluster/split review operations, merge/recompute service, session **v6** storage (exclusions, per-field views, display settings and channel manifest; legacy v4–v6 migration) and generic Excel/overlay export (`biocounter.review.api`).
+- **`biocounter.ui`** — PySide6 widgets, canvas, channel-scope helpers, display-adjustment popovers, and radial editor built over the public core/review APIs. Qt lives only in this package and `biocounter.composition.gui`.
+- **`biocounter.profiles.tcruzi`** — the T. cruzi profile: configuration schema/defaults, alias-based channel discovery, detection/classification/cluster-association strategies, review policy, channel UI labels/colors/tooltips, cluster contour/link styling, Excel layout hooks and legacy session/data adapters.
 - **`biocounter.composition`** — the only layer that wires concrete profiles: `registry.py` (static registry), `engine.py` (headless `biocounter-engine` CLI) and `gui.py` (desktop entrypoint).
 
-`pip install .` installs the headless engine; install the desktop extra with `pip install ".[gui]"`. Import direction and profile isolation are enforced by `tests/test_architecture.py`. The exported Excel workbook and numeric results remain identical to the previous release.
+`pip install .` installs the headless engine; install the desktop extra with `pip install ".[gui]"`. Import direction and profile isolation are enforced by `tests/test_architecture.py`. Default detection/count behavior is checked by controlled and real-data parity goldens; intentional golden updates from review/overlay/channel changes are documented in `tests/parity/README.md`.
 
 ---
 
 ## 7. Troubleshooting
 
-- **"No matched CH1/CH2 TIFF pairs found":** Make sure filenames end with `_CH1.tif` and `_CH2.tif` (matching prefixes, e.g., `4hpi_1_CH1.tif` and `4hpi_1_CH2.tif`).
-- **Dim nuclei near the corners aren't detected:** Boost **CH1 Gain** to inspect them, then slightly lower **Nuclei → SNR threshold** in the **Parameters** tab and click **Apply Parameters to Current Image**.
+- **"No matched CH1/CH2 TIFF pairs found" / channel discovery warnings:** Each field needs one recognizable host and one target TIFF sharing the same folder/prefix, normally `_CH1.tif` and `_CH2.tif` (e.g., `4hpi_1_CH1.tif` and `4hpi_1_CH2.tif`). Configured/profile aliases are also accepted; ambiguous or duplicate channel matches are reported and skipped rather than guessed, and `CH4`/extra channels are ignored with a diagnostic warning.
+- **Dim nuclei near the corners aren't detected:** Use the bottom-left host display adjustments (Illumination/Gain) to inspect the field visually; for detection, tune `nuclei_illum_floor` inside its safe range or slightly lower **Nuclei → SNR threshold** in the **Parameters** tab and click **Apply Parameters to Current Image**. Enabling target illumination compensation (`parasite_illumination_compensation`) changes counts and should be re-baselined.
 - **Excel file is very large:** Choose **No** when asked to embed images in Excel, or use the CLI `--overlays-dir` option to keep overlay PNGs in a separate folder.
+- **Excluded a photo by mistake:** Use **Restaurar foto** from the toolbar or the row's context menu, or select the photo and use the banner action; its counts and Excel inclusion are restored.
 - **Running automated tests (developers):**
   ```bash
   QT_QPA_PLATFORM=offscreen .venv/bin/pytest -v
