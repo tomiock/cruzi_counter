@@ -185,6 +185,98 @@ def _parse_moved_target_origins(
         parsed[parasite_id] = (fx, fy)
     return parsed
 
+def _canonicalize_split_families(
+    families: list[list[list[int]]],
+) -> list[list[list[int]]]:
+    """Return canonical sorted disjoint split families (>=2 non-empty parts)."""
+    seen: set[int] = set()
+    canonical: list[list[list[int]]] = []
+    for family in families:
+        parts: list[list[int]] = []
+        for part in family:
+            unique_ids = sorted({int(v) for v in part if int(v) not in seen})
+            if unique_ids:
+                seen.update(unique_ids)
+                parts.append(unique_ids)
+        if len(parts) >= 2:
+            parts.sort(key=lambda p: p[0])
+            canonical.append(parts)
+    canonical.sort(key=lambda f: f[0][0])
+    return canonical
+
+
+def _parse_split_families(value: Any) -> list[list[list[int]]]:
+    """Strictly validate persisted ``split_families`` payload."""
+    if not isinstance(value, list):
+        raise ValueError("Review 'split_families' must be a list of families.")
+    seen: set[int] = set()
+    families: list[list[list[int]]] = []
+    for fam_idx, raw_family in enumerate(value):
+        if not isinstance(raw_family, list) or len(raw_family) < 2:
+            raise ValueError(
+                f"Review 'split_families[{fam_idx}]' must be a list of at least 2 parts."
+            )
+        parts: list[list[int]] = []
+        for part_idx, raw_part in enumerate(raw_family):
+            label = f"split_families[{fam_idx}][{part_idx}]"
+            if not isinstance(raw_part, list) or not raw_part:
+                raise ValueError(
+                    f"Review '{label}' must be a non-empty list of target IDs."
+                )
+            part_ids: list[int] = []
+            part_seen: set[int] = set()
+            for item in raw_part:
+                tid = _parse_review_int(item, label)
+                if tid in part_seen:
+                    raise ValueError(
+                        f"Review '{label}' contains duplicate target ID {tid}."
+                    )
+                if tid in seen:
+                    raise ValueError(
+                        f"Review 'split_families' contains target ID {tid} in multiple parts/families."
+                    )
+                part_seen.add(tid)
+                seen.add(tid)
+                part_ids.append(tid)
+            parts.append(sorted(part_ids))
+        parts.sort(key=lambda p: p[0])
+        families.append(parts)
+    families.sort(key=lambda f: f[0][0])
+    return families
+
+
+def _normalize_target_id_selection(selected_ids: Any) -> list[int]:
+    """Normalize a single selection, target ID, or iterable of them to sorted ints."""
+    if selected_ids is None:
+        return []
+    items: list[Any]
+    if isinstance(selected_ids, int) and not isinstance(selected_ids, bool):
+        items = [selected_ids]
+    elif (
+        isinstance(selected_ids, tuple)
+        and len(selected_ids) == 2
+        and isinstance(selected_ids[0], str)
+    ):
+        items = [selected_ids]
+    else:
+        items = list(selected_ids)
+    ids: set[int] = set()
+    for item in items:
+        if isinstance(item, int) and not isinstance(item, bool):
+            ids.add(int(item))
+        elif (
+            isinstance(item, tuple)
+            and len(item) == 2
+            and item[0] in ("parasite", "target")
+        ):
+            ids.add(int(item[1]))
+        elif isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str):
+            raise ValueError("Split/merge only supports target selections.")
+        else:
+            raise ValueError("Invalid target selection for split/merge.")
+    return sorted(ids)
+
+
 
 def _mask_to_runs(mask: np.ndarray) -> tuple[tuple[int, int, int], ...]:
     """Encode a binary mask as sorted non-overlapping horizontal [start, end) runs."""
@@ -442,6 +534,9 @@ class ReviewState(MergeMixin):
     # to the editor and export worker.  Timers, undo stacks, gestures and
     # camera state stay editor-only and are never serialized.
     pending_edits: int = 0
+    # Manual cluster split families: each family is >=2 disjoint non-empty
+    # sorted target-ID parts.  Persisted without geometric cluster_id.
+    split_families: list[list[list[int]]] = field(default_factory=list)
 
     def __deepcopy__(self, memo: dict[int, Any]) -> "ReviewState":
         """Copy mutable review state while sharing the immutable profile."""
@@ -548,6 +643,11 @@ class ReviewState(MergeMixin):
                     self.moved_target_origins.items()
                 )
             }
+        if self.split_families:
+            payload["split_families"] = [
+                [[int(tid) for tid in part] for part in family]
+                for family in _canonicalize_split_families(self.split_families)
+            ]
         return payload
 
     @classmethod
@@ -652,6 +752,11 @@ class ReviewState(MergeMixin):
             if "moved_target_origins" in payload
             else {}
         )
+        split_families = (
+            _parse_split_families(payload["split_families"])
+            if "split_families" in payload
+            else []
+        )
 
         return cls(
             profile=profile,
@@ -679,6 +784,7 @@ class ReviewState(MergeMixin):
             moved_target_origins=moved_target_origins,
             locked_host_states=locked_states,
             pre_discard_count_states=pre_states,
+            split_families=split_families,
         )
 
     def validate_against(self, result: Any) -> None:
@@ -724,6 +830,34 @@ class ReviewState(MergeMixin):
                     f"Review '{label}' references unknown parasite ID(s): {missing}."
                 )
 
+        if self.split_families:
+            targets_by_id = {
+                int(target.id): target for target in result.targets
+            }
+            active_ids = {
+                int(target.id)
+                for target in result.targets
+                if int(target.id) not in self.discarded_targets
+                and self._is_host_assignable(target)
+            }
+            pruned: list[list[list[int]]] = []
+            for family in self.split_families:
+                parts: list[list[int]] = []
+                for part in family:
+                    kept = sorted(
+                        {
+                            int(tid)
+                            for tid in part
+                            if int(tid) in active_ids
+                            and int(tid) in targets_by_id
+                        }
+                    )
+                    if kept:
+                        parts.append(kept)
+                if len(parts) >= 2:
+                    pruned.append(parts)
+            self.split_families = _canonicalize_split_families(pruned)
+
         stray_locked = sorted(
             set(self.locked_host_states) - self.locked_hosts
         )
@@ -756,6 +890,17 @@ class ReviewState(MergeMixin):
                 "Review 'pre_discard_count_states' contains parasite ID(s) "
                 f"that are not discarded: {stray_discarded}."
             )
+        if self.split_families:
+            pruned_families: list[list[list[int]]] = []
+            for family in self.split_families:
+                pruned_parts = [
+                    sorted(int(tid) for tid in part if int(tid) in parasite_ids)
+                    for part in family
+                ]
+                pruned_parts = [p for p in pruned_parts if p]
+                if len(pruned_parts) >= 2:
+                    pruned_families.append(pruned_parts)
+            self.split_families = _canonicalize_split_families(pruned_families)
 
         stray_archived = sorted(
             set(self.discarded_host_runs) - self.discarded_hosts
@@ -1143,6 +1288,14 @@ class ReviewState(MergeMixin):
             return self._lock(result, selection)
         if name in ("lock_geometry", "unlock_geometry"):
             return self._lock_geometry(result, selection)
+        if name == "split_cluster":
+            return self.split_targets(
+                result, payload if selection is None else selection
+            )
+        if name == "merge_clusters":
+            return self.merge_split_family(
+                result, payload if selection is None else selection
+            )
         raise ValueError(f"Unknown review command: {name}")
 
     def copy_active_nuclei_labels(self, labels: np.ndarray) -> np.ndarray:
@@ -1365,6 +1518,7 @@ class ReviewState(MergeMixin):
         parasite.x = x
         parasite.y = y
         self.moved_targets.add(parasite_id)
+        self._remove_target_from_split_families(parasite_id)
         return True
 
     def _resolve_manual_kind(self, kind_id: str) -> tuple[str, bool]:
@@ -1404,6 +1558,7 @@ class ReviewState(MergeMixin):
             target.host_id = None
             self.unassigned_targets.discard(target_id)
             self.explicit_owner_targets.discard(target_id)
+            self._remove_target_from_split_families(target_id)
             target.count_state = None
             target.manual = True
         else:
@@ -1464,19 +1619,33 @@ class ReviewState(MergeMixin):
         if owner_id in self.locked_hosts:
             raise ValueError("The target nucleus is locked.")
 
-        # Expand atomic assign to the whole automatic spatial cluster (or
-        # tie-split subcluster sharing the selected target's current host_id).
+        # Expand atomic assign to the whole manual split-family part or
+        # automatic spatial cluster (or tie-split subcluster sharing host_id).
         targets_to_assign = [parasite]
-        for group in self.cluster_groups(result, cfg):
-            if any(int(m.id) == parasite_id for m in group):
-                distinct_hosts = {m.host_id for m in group}
-                if len(distinct_hosts) > 1:
-                    targets_to_assign = [
-                        m for m in group if m.host_id == parasite.host_id
-                    ]
-                else:
-                    targets_to_assign = list(group)
-                break
+        family_pos = self.find_split_family(parasite_id)
+        if family_pos is not None:
+            fam_idx, part_idx = family_pos
+            part_ids = set(self.split_families[fam_idx][part_idx])
+            discarded = self.discarded_targets
+            by_id = {
+                int(t.id): t
+                for t in result.targets
+                if int(t.id) not in discarded
+            }
+            targets_to_assign = [
+                by_id[mid] for mid in sorted(part_ids) if mid in by_id
+            ]
+        else:
+            for group in self.cluster_groups(result, cfg):
+                if any(int(m.id) == parasite_id for m in group):
+                    distinct_hosts = {m.host_id for m in group}
+                    if len(distinct_hosts) > 1:
+                        targets_to_assign = [
+                            m for m in group if m.host_id == parasite.host_id
+                        ]
+                    else:
+                        targets_to_assign = list(group)
+                    break
 
         # Prevalidate all members before mutating any state.
         validated: list[tuple[int, Any, str]] = []
@@ -1522,24 +1691,50 @@ class ReviewState(MergeMixin):
         self._ensure_parasite_editable(parasite, "unassigning it")
         if not self._is_assignable(parasite.class_id) or parasite.flagellated:
             raise ValueError("Only host-assignable targets can be unassigned.")
-        changed = (
-            parasite.host_id is not None
-            or not parasite.manual
-            or parasite_id not in self.unassigned_targets
-            or parasite.count_state != "unassigned_manual"
-            or bool(parasite.membrane_unknown)
-            or parasite.uncertainty_reason is not None
-            or parasite_id in self.explicit_owner_targets
-            or parasite_id not in self.manual_kind_targets
-        )
-        parasite.host_id = None
-        parasite.manual = True
-        self.unassigned_targets.add(parasite_id)
-        self.explicit_owner_targets.discard(parasite_id)
-        self.manual_kind_targets.add(parasite_id)
-        parasite.count_state = "unassigned_manual"
-        parasite.membrane_unknown = False
-        parasite.uncertainty_reason = None
+        targets = [parasite]
+        family_pos = self.find_split_family(parasite_id)
+        if family_pos is not None:
+            fam_idx, part_idx = family_pos
+            discarded = self.discarded_targets
+            by_id = {
+                int(t.id): t
+                for t in result.targets
+                if int(t.id) not in discarded
+            }
+            part_targets = [
+                by_id[int(mid)]
+                for mid in self.split_families[fam_idx][part_idx]
+                if int(mid) in by_id
+            ]
+            for member in part_targets:
+                if int(member.id) == parasite_id:
+                    continue
+                self._ensure_parasite_editable(member, "unassigning it")
+                if not self._is_assignable(member.class_id) or member.flagellated:
+                    raise ValueError("Only host-assignable targets can be unassigned.")
+            targets = part_targets or [parasite]
+        changed = False
+        for target in targets:
+            target_id = int(target.id)
+            target_changed = (
+                target.host_id is not None
+                or not target.manual
+                or target_id not in self.unassigned_targets
+                or target.count_state != "unassigned_manual"
+                or bool(target.membrane_unknown)
+                or target.uncertainty_reason is not None
+                or target_id in self.explicit_owner_targets
+                or target_id not in self.manual_kind_targets
+            )
+            target.host_id = None
+            target.manual = True
+            self.unassigned_targets.add(target_id)
+            self.explicit_owner_targets.discard(target_id)
+            self.manual_kind_targets.add(target_id)
+            target.count_state = "unassigned_manual"
+            target.membrane_unknown = False
+            target.uncertainty_reason = None
+            changed = changed or target_changed
         return changed
 
     def _exclude(self, result: Any, selection: Any) -> bool:
@@ -1662,6 +1857,7 @@ class ReviewState(MergeMixin):
             return True
         self._ensure_parasite_editable(target, "discarding it")
         self.discarded_targets.add(parasite_id)
+        self._remove_target_from_split_families(parasite_id)
         self.pre_discard_count_states[parasite_id] = target.count_state
         # Keep kind and assigned_cell_id intact for a faithful restore, but
         # remove the parasite from all counts without reclassifying it.
@@ -1725,6 +1921,7 @@ class ReviewState(MergeMixin):
         self.moved_target_origins.pop(object_id, None)
         self.pre_discard_count_states.pop(object_id, None)
         self.created_targets.discard(object_id)
+        self._remove_target_from_split_families(object_id)
         return True
 
     def _lock(self, result: Any, selection: Any) -> bool:
@@ -1996,6 +2193,241 @@ class ReviewState(MergeMixin):
                     excluded.add(int(p.id))
         return frozenset(excluded)
 
+    def find_split_family(self, target_id: int) -> Optional[tuple[int, int]]:
+        """Return ``(family_idx, part_idx)`` for ``target_id``, or None."""
+        tid = int(target_id)
+        for fam_idx, family in enumerate(self.split_families):
+            for part_idx, part in enumerate(family):
+                if tid in part:
+                    return fam_idx, part_idx
+        return None
+
+    def split_family_target_ids(self) -> set[int]:
+        """Return all target IDs currently belonging to any split family."""
+        ids: set[int] = set()
+        for family in self.split_families:
+            for part in family:
+                ids.update(int(tid) for tid in part)
+        return ids
+
+    def _remove_target_from_split_families(self, target_id: int) -> bool:
+        """Remove ``target_id`` from its split family, dissolving if <2 parts."""
+        tid = int(target_id)
+        if not self.split_families:
+            return False
+        changed = False
+        updated: list[list[list[int]]] = []
+        for family in self.split_families:
+            new_parts: list[list[int]] = []
+            for part in family:
+                if tid in part:
+                    changed = True
+                    remaining = [int(v) for v in part if int(v) != tid]
+                    if remaining:
+                        new_parts.append(remaining)
+                else:
+                    new_parts.append([int(v) for v in part])
+            if len(new_parts) >= 2:
+                updated.append(new_parts)
+        if changed:
+            self.split_families = _canonicalize_split_families(updated)
+        return changed
+
+    def split_targets(self, result: Any, selected_ids: Any) -> bool:
+        """Split a proper non-empty subset out of a single cluster or family part."""
+        sel_ids = _normalize_target_id_selection(selected_ids)
+        if not sel_ids:
+            raise ValueError("Select a non-empty subset of a cluster to split.")
+        sel_set = set(sel_ids)
+        discarded = {int(v) for v in self.discarded_targets}
+        by_id = {
+            int(t.id): t
+            for t in getattr(result, "targets", ())
+            if int(t.id) not in discarded
+        }
+        for tid in sel_ids:
+            target = by_id.get(tid)
+            if target is None:
+                raise ValueError(f"Selected target {tid} is not active.")
+            if not self._is_host_assignable(target):
+                raise ValueError("Only host-assignable targets can be split.")
+
+        fam_positions = {self.find_split_family(tid) for tid in sel_ids}
+        if None not in fam_positions:
+            if len(fam_positions) != 1:
+                raise ValueError(
+                    "Cannot split members from different split-family parts."
+                )
+            fam_pos = next(iter(fam_positions))
+            assert fam_pos is not None
+            fam_idx, part_idx = fam_pos
+            parent_ids = {
+                int(v) for v in self.split_families[fam_idx][part_idx] if int(v) in by_id
+            }
+        elif len(fam_positions) > 1:
+            raise ValueError(
+                "Cannot split a mix of family members and non-family targets."
+            )
+        else:
+            fam_idx = -1
+            part_idx = -1
+            cfg = self._resolve_config(None, result)
+            matching = [
+                group
+                for group in self.cluster_groups(result, cfg)
+                if any(int(m.id) in sel_set for m in group)
+            ]
+            if not matching:
+                raise ValueError(
+                    "Select members belonging to a single cluster to split."
+                )
+            if len(matching) > 1:
+                raise ValueError(
+                    "Cannot split members from multiple clusters at once."
+                )
+            parent_ids = {int(m.id) for m in matching[0]}
+            if not sel_set.issubset(parent_ids):
+                raise ValueError(
+                    "Cannot split members from multiple clusters at once."
+                )
+
+        if sel_set == parent_ids:
+            raise ValueError(
+                "Select a proper subset of the cluster (not the entire cluster)."
+            )
+        part_a = sorted(sel_set)
+        part_b = sorted(parent_ids - sel_set)
+
+        # Reject if distinct non-null explicit owners would end up mixed in one part.
+        for part in (part_a, part_b):
+            explicit_owners: set[int] = set()
+            for tid in part:
+                t = by_id[tid]
+                is_explicit = (
+                    tid in self.explicit_owner_targets
+                    or (
+                        bool(t.manual)
+                        and not bool(t.flagellated)
+                        and t.host_id is not None
+                        and tid not in self.unassigned_targets
+                    )
+                )
+                if is_explicit and t.host_id is not None:
+                    explicit_owners.add(int(t.host_id))
+            if len(explicit_owners) > 1:
+                raise ValueError(
+                    "Cannot split: a resulting part would mix distinct explicit owners "
+                    f"{sorted(explicit_owners)}."
+                )
+
+        if fam_idx >= 0:
+            new_family = [
+                list(p)
+                for idx, p in enumerate(self.split_families[fam_idx])
+                if idx != part_idx
+            ]
+            new_family.extend([part_a, part_b])
+            updated = [
+                new_family if idx == fam_idx else list(f)
+                for idx, f in enumerate(self.split_families)
+            ]
+        else:
+            updated = list(self.split_families) + [[part_a, part_b]]
+        self.split_families = _canonicalize_split_families(updated)
+        return True
+
+    def merge_split_family(self, result: Any, selected_ids: Any) -> bool:
+        """Dissolve the split family containing ``selected_ids`` so geometry regroups."""
+        sel_ids = _normalize_target_id_selection(selected_ids)
+        if not sel_ids:
+            raise ValueError("Select a member of a split cluster to merge.")
+        fam_indices = set()
+        for tid in sel_ids:
+            pos = self.find_split_family(tid)
+            if pos is None:
+                raise ValueError(
+                    "Selected target does not belong to a split cluster."
+                )
+            fam_indices.add(pos[0])
+        if len(fam_indices) != 1:
+            raise ValueError(
+                "Cannot merge members from different split families at once."
+            )
+        fam_idx = next(iter(fam_indices))
+        family = self.split_families[fam_idx]
+        discarded = {int(v) for v in self.discarded_targets}
+        by_id = {
+            int(t.id): t
+            for t in getattr(result, "targets", ())
+            if int(t.id) not in discarded
+        }
+        distinct_owners: set[int] = set()
+        for part in family:
+            for tid in part:
+                t = by_id.get(int(tid))
+                if t is not None and t.host_id is not None:
+                    distinct_owners.add(int(t.host_id))
+        if len(distinct_owners) > 1:
+            raise ValueError(
+                "Cannot merge split subclusters with distinct owners "
+                f"{sorted(distinct_owners)}. Unassign or reassign them first."
+            )
+        self.split_families = _canonicalize_split_families(
+            [f for idx, f in enumerate(self.split_families) if idx != fam_idx]
+        )
+        return True
+
+    def _sync_split_families(
+        self,
+        expanded_families: Any,
+        writeback_ids: Optional[set[int]] = None,
+    ) -> None:
+        """Persist newly attached candidates without orphaning original parts."""
+        if not self.split_families or not expanded_families:
+            return
+        all_original_ids = self.split_family_target_ids()
+        allowed = (
+            None
+            if writeback_ids is None
+            else {int(value) for value in writeback_ids}
+        )
+        updated: list[list[list[int]]] = []
+        for original in self.split_families:
+            original_ids = {
+                int(tid) for part in original for tid in part
+            }
+            best_family = None
+            best_overlap = 0
+            for family in expanded_families:
+                family_ids = {
+                    int(tid) for part in family for tid in part
+                }
+                overlap = len(original_ids & family_ids)
+                if overlap > best_overlap:
+                    best_overlap = overlap
+                    best_family = family
+            if best_family is None or best_overlap == 0:
+                updated.append([list(part) for part in original])
+                continue
+            new_parts: list[list[int]] = []
+            for part in original:
+                part_ids = {int(tid) for tid in part}
+                additions: set[int] = set()
+                for family_part in best_family:
+                    family_ids = {int(tid) for tid in family_part}
+                    if not (family_ids & part_ids):
+                        continue
+                    for tid in family_ids:
+                        tid_int = int(tid)
+                        if tid_int in all_original_ids:
+                            continue
+                        if allowed is not None and tid_int not in allowed:
+                            continue
+                        additions.add(tid_int)
+                new_parts.append(sorted(part_ids | additions))
+            updated.append(new_parts)
+        self.split_families = _canonicalize_split_families(updated)
+
     def cluster_groups(
         self,
         result: Any,
@@ -2020,6 +2452,7 @@ class ReviewState(MergeMixin):
             if int(t.id) not in discarded_targets
         ]
         excluded = self.cluster_excluded_target_ids(result)
+        excluded = excluded | frozenset(self.split_family_target_ids())
         return list(
             group_fn(
                 active_targets,
@@ -2048,6 +2481,23 @@ class ReviewState(MergeMixin):
                 for sub in by_host.values():
                     if len(sub) >= 2:
                         contour_groups.append(sub)
+        if self.split_families:
+            discarded = {int(v) for v in self.discarded_targets}
+            by_id = {
+                int(t.id): t
+                for t in getattr(result, "targets", ())
+                if int(t.id) not in discarded
+            }
+            for family in self.split_families:
+                for part in family:
+                    members = [
+                        by_id[int(tid)]
+                        for tid in part
+                        if int(tid) in by_id
+                        and self._is_host_assignable(by_id[int(tid)])
+                    ]
+                    if len(members) >= 2:
+                        contour_groups.append(members)
         return contour_groups
 
     def _associate(
@@ -2079,6 +2529,10 @@ class ReviewState(MergeMixin):
                 targets=targets,
                 diagnostics=empty_diag,
                 excluded_target_ids=excluded_target_ids,
+                split_families=tuple(
+                    tuple(tuple(int(tid) for tid in part) for part in family)
+                    for family in self.split_families
+                ),
             ),
             config,
         )
@@ -2209,6 +2663,19 @@ class ReviewState(MergeMixin):
         excluded_from_association = (
             explicit_unassigned | locked_unassigned | explicit_discarded_host
         )
+        if self.split_families and excluded_from_association:
+            active_family_ids = {int(p.id) for p in active_parasites}
+            skipped_family_ids: set[int] = set()
+            for family in self.split_families:
+                for part in family:
+                    part_active = {
+                        int(tid)
+                        for tid in part
+                        if int(tid) in active_family_ids
+                    }
+                    if part_active & excluded_from_association:
+                        skipped_family_ids.update(part_active)
+            excluded_from_association |= skipped_family_ids
 
         association_labels = self._association_labels(result, cfg, shape)
         work_nuclei = [copy.deepcopy(n) for n in active_nuclei]
@@ -2297,6 +2764,7 @@ class ReviewState(MergeMixin):
                 labels=unlocked_labels,
                 borders=unlocked_borders,
                 shape=shape,
+                excluded_target_ids=cluster_excluded,
             )
             for work in stolen:
                 work_id = int(work.id)
@@ -2317,6 +2785,7 @@ class ReviewState(MergeMixin):
                 labels=association_labels,
                 borders=work_borders,
                 shape=shape,
+                excluded_target_ids=cluster_excluded,
             )
             diag = assoc.diagnostics
             for work in work_parasites:
@@ -2351,6 +2820,10 @@ class ReviewState(MergeMixin):
             work.flagellated = bool(original.flagellated)
             if work.flagellated or not self._is_assignable(original.class_id):
                 work.host_id = None
+
+        self._sync_split_families(
+            getattr(assoc, "split_families", ()), writeback_ids
+        )
 
         # Derived border fields mirror production association, but locked
         # nuclei keep their frozen border fields/inclusion.  Scoped association
@@ -2457,6 +2930,7 @@ class ReviewState(MergeMixin):
             parasite.count_state = work.count_state
             parasite.membrane_unknown = work.membrane_unknown
             parasite.uncertainty_reason = work.uncertainty_reason
+            parasite.in_cluster = bool(work.in_cluster)
 
         stats = self.update_stats(result)
         if writeback_ids is None:

@@ -1066,7 +1066,7 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
 
         for button_name, label in (
             ("review_links", "L\u0332inks"),
-            ("review_mask", "S\u0332egmented border"),
+            ("review_mask", "Segmented border"),
             ("review_recalculate", "R\u0332ecalculate"),
         ):
             text = _button(win, button_name).text()
@@ -1083,10 +1083,7 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
         _scene_click(canvas, nucleus.x, nucleus.y, qapp)
         assert canvas.selection == ("nucleus", nucleus.id)
         canvas.setFocus()
-        for button_name, key in (
-            ("review_links", Qt.Key_L),
-            ("review_mask", Qt.Key_S),
-        ):
+        for button_name, key in (("review_links", Qt.Key_L),):
             button = _button(win, button_name)
             before = button.isChecked()
             QTest.keyClick(canvas, key)

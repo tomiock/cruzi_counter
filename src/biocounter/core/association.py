@@ -652,6 +652,217 @@ def _assign_cluster_units(
 
     return handled_ids
 
+def _expand_split_families(
+    targets: list[TargetObject],
+    split_families: tuple[tuple[tuple[int, ...], ...], ...],
+    params: AssociationParams,
+    scale: float,
+    excluded_target_ids: Optional[frozenset[int]] = None,
+) -> tuple[
+    list[list[list[TargetObject]]],
+    list[list[TargetObject]],
+    set[int],
+]:
+    """Build active manual family parts and attach nearby eligible new targets.
+
+    Each eligible non-flagellated, non-manual, non-excluded target not already
+    in any family joins the part containing the nearest member (border-to-border
+    gap <= ``cluster_max_gap_px * scale``; ties broken by smallest member ID).
+    Parts are never merged with each other. Returns the parts grouped by family,
+    the flattened parts, and all active member IDs (including attachments).
+    """
+    if not split_families:
+        return [], [], set()
+    by_id = {t.id: t for t in targets}
+    excluded = excluded_target_ids or frozenset()
+    families: list[list[list[TargetObject]]] = []
+    parts: list[list[TargetObject]] = []
+    member_ids: set[int] = set()
+    for family in split_families:
+        active_parts: list[list[TargetObject]] = []
+        for part in family:
+            members = [
+                by_id[int(mid)]
+                for mid in part
+                if int(mid) in by_id
+                and not bool(by_id[int(mid)].flagellated)
+                and by_id[int(mid)].class_id not in params.skip_classes
+            ]
+            if members:
+                active_parts.append(sorted(members, key=lambda t: t.id))
+        if len(active_parts) >= 2:
+            families.append(active_parts)
+            parts.extend(active_parts)
+            for part in active_parts:
+                member_ids.update(m.id for m in part)
+    if not parts:
+        return [], [], set()
+
+    max_gap = float(params.cluster_max_gap_px) * float(scale)
+    new_candidates = sorted(
+        (
+            t
+            for t in targets
+            if not t.flagellated
+            and t.class_id == params.assigned_class
+            and not t.manual
+            and t.id not in excluded
+            and t.id not in member_ids
+        ),
+        key=lambda t: t.id,
+    )
+    additions: dict[int, list[TargetObject]] = {}
+    for cand in new_candidates:
+        best_key: Optional[tuple[float, int, int]] = None
+        for part_idx, part in enumerate(parts):
+            for member in part:
+                gap = target_footprint_gap(cand, member)
+                if gap <= max_gap:
+                    key = (gap, member.id, part_idx)
+                    if best_key is None or key < best_key:
+                        best_key = key
+        if best_key is not None:
+            additions.setdefault(best_key[2], []).append(cand)
+            member_ids.add(cand.id)
+    for part_idx, extra in additions.items():
+        parts[part_idx].extend(extra)
+        parts[part_idx].sort(key=lambda t: t.id)
+    return families, parts, member_ids
+
+
+def _assign_manual_family_parts(
+    parts: list[list[TargetObject]],
+    hosts: list[HostObject],
+    owned_borders: list[HostObject],
+    params: AssociationParams,
+    scale: float,
+    eff_max: float,
+    counts: dict[str, int],
+    owner_by_id: dict[int, HostObject],
+    warnings: list[str],
+) -> set[int]:
+    """Assign each manual split-family part atomically (never auto-splitting)."""
+    if not parts:
+        return set()
+    cand_hosts = _unit_candidate_hosts(hosts, owned_borders)
+    border_cap = float(params.border_max_radius)
+    tie_tol = float(params.cluster_tie_tolerance_px) * float(scale)
+    handled_ids: set[int] = set()
+
+    def _set_member(
+        target: TargetObject,
+        owner: Optional[HostObject],
+        *,
+        preserve_manual: bool,
+    ) -> None:
+        target.count_state = None
+        target.uncertainty_reason = None
+        target.membrane_unknown = False
+        if not preserve_manual:
+            target.manual = False
+        if owner is None:
+            target.class_id = params.unassigned_class
+            target.host_id = None
+            target.distance_to_host = None
+            return
+        target.class_id = params.assigned_class
+        target.host_id = owner.id
+        if owner.id < 0:
+            radius = min(float(owner.equiv_radius), border_cap)
+            target.distance_to_host = max(
+                0.0, float(np.hypot(target.x - owner.x, target.y - owner.y)) - radius
+            )
+        else:
+            target.distance_to_host = distance_to_host_boundary(
+                target.x, target.y, owner
+            )
+
+    for part in parts:
+        is_cluster_group = len(part) >= 2
+        for target in part:
+            handled_ids.add(target.id)
+        if is_cluster_group:
+            counts["n_clusters"] += 1
+            counts["n_cluster_members"] += len(part)
+
+        # An explicit owner on any member fixes the owner for the entire part.
+        explicit_owners = sorted(
+            {
+                int(m.host_id)
+                for m in part
+                if bool(m.manual) and not bool(m.flagellated) and m.host_id is not None
+            }
+        )
+        if explicit_owners:
+            if len(explicit_owners) > 1:
+                if is_cluster_group:
+                    counts["n_orphan_clusters"] += 1
+                warnings.append(
+                    f"Manual split part {[t.id for t in part]}: conflicting "
+                    f"explicit owners {explicit_owners}; left orphan without "
+                    "auto-splitting."
+                )
+                for target in part:
+                    _set_member(
+                        target, None, preserve_manual=bool(target.manual)
+                    )
+                    target.in_cluster = is_cluster_group
+                counts["n_out_of_range"] += len(part)
+                continue
+            owner = owner_by_id.get(explicit_owners[0])
+            for target in part:
+                _set_member(target, owner, preserve_manual=bool(target.manual))
+                target.in_cluster = is_cluster_group
+            if owner is None:
+                counts["n_out_of_range"] += len(part)
+            elif owner.id < 0:
+                counts["n_border_owned"] += len(part)
+            else:
+                counts["n_assigned"] += len(part)
+            continue
+
+        dists: list[tuple[float, HostObject]] = []
+        for host in cand_hosts:
+            d = _unit_host_gap(part, host, border_cap)
+            if not params.require_near_host or d <= eff_max:
+                dists.append((d, host))
+        dists.sort(key=lambda item: (item[0], item[1].id))
+        if not dists:
+            if is_cluster_group:
+                counts["n_orphan_clusters"] += 1
+            for target in part:
+                _set_member(target, None, preserve_manual=bool(target.manual))
+                target.in_cluster = is_cluster_group
+            counts["n_out_of_range"] += len(part)
+            continue
+
+        d1, h1 = dists[0]
+        is_tie = len(dists) >= 2 and (dists[1][0] - d1) <= tie_tol
+        if is_tie:
+            counts["n_tied_clusters"] += 1
+            if is_cluster_group:
+                counts["n_orphan_clusters"] += 1
+            part_ids = [t.id for t in part]
+            warnings.append(
+                f"Manual split part {part_ids}: ambiguous tie between hosts "
+                f"{h1.id} and {dists[1][1].id}; left orphan without auto-splitting."
+            )
+            for target in part:
+                _set_member(target, None, preserve_manual=bool(target.manual))
+                target.in_cluster = is_cluster_group
+            counts["n_out_of_range"] += len(part)
+            continue
+
+        for target in part:
+            _set_member(target, h1, preserve_manual=bool(target.manual))
+            target.in_cluster = is_cluster_group
+        if h1.id < 0:
+            counts["n_border_owned"] += len(part)
+        else:
+            counts["n_assigned"] += len(part)
+
+    return handled_ids
+
 
 
 def associate(
@@ -664,6 +875,8 @@ def associate(
     image_shape: Optional[tuple[int, int]] = None,
     stage_id: str = "association",
     excluded_target_ids: Optional[frozenset[int]] = None,
+    split_families: tuple[tuple[tuple[int, ...], ...], ...] = (),
+    split_families_out: Optional[list[list[list[int]]]] = None,
 ) -> tuple[list[HostObject], list[HostObject], list[TargetObject], StageDiagnostics]:
     """Assign targets to nearest hosts and apply border/class association rules.
 
@@ -730,14 +943,46 @@ def associate(
                 return _nearest_by_circle(px, py, hosts, owned_borders, border_cap)
         return _nearest_by_circle(px, py, hosts, owned_borders, border_cap)
 
+    (
+        expanded_families,
+        family_parts,
+        family_member_ids,
+    ) = _expand_split_families(
+        targets,
+        split_families,
+        params,
+        scale,
+        excluded_target_ids=excluded_target_ids,
+    )
+    if split_families_out is not None:
+        split_families_out.clear()
+        for family in expanded_families:
+            family_parts_ids = sorted(
+                (sorted(int(t.id) for t in part) for part in family if part),
+                key=lambda part_ids: part_ids[0],
+            )
+            if len(family_parts_ids) >= 2:
+                split_families_out.append(family_parts_ids)
+    auto_excluded = (excluded_target_ids or frozenset()) | family_member_ids
     clusters, _ = group_spatial_clusters(
         targets,
         params,
         scale=scale,
-        excluded_target_ids=excluded_target_ids,
+        excluded_target_ids=auto_excluded,
     )
     handled_cluster_ids = _assign_cluster_units(
         clusters,
+        hosts,
+        owned_borders,
+        params,
+        scale,
+        eff_max,
+        counts,
+        owner_by_id,
+        warnings,
+    )
+    handled_cluster_ids |= _assign_manual_family_parts(
+        family_parts,
         hosts,
         owned_borders,
         params,

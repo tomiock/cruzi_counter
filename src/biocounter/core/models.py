@@ -575,6 +575,7 @@ class TargetClassificationResult:
     targets: list[TargetObject]
     diagnostics: StageDiagnostics
     excluded_target_ids: frozenset[int] = field(default_factory=frozenset)
+    split_families: tuple[tuple[tuple[int, ...], ...], ...] = ()
 
 
 @dataclass
@@ -583,6 +584,7 @@ class AssociationResult:
     border_hosts: list[HostObject]
     targets: list[TargetObject]
     diagnostics: StageDiagnostics
+    split_families: tuple[tuple[tuple[int, ...], ...], ...] = ()
 
 
 @dataclass(frozen=True)

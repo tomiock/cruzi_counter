@@ -1069,6 +1069,16 @@ class ContourCanvas(QGraphicsView):
                         max(1.0, float(style.cluster_contour_gap_px)) / c_width,
                     ]
                 )
+                selected_parasite_ids: set[int] = set()
+                if self._selection is not None and self._selection[0] == "parasite":
+                    selected_parasite_ids.add(int(self._selection[1]))
+                for kind, raw_id in self._lasso_selection:
+                    if kind == "parasite":
+                        selected_parasite_ids.add(int(raw_id))
+                highlight_width = max(c_width + 1.0, 2.5)
+                highlight_pen = QPen(self._select_color, highlight_width)
+                highlight_pen.setCosmetic(True)
+                highlight_pen.setStyle(Qt.DashLine)
                 for group in cluster_groups:
                     if len(group) < 2:
                         continue
@@ -1088,6 +1098,16 @@ class ContourCanvas(QGraphicsView):
                     item.setFlag(QGraphicsItem.ItemIsSelectable, False)
                     item.setFlag(QGraphicsItem.ItemIsFocusable, False)
                     self._overlay_items.append(item)
+                    if selected_parasite_ids and any(
+                        int(p.id) in selected_parasite_ids for p in group
+                    ):
+                        hl_item = scene.addPolygon(qpoly, highlight_pen)
+                        hl_item.setBrush(QBrush(Qt.NoBrush))
+                        hl_item.setZValue(4)
+                        hl_item.setAcceptedMouseButtons(Qt.NoButton)
+                        hl_item.setFlag(QGraphicsItem.ItemIsSelectable, False)
+                        hl_item.setFlag(QGraphicsItem.ItemIsFocusable, False)
+                        self._overlay_items.append(hl_item)
 
         if (
             self._show_links
@@ -2433,6 +2453,32 @@ class ContourCanvas(QGraphicsView):
             return True
         return False
 
+    def _group_split_applicable(self, targets: tuple[tuple[str, int], ...]) -> bool:
+        if not targets or not self._scope_allows("parasite"):
+            return False
+        for kind, raw_id in targets:
+            if kind != "parasite":
+                continue
+            pid = int(raw_id)
+            parasite = self._parasite_by_id.get(pid)
+            if parasite is None or pid in self._discarded_parasites:
+                continue
+            if self._is_assignable_kind(self._target_control_key(parasite)):
+                return True
+        return False
+
+    def _target_in_split_family(self, targets: tuple[tuple[str, int], ...]) -> bool:
+        if not targets or self._result is None:
+            return False
+        state = getattr(self._result, "review_state", None)
+        finder = getattr(state, "find_split_family", None)
+        if finder is None:
+            return False
+        for kind, raw_id in targets:
+            if kind == "parasite" and finder(int(raw_id)) is not None:
+                return True
+        return False
+
     def _arm_group_host_pick(self) -> None:
         if not self._lasso_selection:
             return
@@ -2487,6 +2533,22 @@ class ContourCanvas(QGraphicsView):
                     "review_radial_unassign",
                     "Unassign",
                     lambda: emit_group("unassign"),
+                )
+            )
+        if self._group_split_applicable(targets):
+            actions.append(
+                (
+                    "review_radial_split_cluster",
+                    "Separar cúmulo",
+                    lambda: emit_group("split_cluster"),
+                )
+            )
+        if self._scope_allows("parasite") and self._target_in_split_family(targets):
+            actions.append(
+                (
+                    "review_radial_merge_clusters",
+                    "Unir subcúmulos",
+                    lambda: emit_group("merge_clusters"),
                 )
             )
         kinds = self._group_parasite_kinds(targets)
@@ -2887,6 +2949,32 @@ class ContourCanvas(QGraphicsView):
                             lambda: arm_review_command("unassign"),
                         )
                     )
+            def emit_single(command: str) -> None:
+                if target != self._selection:
+                    self._set_selection(target)
+                self.command_requested.emit(command, None)
+                self._update_cursor()
+
+            if (
+                self._scope_allows("parasite")
+                and pid not in self._discarded_parasites
+                and self._is_assignable_kind(parasite_kind)
+            ):
+                actions.append(
+                    (
+                        "review_radial_split_cluster",
+                        "Separar cúmulo",
+                        lambda: emit_single("split_cluster"),
+                    )
+                )
+            if self._scope_allows("parasite") and self._target_in_split_family((target,)):
+                actions.append(
+                    (
+                        "review_radial_merge_clusters",
+                        "Unir subcúmulos",
+                        lambda: emit_single("merge_clusters"),
+                    )
+                )
             actions.extend(
                 [
                     (

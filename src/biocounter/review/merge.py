@@ -51,7 +51,8 @@ class MergeMixin:
         )
 
     def _protected_target_ids(self, result: Any) -> set[int]:
-        """IDs of parasites backed by locks or any human edit."""
+        """IDs of parasites backed by locks, split families, or any human edit."""
+        family_ids = self.split_family_target_ids()
         protected: set[int] = set()
         for parasite in result.targets:
             pid = int(parasite.id)
@@ -64,6 +65,7 @@ class MergeMixin:
                 or pid in self.explicit_owner_targets
                 or pid in self.unassigned_targets
                 or pid in self.moved_targets
+                or pid in family_ids
                 or bool(parasite.manual)
             ):
                 protected.add(pid)

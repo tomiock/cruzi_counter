@@ -90,6 +90,8 @@ def scope_allows_action(scope: str, action: str, ui: UiMetadata) -> bool:
         return True
     if action in ("assign", "unassign"):
         return False
+    if action in ("split_cluster", "merge_clusters"):
+        return role == "target"
     if action in _HOST_ACTIONS:
         return role == "host"
     if action.startswith(("add_", "reclassify_")) or action == "move_target":

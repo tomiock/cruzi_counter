@@ -365,11 +365,11 @@ class ReviewEditor(QWidget):
             tooltip="Show or hide association links (L)",
         )
         self.btn_mask = self._make_button(
-            "S\u0332egmented border",
+            "Segmented border",
             "review_mask",
             checkable=True,
             checked=False,
-            tooltip="Show or hide exact segmented host border (S)",
+            tooltip="Show or hide exact segmented host border",
         )
         self.btn_fit = self._make_button("F\u0332it", "review_fit", tooltip="Fit view (F)")
         self.btn_one_to_one = self._make_button(
@@ -400,8 +400,6 @@ class ReviewEditor(QWidget):
         self.addAction(self.act_links)
         self.act_mask = QAction(self)
         self.act_mask.setObjectName("review_action_mask")
-        self.act_mask.setShortcut(QKeySequence("S"))
-        self.act_mask.setShortcutContext(Qt.WindowShortcut)
         self.act_mask.triggered.connect(
             lambda: self.btn_mask.toggle() if self.btn_mask.isEnabled() else None
         )
@@ -628,6 +626,8 @@ class ReviewEditor(QWidget):
                 ("D", "discard"),
                 ("K", "lock"),
                 ("Delete", "delete"),
+                ("S", "split_cluster"),
+                ("Shift+S", "merge_clusters"),
             ]
         )
         for key, command in shortcuts:
@@ -982,6 +982,20 @@ class ReviewEditor(QWidget):
         if self.canvas.has_gesture and payload is None:
             self.status.showMessage("Finish or cancel the current gesture first.")
             return
+        if command in ("split_cluster", "merge_clusters"):
+            if not scope_allows_action(self._scope, command, self._ui):
+                self.status.showMessage(
+                    f"Action unavailable in this channel. Use {self._channel_switch_hint()} to switch."
+                )
+                return
+            lasso = tuple(getattr(self.canvas, "lasso_selection", ()))
+            if lasso:
+                self._run_transaction(result, command, lasso, payload)
+            elif self.canvas.selection is not None:
+                self._run_transaction(result, command, (self.canvas.selection,), payload)
+            else:
+                self._run_transaction(result, command, (), payload)
+            return
         selection = self.canvas.selection
         expected = "nucleus" if scope_is_host(self._scope, self._ui) else "parasite"
         if not scope_allows_action(self._scope, command, self._ui) or (
@@ -1026,6 +1040,8 @@ class ReviewEditor(QWidget):
         if not self._is_batch_command(command) and command not in {
             "recalculate_selection",
             "redetect_area",
+            "split_cluster",
+            "merge_clusters",
         }:
             self.status.showMessage("Action unavailable for a group selection.")
             return

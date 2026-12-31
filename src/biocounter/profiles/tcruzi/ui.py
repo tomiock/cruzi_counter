@@ -264,6 +264,8 @@ RADIAL_HOVER_SHORTCUTS: MappingProxyType[str, str] = MappingProxyType(
         "lock": "K",
         "assign": "A",
         "unassign": "Shift+A",
+        "split_cluster": "S",
+        "merge_clusters": "Shift+S",
         "delete": "Del",
         "add_amastigote": "4",
         "add_trypomastigote": "5",

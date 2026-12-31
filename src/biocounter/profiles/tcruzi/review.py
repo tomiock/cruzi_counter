@@ -69,8 +69,12 @@ class TcruziReviewPolicy:
     def normalize_command(self, command: str) -> str:
         if command in _LEGACY_COMMANDS:
             return _LEGACY_COMMANDS[command]
+        if command.startswith("add_target:"):
+            return command
         if command.startswith("add_"):
             return f"add_target:{command[4:]}"
+        if command.startswith("reclassify_target:"):
+            return command
         if command.startswith("reclassify_"):
             return f"reclassify_target:{command[11:]}"
         return command

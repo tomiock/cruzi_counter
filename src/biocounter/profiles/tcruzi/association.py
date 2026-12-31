@@ -187,6 +187,7 @@ class TcruziAssociator:
             for array in field.channels.values():
                 image_shape = (int(array.shape[0]), int(array.shape[1]))
                 break
+        expanded_families: list[list[list[int]]] = []
         associated_hosts, owned_borders, associated_targets, diagnostics = _associate(
             list(hosts.hosts),
             list(hosts.border_hosts),
@@ -196,6 +197,8 @@ class TcruziAssociator:
             image_shape=image_shape,
             stage_id="association",
             excluded_target_ids=targets.excluded_target_ids,
+            split_families=targets.split_families,
+            split_families_out=expanded_families,
         )
         diagnostics.counts["n_trypos"] = int(diagnostics.counts.get("n_skipped", 0))
         return AssociationResult(
@@ -203,6 +206,10 @@ class TcruziAssociator:
             border_hosts=owned_borders,
             targets=associated_targets,
             diagnostics=diagnostics,
+            split_families=tuple(
+                tuple(tuple(part) for part in family)
+                for family in expanded_families
+            ),
         )
 
     def cluster_groups(

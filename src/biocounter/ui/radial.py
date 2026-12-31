@@ -121,7 +121,10 @@ def _target_widths(labels: Sequence[str], max_total: float) -> list[float]:
 
 _DELETE_ACTIONS = {"review_radial_delete", "review_radial_delete_territory"}
 _OUTER_ACTIONS = _DELETE_ACTIONS | {
-    "review_radial_recalculate_selection", "review_radial_redetect_area",
+    "review_radial_recalculate_selection",
+    "review_radial_redetect_area",
+    "review_radial_split_cluster",
+    "review_radial_merge_clusters",
 }
 def _ring_slot(name: str, ring_slots: Mapping[str, int]) -> int:
     command = name.removeprefix("review_radial_")

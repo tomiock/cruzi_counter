@@ -366,9 +366,14 @@ class ReviewService:
             ordered = ordered[::-1]
         changed = False
         try:
-            for selection in ordered:
-                if state.apply(field_obj, command, selection, payload):
+            if command in {"split_cluster", "merge_clusters"}:
+                atomic_selection = selections
+                if state.apply(field_obj, command, atomic_selection, payload):
                     changed = True
+            else:
+                for selection in ordered:
+                    if state.apply(field_obj, command, selection, payload):
+                        changed = True
             if changed:
                 state.update_stats(field_obj)
         except Exception as exc:
