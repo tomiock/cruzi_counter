@@ -171,6 +171,7 @@ class ChannelDisplayPopover(QFrame):
     """Non-modal popover with 5 visual enhancement controls + Reset."""
 
     settingsChanged = Signal(object)
+    openRequested = Signal(bool)
     closed = Signal()
 
     def __init__(
@@ -220,7 +221,7 @@ class ChannelDisplayPopover(QFrame):
         self._build_ui(display_label)
         self._button.hoverEntered.connect(self._on_button_enter)
         self._button.hoverLeft.connect(self._on_button_leave)
-        self._button.clicked.connect(self.toggle_pin)
+        self._button.clicked.connect(self._on_button_clicked)
         self.hide()
 
     @property
@@ -391,10 +392,13 @@ class ChannelDisplayPopover(QFrame):
             self.closed.emit()
 
     def toggle_pin(self) -> None:
+        self._on_button_clicked()
+
+    def _on_button_clicked(self) -> None:
         if self._pinned and self.isVisible():
             self.hide_popover(unpin=True)
         else:
-            self.show_popover(pin=True)
+            self.openRequested.emit(True)
 
     def _on_button_enter(self) -> None:
         self._hover_close_timer.stop()
@@ -408,7 +412,7 @@ class ChannelDisplayPopover(QFrame):
 
     def _on_hover_open_timeout(self) -> None:
         if not self.isVisible():
-            self.show_popover(pin=False)
+            self.openRequested.emit(False)
 
     def _on_hover_close_timeout(self) -> None:
         if self._pinned:

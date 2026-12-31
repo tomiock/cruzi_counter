@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -66,7 +67,7 @@ class ChannelDisplaySettings:
 
     @classmethod
     def from_dict(cls, raw: Any) -> ChannelDisplaySettings:
-        if not isinstance(raw, dict):
+        if not isinstance(raw, Mapping):
             return cls()
         return cls(
             gain=_clamp_finite(raw.get("gain"), GAIN_MIN, GAIN_MAX, 1.0),

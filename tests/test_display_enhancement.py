@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from types import MappingProxyType
 
 import cv2
 import numpy as np
@@ -225,6 +226,9 @@ def test_settings_from_dict_clamps_and_rejects_corrupt() -> None:
     assert low.illumination == ILLUM_MAX
 
     assert ChannelDisplaySettings.from_dict("corrupt").is_neutral()
+    proxy = MappingProxyType({"gain": 1.5, "gamma": 1.25})
+    assert ChannelDisplaySettings.from_dict(proxy).gain == pytest.approx(1.5)
+    assert ChannelDisplaySettings.from_dict(proxy).gamma == pytest.approx(1.25)
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +334,17 @@ def test_editor_display_buttons_popover_sync_reset_pin_and_excluded(
     esc = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
     QApplication.sendEvent(pop1, esc)
     QApplication.processEvents()
+    assert not pop1.isVisible()
+    assert not pop1.pinned
+
+    # Opening the other channel's popover closes and unpins the first.
+    QTest.mouseClick(btn1, Qt.LeftButton)
+    QApplication.processEvents()
+    assert pop1.isVisible() and pop1.pinned
+    pop2 = editor._display_popovers["ch2"]
+    QTest.mouseClick(btn2, Qt.LeftButton)
+    QApplication.processEvents()
+    assert pop2.isVisible() and pop2.pinned
     assert not pop1.isVisible()
     assert not pop1.pinned
 

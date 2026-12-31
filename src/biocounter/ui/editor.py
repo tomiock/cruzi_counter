@@ -509,6 +509,9 @@ class ReviewEditor(QWidget):
                     cid, settings
                 )
             )
+            popover.openRequested.connect(
+                lambda pin, cid=ch_id: self.show_display_popover(cid, pin=pin)
+            )
             layout.addWidget(btn)
             self._display_buttons[ch_id] = btn
             self._display_popovers[ch_id] = popover
