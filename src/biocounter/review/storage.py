@@ -11,6 +11,7 @@ profile-declared legacy session adapters (``profile.legacy_sessions``).
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -25,6 +26,39 @@ from .state import ReviewState
 
 SESSION_VERSION = 6
 SUPPORTED_SESSION_VERSIONS = (1, 2, 3, 4, 5, SESSION_VERSION)
+
+_DISPLAY_SETTINGS_BOUNDS: dict[str, tuple[float, float, float]] = {
+    "gain": (0.5, 3.5, 1.0),
+    "black_point": (0.0, 64.0, 0.0),
+    "gamma": (0.5, 2.0, 1.0),
+    "sharpen": (0.0, 1.0, 0.0),
+    "illumination": (0.0, 1.0, 0.0),
+}
+
+
+def _normalize_display_settings(raw: Any) -> dict[str, dict[str, float]]:
+    """Sanitize and defensively deep-copy per-channel display settings."""
+    if not isinstance(raw, Mapping):
+        return {}
+    cleaned: dict[str, dict[str, float]] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not key:
+            continue
+        if not isinstance(value, Mapping):
+            continue
+        entry: dict[str, float] = {}
+        for param, (low, high, default) in _DISPLAY_SETTINGS_BOUNDS.items():
+            raw_val = value.get(param, default)
+            if isinstance(raw_val, bool) or not isinstance(raw_val, (int, float)):
+                entry[param] = default
+                continue
+            fval = float(raw_val)
+            if not math.isfinite(fval):
+                entry[param] = default
+                continue
+            entry[param] = max(low, min(high, fval))
+        cleaned[key] = entry
+    return cleaned
 
 
 def _require_mapping(value: Any, label: str) -> dict[str, Any]:
@@ -114,7 +148,7 @@ def session_to_dict(session: SessionData, profile: Any) -> dict[str, Any]:
                 "excluded": bool(field.excluded),
             }
         )
-    return {
+    payload: dict[str, Any] = {
         "version": SESSION_VERSION,
         "profile_id": _profile_id(profile),
         "profile_version": _profile_version(profile),
@@ -124,6 +158,10 @@ def session_to_dict(session: SessionData, profile: Any) -> dict[str, Any]:
         "errors": [[str(sample_id), str(message)] for sample_id, message in session.errors],
         "cancelled": bool(session.cancelled),
     }
+    normalized_display = _normalize_display_settings(session.display_settings)
+    if normalized_display:
+        payload["display_settings"] = normalized_display
+    return payload
 
 
 def _parse_session_payload(
@@ -221,12 +259,18 @@ def _parse_session_payload(
             raise ValueError(f"{label}: {exc}") from exc
         state.update_stats(field, result.applied_config or config)
         results.append(field)
+    display_settings = (
+        _normalize_display_settings(payload.get("display_settings"))
+        if allow_excluded
+        else {}
+    )
     return SessionData(
         root_dir=root_raw,
         config=config,
         results=results,
         errors=_parse_errors(payload.get("errors", [])),
         cancelled=bool(payload.get("cancelled", False)),
+        display_settings=display_settings,
     )
 
 

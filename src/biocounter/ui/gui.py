@@ -1121,6 +1121,7 @@ class BiocounterMainWindow(QMainWindow):
             return None
         try:
             self.session.config = self._active_config()
+            self.session.display_settings = self.editor.display_settings_dict()
             target.parent.mkdir(parents=True, exist_ok=True)
             save_session(self.session, target, self._profile)
             self._autosaved_revision = self._revision
@@ -1146,6 +1147,7 @@ class BiocounterMainWindow(QMainWindow):
         candidate = Path(path)
         try:
             self.session.config = self._active_config()
+            self.session.display_settings = self.editor.display_settings_dict()
             save_session(self.session, candidate, self._profile)
         except Exception as exc:
             QMessageBox.critical(self, "Save Session Error", str(exc))

@@ -468,3 +468,4 @@ class SessionData:
     results: list[ReviewedField] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)
     cancelled: bool = False
+    display_settings: dict[str, dict[str, float]] = field(default_factory=dict)

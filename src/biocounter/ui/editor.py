@@ -55,6 +55,8 @@ from .channels import (
     scope_with_role,
 )
 from .canvas import ContourCanvas
+from .display import ChannelDisplaySettings, IlluminationCache, apply_display_pipeline
+from .display_popover import ChannelDisplayButton, ChannelDisplayPopover
 
 _STATIC_BATCH_COMMANDS = frozenset(
     {
@@ -161,7 +163,11 @@ class ReviewEditor(QWidget):
         ] = None
         self._stopped = False
         self._field_excluded = False
-
+        self._display_settings: dict[str, ChannelDisplaySettings] = {}
+        self._illum_cache = IlluminationCache()
+        self._display_buttons: dict[str, ChannelDisplayButton] = {}
+        self._display_popovers: dict[str, ChannelDisplayPopover] = {}
+        self._display_overlay: Optional[QWidget] = None
         self._build_ui()
         self._connect_canvas()
         self._connect_commands()
@@ -305,26 +311,6 @@ class ReviewEditor(QWidget):
             )
         )
         display_bar.addWidget(self.cmb_channel)
-
-        host_scope = self._host_scope()
-        target_scope = self._target_scope()
-        display_bar.addWidget(QLabel(f"{host_scope} Gain:", self))
-        self.sld_ch1 = QSlider(Qt.Horizontal, self)
-        self.sld_ch1.setObjectName("review_gain_ch1")
-        self.sld_ch1.setRange(50, 350)
-        self.sld_ch1.setValue(100)
-        self.sld_ch1.setFixedWidth(100)
-        self.sld_ch1.setToolTip(f"{host_scope} display gain (does not alter image data)")
-        display_bar.addWidget(self.sld_ch1)
-
-        display_bar.addWidget(QLabel(f"{target_scope} Gain:", self))
-        self.sld_ch2 = QSlider(Qt.Horizontal, self)
-        self.sld_ch2.setObjectName("review_gain_ch2")
-        self.sld_ch2.setRange(50, 350)
-        self.sld_ch2.setValue(100)
-        self.sld_ch2.setFixedWidth(100)
-        self.sld_ch2.setToolTip(f"{target_scope} display gain (does not alter image data)")
-        display_bar.addWidget(self.sld_ch2)
         display_bar.addStretch(1)
         root.addLayout(display_bar)
 
@@ -449,8 +435,9 @@ class ReviewEditor(QWidget):
         self.canvas.viewport().installEventFilter(self)
         self.hint_label.installEventFilter(self)
         self.inspector.hide()
+        self._build_display_controls()
         self._reposition_hint()
-
+        self._reposition_display_overlay()
     def _reposition_hint(self) -> None:
         label = getattr(self, "hint_label", None)
         viewport = getattr(getattr(self, "canvas", None), "viewport", lambda: None)()
@@ -485,19 +472,124 @@ class ReviewEditor(QWidget):
             max(0, viewport.height() - label.height() - 8),
         )
 
+    def _channel_id_for_role(self, role: str) -> str:
+        specs = sorted(self._profile.channels, key=lambda spec: spec.order)
+        if role == "host" and specs:
+            return specs[0].id
+        if role == "target" and len(specs) >= 2:
+            return specs[1].id
+        return ""
+
+    def _build_display_controls(self) -> None:
+        viewport = self.canvas.viewport()
+        overlay = QWidget(viewport)
+        overlay.setObjectName("review_display_overlay")
+        layout = QHBoxLayout(overlay)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        ch_labels = self._channel_labels()
+        key_by_scope = {scope: key for key, scope in self._channel_keys()}
+        specs = sorted(self._profile.channels, key=lambda spec: spec.order)
+
+        role_scopes = (
+            ("host", self._host_scope()),
+            ("target", self._target_scope()),
+        )
+        for idx, (role, scope) in enumerate(role_scopes):
+            if not scope:
+                continue
+            ch_id = specs[idx].id if idx < len(specs) else scope
+            key_label = key_by_scope.get(scope, str(idx + 1))
+            display_label = ch_labels.get(scope, scope)
+            btn = ChannelDisplayButton(ch_id, key_label, display_label, overlay)
+            popover = ChannelDisplayPopover(ch_id, display_label, btn, self)
+            popover.settingsChanged.connect(
+                lambda settings, cid=ch_id: self._on_display_settings_changed(
+                    cid, settings
+                )
+            )
+            layout.addWidget(btn)
+            self._display_buttons[ch_id] = btn
+            self._display_popovers[ch_id] = popover
+            self._display_settings[ch_id] = ChannelDisplaySettings()
+
+        overlay.adjustSize()
+        overlay.installEventFilter(self)
+        overlay.show()
+        self._display_overlay = overlay
+
+    def _reposition_display_overlay(self) -> None:
+        overlay = getattr(self, "_display_overlay", None)
+        viewport = getattr(getattr(self, "canvas", None), "viewport", lambda: None)()
+        if overlay is None or viewport is None or viewport.width() <= 0:
+            return
+        overlay.adjustSize()
+        overlay.move(8, max(0, viewport.height() - overlay.height() - 8))
+        for pop in self._display_popovers.values():
+            if pop.isVisible():
+                pop.position_near_button()
+
+    def display_settings_dict(self) -> dict[str, dict[str, float]]:
+        return {
+            cid: settings.to_dict()
+            for cid, settings in self._display_settings.items()
+        }
+
+    def get_display_settings(self, channel_id: str) -> ChannelDisplaySettings:
+        return self._display_settings.get(channel_id, ChannelDisplaySettings())
+
+    def set_display_settings(
+        self, channel_id: str, settings: ChannelDisplaySettings
+    ) -> None:
+        self._display_settings[channel_id] = settings
+        pop = self._display_popovers.get(channel_id)
+        if pop is not None:
+            pop.set_settings(settings, emit=False)
+        btn = self._display_buttons.get(channel_id)
+        if btn is not None:
+            btn.set_modified(not settings.is_neutral())
+        self._update_canvas_image(fit=False)
+
+    def show_display_popover(self, channel_id: str, *, pin: bool = False) -> None:
+        pop = self._display_popovers.get(channel_id)
+        if pop is not None:
+            for cid, other in self._display_popovers.items():
+                if cid != channel_id and other.isVisible():
+                    other.hide_popover(unpin=True)
+            pop.show_popover(pin=pin)
+
+    def hide_display_popover(self, channel_id: Optional[str] = None) -> None:
+        if channel_id is not None:
+            pop = self._display_popovers.get(channel_id)
+            if pop is not None:
+                pop.hide_popover(unpin=True)
+            return
+        for pop in self._display_popovers.values():
+            pop.hide_popover(unpin=True)
+
+    def _on_display_settings_changed(
+        self, channel_id: str, settings: ChannelDisplaySettings
+    ) -> None:
+        self._display_settings[channel_id] = settings
+        self._update_canvas_image(fit=False)
+
     def eventFilter(self, watched, event) -> bool:
         label = getattr(self, "hint_label", None)
+        overlay = getattr(self, "_display_overlay", None)
         if label is not None:
             if watched is label.parentWidget() and event.type() in (
                 QEvent.Resize,
                 QEvent.Show,
             ):
                 self._reposition_hint()
+                self._reposition_display_overlay()
             elif watched is label and event.type() == QEvent.Move:
                 # QGraphicsView scrolls its viewport's children with the image.
                 self._anchor_hint(label)
+        if overlay is not None and watched is overlay and event.type() == QEvent.Move:
+            self._reposition_display_overlay()
         return super().eventFilter(watched, event)
-
     def _build_inspector(self) -> QWidget:
         panel = QWidget(self)
         panel.setObjectName("review_inspector_panel")
@@ -601,8 +693,6 @@ class ReviewEditor(QWidget):
         self.btn_links.toggled.connect(self._refresh_overlays)
         self.btn_mask.toggled.connect(self.canvas.set_show_exact_boundary)
         self.cmb_channel.currentTextChanged.connect(self._on_channel_changed)
-        self.sld_ch1.valueChanged.connect(self._on_gain_changed)
-        self.sld_ch2.valueChanged.connect(self._on_gain_changed)
 
         ch_labels = self._channel_labels()
         for key, channel in self._channel_keys():
@@ -687,8 +777,19 @@ class ReviewEditor(QWidget):
             self.results = list(session.results)
             self._channels = {}
             self._host_review = {}
+            self._illum_cache.clear()
             self._service.reset_undo()
             self._service.set_config(session.config)
+            raw_display = getattr(session, "display_settings", None) or {}
+            for ch_id in self._display_buttons:
+                parsed = ChannelDisplaySettings.from_dict(raw_display.get(ch_id))
+                self._display_settings[ch_id] = parsed
+                pop = self._display_popovers.get(ch_id)
+                if pop is not None:
+                    pop.set_settings(parsed, emit=False)
+                btn = self._display_buttons.get(ch_id)
+                if btn is not None:
+                    btn.set_modified(not parsed.is_neutral())
             self.current_index = -1
             self._field_excluded = False
             self._update_inspector()
@@ -714,6 +815,7 @@ class ReviewEditor(QWidget):
             result = self.results[index]
             channels = self._load_channels(result)
             self._channels = channels
+            self._illum_cache.clear()
             self.current_index = index
             self._field_excluded = bool(getattr(result, "excluded", False))
             if self._field_excluded:
@@ -786,40 +888,55 @@ class ReviewEditor(QWidget):
         self._update_canvas_image(fit=False)
         self._sync_selection_label(force=True)
 
-    def _on_gain_changed(self) -> None:
-        self._update_canvas_image(fit=False)
-
     def _update_canvas_image(self, *, fit: bool = False) -> None:
         if not self._channels:
             return
         ch = self._scope
-        g1 = self.sld_ch1.value() / 100.0
-        g2 = self.sld_ch2.value() / 100.0
         host_scope = self._host_scope()
         target_scope = self._target_scope()
+        host_id = self._channel_id_for_role("host")
+        target_id = self._channel_id_for_role("target")
+        s1 = self.get_display_settings(host_id)
+        s2 = self.get_display_settings(target_id)
         if scope_is_combined(ch, self._ui):
             combined_scope = self._combined_scope()
             if (
-                abs(g1 - 1.0) < 0.01
-                and abs(g2 - 1.0) < 0.01
+                s1.is_neutral()
+                and s2.is_neutral()
                 and combined_scope in self._channels
             ):
                 rgb = self._channels[combined_scope]
             else:
-                c1 = np.clip(
-                    self._channels[host_scope].astype(np.float32) * g1, 0, 255
+                c1 = apply_display_pipeline(
+                    self._channels[host_scope],
+                    s1,
+                    illum_cache=self._illum_cache,
+                    cache_key=(self.current_index, host_id),
                 )
-                c2 = np.clip(
-                    self._channels[target_scope].astype(np.float32) * g2, 0, 255
+                c2 = apply_display_pipeline(
+                    self._channels[target_scope],
+                    s2,
+                    illum_cache=self._illum_cache,
+                    cache_key=(self.current_index, target_id),
                 )
                 rgb = np.maximum(c1, c2).astype(np.uint8)
         elif scope_is_host(ch, self._ui):
-            rgb = _apply_gain(self._channels[host_scope], g1)
+            rgb = apply_display_pipeline(
+                self._channels[host_scope],
+                s1,
+                illum_cache=self._illum_cache,
+                cache_key=(self.current_index, host_id),
+            )
         else:
             source = self._channels.get(ch)
             if source is None:
                 source = self._channels[target_scope]
-            rgb = _apply_gain(source, g2)
+            rgb = apply_display_pipeline(
+                source,
+                s2,
+                illum_cache=self._illum_cache,
+                cache_key=(self.current_index, target_id),
+            )
         self.canvas.set_base_image(rgb, fit=fit)
 
     def _refresh_overlays(self) -> None:
@@ -1583,11 +1700,14 @@ class ReviewEditor(QWidget):
         finally:
             self._switching_field = False
         try:
+            self.hide_display_popover()
             self.removeEventFilter(self.canvas)
             self.canvas.viewport().removeEventFilter(self.canvas)
             self.canvas.viewport().removeEventFilter(self)
             self.hint_label.removeEventFilter(self)
             self.hint_label.removeEventFilter(self.hint_label)
+            if self._display_overlay is not None:
+                self._display_overlay.removeEventFilter(self)
         except Exception:
             pass
 
