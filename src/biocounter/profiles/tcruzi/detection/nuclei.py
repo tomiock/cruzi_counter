@@ -88,10 +88,9 @@ class TcruziHostDetector:
         channel_id = resolve_channel_id(CHANNELS, "host")
         image = field.channels.get(channel_id)
         if image is None:
-            if len(field.channels) == 1:
-                image = next(iter(field.channels.values()))
-            else:
-                raise InputError(f"Loaded field is missing required host channel {channel_id!r}")
+            raise InputError(
+                f"Loaded field is missing required host channel {channel_id!r}"
+            )
         gray = _grayscale(image)
         params = nuclei_params(config)
         hosts, labels, diagnostics = _segment_nuclei(

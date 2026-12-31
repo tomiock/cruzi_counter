@@ -545,13 +545,6 @@ def image_set_from_dict(raw: Any) -> ImageSet:
             path_val = Path(value)
         else:
             raise ValueError(f"image_set.channels[{key!r}] must be a path string")
-        lower = k.casefold()
-        if lower == "ch4":
-            continue
-        if lower == "contar":
-            if path_val is not None:
-                reference_paths["contar"] = path_val
-            continue
         channels[k] = path_val
     ref_raw = data.get("reference_paths")
     if ref_raw is not None:

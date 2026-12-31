@@ -195,56 +195,122 @@ def _is_channel_like_token(norm_token: str) -> bool:
     )
 
 
+def _split_tiff_name(name: str) -> Optional[tuple[str, str, bool, str, str]]:
+    """Split a TIFF name into (prefix, norm_token, is_contar, raw_token, stem)."""
+    if not _TIFF_RE.search(name):
+        return None
+    stem = _TIFF_RE.sub("", name)
+    parts = [p for p in _TOKEN_SPLIT_RE.split(stem) if p]
+    if not parts:
+        return None
+
+    is_contar = False
+    last_norm = normalize_channel_alias(parts[-1])
+    if last_norm == _CONTAR_TOKEN:
+        is_contar = True
+        parts = parts[:-1]
+        if not parts:
+            return None
+    elif last_norm.endswith(_CONTAR_TOKEN) and len(last_norm) > len(_CONTAR_TOKEN):
+        stripped = parts[-1][: -len(_CONTAR_TOKEN)]
+        if not stripped:
+            return None
+        parts[-1] = stripped
+        is_contar = True
+
+    raw_token = parts[-1]
+    norm_token = normalize_channel_alias(raw_token)
+    prefix_parts = parts[:-1]
+    prefix = ""
+    if prefix_parts:
+        suffix_pat = re.escape(raw_token)
+        if is_contar:
+            suffix_pat += r"[_\-\.\s]*" + _CONTAR_TOKEN
+        suffix_pat += r"$"
+        prefix_raw = re.sub(suffix_pat, "", stem, flags=re.IGNORECASE)
+        prefix = re.sub(r"[_\-\.\s]+$", "", prefix_raw)
+    return prefix, norm_token, is_contar, raw_token, stem
+
+
 def _parse_tiff_tokens(
     path: Path,
     root: Path,
     alias_to_spec: dict[str, ChannelSpec],
 ) -> Optional[tuple[Path, str, str, bool, str]]:
     """Parse a TIFF filename into (folder, prefix, norm_token, is_contar, raw_token)."""
-    if not _TIFF_RE.search(path.name):
+    split = _split_tiff_name(path.name)
+    if split is None:
         return None
-    stem = _TIFF_RE.sub("", path.name)
-    parts = [p for p in _TOKEN_SPLIT_RE.split(stem) if p]
-    if not parts:
-        return None
-
-    is_contar = False
-    if normalize_channel_alias(parts[-1]) == _CONTAR_TOKEN:
-        is_contar = True
-        parts = parts[:-1]
-        if not parts:
-            return None
-
-    raw_token = parts[-1]
-    norm_token = normalize_channel_alias(raw_token)
-    prefix_parts = parts[:-1]
-
-    if not prefix_parts:
+    prefix, norm_token, is_contar, raw_token, _stem = split
+    if not prefix:
         # Nested layout: <folder>/<prefix>/<token>[_contar].tif
         if path.parent == root:
             return None
         prefix = path.parent.name
         folder = path.parent.parent
     else:
-        # Preserve original prefix substring before the last delimiter + token (+ optional contar)
-        suffix_pat = (
-            re.escape(raw_token)
-            + (r"[_\-\.\s]+" + _CONTAR_TOKEN if is_contar else "")
-            + r"$"
-        )
-        prefix_raw = re.sub(suffix_pat, "", stem, flags=re.IGNORECASE)
-        prefix = re.sub(r"[_\-\.\s]+$", "", prefix_raw)
-        if not prefix:
-            if path.parent == root:
-                return None
-            prefix = path.parent.name
-            folder = path.parent.parent
-        else:
-            folder = path.parent
+        folder = path.parent
 
-    if norm_token not in alias_to_spec and norm_token != "ch4" and not _is_channel_like_token(norm_token):
+    if (
+        norm_token not in alias_to_spec
+        and norm_token != "ch4"
+        and not _is_channel_like_token(norm_token)
+    ):
         return None
     return folder, prefix, norm_token, is_contar, raw_token
+
+
+def parse_channel_tiff(
+    path: Path,
+    root: Path,
+    *,
+    channels: Sequence[ChannelSpec] = CHANNELS,
+    host_aliases: Optional[Sequence[str]] = None,
+    target_aliases: Optional[Sequence[str]] = None,
+) -> Optional[tuple[Path, str, str, bool, str]]:
+    """Parse a TIFF path against profile channel aliases.
+
+    Returns ``(folder, prefix, channel_id, is_contar, raw_token)`` or ``None``
+    when the file is not a recognized channel image.
+    """
+    specs = _with_alias_overrides(channels, host_aliases, target_aliases)
+    alias_to_spec = {
+        normalize_channel_alias(alias): spec
+        for spec in specs
+        for alias in spec.aliases
+    }
+    parsed = _parse_tiff_tokens(Path(path), Path(root), alias_to_spec)
+    if parsed is None:
+        return None
+    folder, prefix, norm_token, is_contar, raw_token = parsed
+    spec = alias_to_spec.get(norm_token)
+    if spec is None:
+        return None
+    return folder, prefix, str(spec.id), is_contar, raw_token
+
+
+def channel_id_from_filename(
+    name: str,
+    *,
+    channels: Sequence[ChannelSpec] = CHANNELS,
+    host_aliases: Optional[Sequence[str]] = None,
+    target_aliases: Optional[Sequence[str]] = None,
+) -> Optional[str]:
+    """Return the channel id matching a channel TIFF filename, if any."""
+    specs = _with_alias_overrides(channels, host_aliases, target_aliases)
+    alias_to_spec = {
+        normalize_channel_alias(alias): spec
+        for spec in specs
+        for alias in spec.aliases
+    }
+    split = _split_tiff_name(Path(name).name)
+    if split is None:
+        return None
+    _prefix, norm_token, is_contar, _raw_token, _stem = split
+    if is_contar:
+        return None
+    spec = alias_to_spec.get(norm_token)
+    return None if spec is None else str(spec.id)
 
 
 def safe_overlay_filename(sample_id: str) -> str:

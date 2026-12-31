@@ -28,9 +28,8 @@ from ...core.api import (
     sha256_file,
 )
 from .evaluation import LEGACY_GT_KEYS
+from .io import CHANNELS, channel_id_from_filename, parse_channel_tiff
 
-_CHANNEL_RE = re.compile(r"^(?P<prefix>.+?)_(?P<channel>CH[12])\.tif{1,2}$", re.IGNORECASE)
-_NESTED_CHANNEL_RE = re.compile(r"^(?P<channel>CH[12])\.tif{1,2}$", re.IGNORECASE)
 _FIELD_RE = re.compile(r"^(?P<timepoint>\d+\s*h[pìi]*|\d+)[_\-\s]+(?P<field>\d+)$", re.IGNORECASE)
 _TIMEPOINT_RE = re.compile(r"^\d+hpi$", re.IGNORECASE)
 
@@ -130,7 +129,10 @@ def _has_keyence_tiffs(directory: Path) -> bool:
     if not directory.is_dir():
         return False
     for path in directory.rglob("*"):
-        if path.is_file() and (_CHANNEL_RE.match(path.name) or _NESTED_CHANNEL_RE.match(path.name)):
+        if not path.is_file():
+            continue
+        parsed = parse_channel_tiff(path, directory, channels=CHANNELS)
+        if parsed is not None and not parsed[3]:
             return True
     return False
 
@@ -148,10 +150,7 @@ def _source_entry(source_id: str, path: Path, adapter_id: str) -> dict[str, Any]
 
 
 def _channel_id_from_filename(name: str) -> str | None:
-    match = _NESTED_CHANNEL_RE.match(name) or _CHANNEL_RE.match(name)
-    if not match:
-        return None
-    return match.group("channel").lower()
+    return channel_id_from_filename(name)
 
 
 def _keyence_metadata_from_group(group: str, image_id: str) -> dict[str, Any]:
@@ -234,22 +233,22 @@ class TcruziKeyenceAdapter:
             raise DatasetError(f"Keyence processed directory does not exist: {processed}")
         legacy_keys = _legacy_keys_for_profile(profile)
 
+        channel_specs = tuple(getattr(profile, "channels", None) or CHANNELS)
         grouped: dict[tuple[str, str, str], dict[str, Path]] = defaultdict(dict)
         for path in sorted(processed.rglob("*")):
             if not path.is_file():
                 continue
-            match = _CHANNEL_RE.match(path.name)
-            if match:
-                prefix = match.group("prefix")
-                channel = match.group("channel").upper()
-                rel_parent = path.parent.relative_to(processed)
-            else:
-                nested = _NESTED_CHANNEL_RE.match(path.name)
-                if not nested or path.parent == processed:
-                    continue
-                prefix = path.parent.name
-                channel = nested.group("channel").upper()
-                rel_parent = path.parent.parent.relative_to(processed)
+            parsed = parse_channel_tiff(path, processed, channels=channel_specs)
+            if parsed is None:
+                continue
+            folder, prefix, channel_id, is_contar, _raw_token = parsed
+            if is_contar:
+                continue
+            try:
+                rel_parent = folder.relative_to(processed)
+            except ValueError:
+                rel_parent = Path(".")
+            channel = channel_id.upper()
             timepoint, _field_num = _parse_prefix(prefix)
             parent_parts = [p for p in rel_parent.parts if p and p != "."]
             if timepoint != "unknown" and parent_parts and parent_parts[-1].casefold() == timepoint.casefold():

@@ -5,10 +5,15 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from biocounter.composition.registry import discover_image_sets as registry_discover
-from biocounter.core.api import ChannelSpec, ImageSet
+from biocounter.core.api import ChannelSpec, ImageSet, InputError
+from biocounter.core.models import LoadedField
+from biocounter.profiles.tcruzi.data import TcruziKeyenceAdapter
+from biocounter.profiles.tcruzi.detection.nuclei import TcruziHostDetector
+from biocounter.profiles.tcruzi.detection.parasites import TcruziTargetDetector
 from biocounter.profiles.tcruzi.io import (
     CHANNELS,
     ChannelDiscoveryDiagnostics,
@@ -25,6 +30,7 @@ from biocounter.review.storage import (
     session_to_dict,
 )
 from tests.test_review_session import _build_v4_session
+from _config_helpers import make_config
 
 
 def _touch(path: Path) -> Path:
@@ -272,6 +278,61 @@ def test_session_manifest_roundtrip_and_v4_v5_migration():
         "ch2": Path("field_CH2.tif"),
     }
     assert migrated_v5.reference_paths == {"contar": Path("field_contar.json")}
+
+
+def test_discovery_accepts_attached_contar_suffix(tmp_path: Path):
+    folder = tmp_path / "MOI10" / "New"
+    ch1 = _touch(folder / "4hpi_1_CH1.tif")
+    ch2 = _touch(folder / "4hpi_1_CH2.tif")
+    contar = _touch(folder / "4hpi_1_CH1contar.tif")
+
+    sets, diag = discover_image_sets_with_diagnostics(tmp_path)
+
+    assert len(sets) == 1
+    assert sets[0].channels == {"ch1": ch1, "ch2": ch2}
+    assert sets[0].reference_paths == {"contar": contar}
+    assert diag.errors == []
+
+
+def test_detectors_require_exact_role_channel_ids():
+    config = make_config()
+    image = np.zeros((20, 20, 3), dtype=np.uint8)
+    host_field = LoadedField(
+        image_set=ImageSet(sample_id="wrong", channels={}, metadata={}),
+        channels={"ch2": image},
+    )
+    with pytest.raises(InputError, match="host channel"):
+        TcruziHostDetector().detect(host_field, config)
+
+    target_field = LoadedField(
+        image_set=ImageSet(sample_id="wrong", channels={}, metadata={}),
+        channels={"ch1": image},
+    )
+    with pytest.raises(InputError, match="target channel"):
+        TcruziTargetDetector().detect(target_field, None, config)
+
+
+def test_keyence_data_adapter_uses_profile_channel_aliases(tmp_path: Path):
+    folder = tmp_path / "MOI10" / "New"
+    host_path = _touch(folder / "4hpi_1_R.tif")
+    target_path = _touch(folder / "4hpi_1_G.tif")
+    profile = replace(
+        TCRUZI_PROFILE,
+        channels=(
+            _spec("ch1", "host", order=0, aliases=("R",)),
+            _spec("ch2", "target", order=1, aliases=("G",)),
+        ),
+    )
+
+    draft = TcruziKeyenceAdapter().build_draft(tmp_path, profile=profile)
+
+    assert len(draft.fields) == 1
+    images = draft.fields[0].images
+    assert {image.channel: Path(image.source) for image in images} == {
+        "ch1": host_path,
+        "ch2": target_path,
+    }
+    assert {image.destination for image in images} == {"CH1.tif", "CH2.tif"}
 
 
 def test_session_manifest_validation_rejects_malformed_entries():

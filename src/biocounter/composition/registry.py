@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
@@ -97,9 +98,13 @@ def image_set_from_channels(
             host_id = str(spec.id)
         elif getattr(spec, "role", None) == "target" and target_id is None:
             target_id = str(spec.id)
+    if host_id is None or target_id is None:
+        raise ProfileContractError(
+            f"Profile {resolved!r} must declare host and target channels."
+        )
     channels: dict[str, Path] = {
-        host_id or "ch1": ch1_path,
-        target_id or "ch2": ch2_path,
+        host_id: ch1_path,
+        target_id: ch2_path,
     }
     meta = dict(metadata) if metadata is not None else {}
     if sample_id is None or not str(sample_id).strip():
@@ -166,9 +171,14 @@ def discover_image_sets(
         )
     if diagnostics is not None:
         try:
+            params = inspect.signature(discoverer).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "diagnostics" in params or any(
+            param.kind is inspect.Parameter.VAR_KEYWORD
+            for param in params.values()
+        ):
             return list(discoverer(root, diagnostics=diagnostics))
-        except TypeError:
-            pass
     return list(discoverer(root))
 
 

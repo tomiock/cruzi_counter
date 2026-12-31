@@ -217,10 +217,9 @@ class TcruziTargetDetector:
         channel_id = resolve_channel_id(CHANNELS, "target")
         image = field.channels.get(channel_id)
         if image is None:
-            if len(field.channels) == 1:
-                image = next(iter(field.channels.values()))
-            else:
-                raise InputError(f"Loaded field is missing required target channel {channel_id!r}")
+            raise InputError(
+                f"Loaded field is missing required target channel {channel_id!r}"
+            )
         target_list, diag = _detect_targets(
             _target_gray(image, config),
             target_detection_params(config),
