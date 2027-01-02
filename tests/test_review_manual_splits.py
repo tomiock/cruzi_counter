@@ -93,7 +93,7 @@ def test_split_merge_roundtrip_validation_and_pruning():
     assert state.split_families == []
 
 
-def test_atomic_part_assignment_unassign_recalc_and_merge_guard():
+def test_atomic_part_assignment_unassign_recalc_and_merge():
     hosts = [_host(1, 100.0, 100.0), _host(2, 235.0, 100.0)]
     targets = [
         _target(1, 145.0, 100.0),
@@ -108,9 +108,6 @@ def test_atomic_part_assignment_unassign_recalc_and_merge_guard():
     assert [t.host_id for t in field.targets] == [1, 1, 2, 2]
     assert all(t.in_cluster for t in field.targets)
 
-    with pytest.raises(ValueError, match="distinct owners"):
-        state.merge_split_family(field, {1, 3})
-
     assert state.apply(field, "unassign", ("parasite", 1))
     assert [t.host_id for t in field.targets] == [None, None, 2, 2]
     assert state.split_families == [[[1, 2], [3, 4]]]
@@ -119,10 +116,42 @@ def test_atomic_part_assignment_unassign_recalc_and_merge_guard():
     assert [t.host_id for t in field.targets] == [2, 2, 2, 2]
     assert state.split_families == [[[1, 2], [3, 4]]]
 
-    # Leave part A unassigned so re-merge has no conflicting owners.
+    # Merging always works: an unassigned part joins the owner of the rest.
     assert state.apply(field, "unassign", ("parasite", 1))
     assert state.merge_split_family(field, {1})
     assert state.split_families == []
+    state.recalculate(field)
+    assert [t.host_id for t in field.targets] == [2, 2, 2, 2]
+
+
+def test_split_never_changes_owners_and_merge_takes_the_larger_part():
+    hosts = [_host(1, 100.0, 100.0), _host(2, 235.0, 100.0)]
+    targets = [_target(tid, 133.0 + 13 * tid, 100.0) for tid in range(1, 5)]
+    field, state, _ = _field(hosts, targets)
+    state.recalculate(field)
+    owners = [t.host_id for t in field.targets]
+    assert owners == [1, 1, 2, 2]  # one spatial group, two outlines
+
+    with pytest.raises(ValueError, match="multiple clusters"):
+        state.split_targets(field, {2, 3})
+    with pytest.raises(ValueError, match="proper subset"):
+        state.split_targets(field, {1, 2})
+    assert state.split_targets(field, {1})
+    assert state.split_families == [[[1], [2]]]
+    state.recalculate(field)
+    assert [t.host_id for t in field.targets] == owners
+
+    # (size of part on nucleus 1, size on nucleus 2, selected mark, merged owner)
+    for first, second, pick, expected in ((2, 1, 3, 1), (1, 1, 2, 2), (1, 1, 1, 1)):
+        ids = list(range(1, first + second + 1))
+        trial, trial_state, _ = _field(
+            hosts, [_target(tid, 132.0 + 13 * tid, 100.0) for tid in ids]
+        )
+        for target in trial.targets:
+            target.host_id = 1 if target.id <= first else 2
+        trial_state.split_families = [[ids[:first], ids[first:]]]
+        assert trial_state.merge_split_family(trial, {pick})
+        assert [t.host_id for t in trial.targets] == [expected] * len(ids)
 
 
 def test_family_tie_leaves_whole_part_orphaned_without_mixing():
@@ -166,7 +195,7 @@ def test_part_almost_touches_host_and_singleton_parts_have_no_contour():
     assert state.split_families == [[[1], [2, 3, 4, 5, 6, 7], [8]]]
     state.recalculate(field)
     assert field.targets[0].host_id == 1
-    assert field.targets[7].host_id is None
+    assert field.targets[7].host_id == 1  # splitting never orphans
     assert field.targets[0].in_cluster is False
     assert field.targets[7].in_cluster is False
     contours = state.cluster_contour_groups(field)
@@ -269,7 +298,6 @@ def test_service_split_and_merge_are_undoable_with_owners_and_family():
         _target(4, 184.0, 100.0),
     ]
     field, state, config = _field(hosts, targets)
-    state.recalculate(field)
     service = ReviewService(TCRUZI_PROFILE, config)
 
     outcome = service.apply_transaction(
@@ -281,36 +309,21 @@ def test_service_split_and_merge_are_undoable_with_owners_and_family():
     assert [t.host_id for t in field.targets] == [1, 1, 2, 2]
 
     outcome = service.apply_transaction(
-        field, "merge_clusters", (("parasite", 1),)
-    )
-    assert not outcome.changed
-    assert outcome.error and "distinct owners" in outcome.error
-    assert field.review_state.split_families == [[[1, 2], [3, 4]]]
-
-    outcome = service.apply_transaction(
-        field, "unassign", (("parasite", 1),)
-    )
-    assert outcome.changed and outcome.error is None
-    assert [t.host_id for t in field.targets] == [None, None, 2, 2]
-
-    outcome = service.apply_transaction(
-        field, "merge_clusters", (("parasite", 1),)
+        field, "merge_clusters", (("parasite", 3),)
     )
     assert outcome.changed and outcome.error is None
     assert field.review_state.split_families == []
+    assert [t.host_id for t in field.targets] == [2, 2, 2, 2]
 
-    # Undo merge restores family/owners; undo unassign restores owners;
-    # undo split removes the family.
+    # Undo merge restores family and owners; undo split removes the family.
     assert service.undo(field)
     assert field.review_state.split_families == [[[1, 2], [3, 4]]]
-    assert [t.host_id for t in field.targets] == [None, None, 2, 2]
-    assert service.undo(field)
     assert [t.host_id for t in field.targets] == [1, 1, 2, 2]
     assert service.undo(field)
     assert field.review_state.split_families == []
 
 
-def test_explicit_owner_pins_part_and_conflicting_owners_reject_nested_split():
+def test_explicit_owner_pins_the_part_through_a_nested_split():
     hosts = [_host(1, 100.0, 100.0), _host(2, 235.0, 100.0)]
     targets = [
         _target(1, 145.0, 100.0),
@@ -329,30 +342,6 @@ def test_explicit_owner_pins_part_and_conflicting_owners_reject_nested_split():
     assert state.split_families == [[[1], [2], [3, 4]]]
     state.recalculate(field)
     assert [t.host_id for t in field.targets] == [2, 2, 2, 2]
-
-    # An explicit-owner conflict inside one resulting part rejects the split.
-    field2, state2, _ = _field(
-        [_host(1, 100.0, 100.0), _host(2, 235.0, 100.0)],
-        [
-            _target(1, 140.0, 100.0),
-            _target(2, 149.0, 100.0),
-            _target(3, 158.0, 100.0),
-            _target(4, 167.0, 100.0),
-            _target(5, 176.0, 100.0),
-            _target(6, 185.0, 100.0),
-        ],
-    )
-    assert state2.split_targets(field2, {1, 2})
-    # Family is [[1,2],[3,4,5,6]]. Give targets 4 and 5 conflicting explicit
-    # owners inside one existing part, then try to split target 6 away.
-    by_id = {int(t.id): t for t in field2.targets}
-    by_id[4].host_id = 1
-    by_id[4].manual = True
-    by_id[5].host_id = 2
-    by_id[5].manual = True
-    state2.explicit_owner_targets.update({4, 5})
-    with pytest.raises(ValueError, match="distinct explicit owners"):
-        state2.split_targets(field2, {6})
 
 
 def test_legacy_review_payload_without_split_families_loads_empty():

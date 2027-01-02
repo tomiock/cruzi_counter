@@ -9,6 +9,7 @@ with a fresh copy).
 from __future__ import annotations
 
 import copy
+from collections import Counter
 from dataclasses import dataclass, field, fields as dataclass_fields
 import math
 from typing import Any, Optional
@@ -1692,28 +1693,35 @@ class ReviewState(MergeMixin):
 
         any_changed = False
         for mid, member, m_class in validated:
-            changed = (
-                member.class_id != m_class
-                or member.host_id != owner_id
-                or not member.manual
-                or mid in self.unassigned_targets
-                or member.count_state is not None
-                or bool(member.membrane_unknown)
-                or member.uncertainty_reason is not None
-                or mid not in self.explicit_owner_targets
-                or mid not in self.manual_kind_targets
-            )
-            member.class_id = m_class
-            member.host_id = owner_id
-            member.manual = True
-            self.unassigned_targets.discard(mid)
-            self.explicit_owner_targets.add(mid)
-            self.manual_kind_targets.add(mid)
-            member.count_state = None
-            member.membrane_unknown = False
-            member.uncertainty_reason = None
-            any_changed = any_changed or changed
+            if self._set_manual_owner(mid, member, m_class, owner_id):
+                any_changed = True
         return any_changed
+
+    def _set_manual_owner(
+        self, target_id: int, target: Any, class_id: str, owner_id: int
+    ) -> bool:
+        """Record ``owner_id`` as the human-chosen owner; True if it changed."""
+        changed = (
+            target.class_id != class_id
+            or target.host_id != owner_id
+            or not target.manual
+            or target_id in self.unassigned_targets
+            or target.count_state is not None
+            or bool(target.membrane_unknown)
+            or target.uncertainty_reason is not None
+            or target_id not in self.explicit_owner_targets
+            or target_id not in self.manual_kind_targets
+        )
+        target.class_id = class_id
+        target.host_id = owner_id
+        target.manual = True
+        self.unassigned_targets.discard(target_id)
+        self.explicit_owner_targets.add(target_id)
+        self.manual_kind_targets.add(target_id)
+        target.count_state = None
+        target.membrane_unknown = False
+        target.uncertainty_reason = None
+        return changed
 
     def _unassign(
         self, result: Any, selection: Any, whole_cluster_ids: Any = None
@@ -2280,7 +2288,7 @@ class ReviewState(MergeMixin):
         return changed
 
     def split_targets(self, result: Any, selected_ids: Any) -> bool:
-        """Split a proper non-empty subset out of a single cluster or family part."""
+        """Split part of one visible cluster outline; nobody changes owner."""
         sel_ids = _normalize_target_id_selection(selected_ids)
         if not sel_ids:
             raise ValueError("Select a non-empty subset of a cluster to split.")
@@ -2331,11 +2339,15 @@ class ReviewState(MergeMixin):
                 raise ValueError(
                     "Cannot split members from multiple clusters at once."
                 )
-            parent_ids = {int(m.id) for m in matching[0]}
-            if not sel_set.issubset(parent_ids):
+            # Tie subclusters share a spatial group but have their own outline.
+            group_ids = {int(m.id) for m in matching[0]}
+            owners = {by_id[tid].host_id for tid in sel_ids if tid in group_ids}
+            if not sel_set.issubset(group_ids) or len(owners) != 1:
                 raise ValueError(
                     "Cannot split members from multiple clusters at once."
                 )
+            owner = owners.pop()
+            parent_ids = {int(m.id) for m in matching[0] if m.host_id == owner}
 
         if sel_set == parent_ids:
             raise ValueError(
@@ -2344,27 +2356,17 @@ class ReviewState(MergeMixin):
         part_a = sorted(sel_set)
         part_b = sorted(parent_ids - sel_set)
 
-        # Reject if distinct non-null explicit owners would end up mixed in one part.
-        for part in (part_a, part_b):
-            explicit_owners: set[int] = set()
-            for tid in part:
-                t = by_id[tid]
-                is_explicit = (
-                    tid in self.explicit_owner_targets
-                    or (
-                        bool(t.manual)
-                        and not bool(t.flagellated)
-                        and t.host_id is not None
-                        and tid not in self.unassigned_targets
-                    )
-                )
-                if is_explicit and t.host_id is not None:
-                    explicit_owners.add(int(t.host_id))
-            if len(explicit_owners) > 1:
-                raise ValueError(
-                    "Cannot split: a resulting part would mix distinct explicit owners "
-                    f"{sorted(explicit_owners)}."
-                )
+        # Pin current owners (also of the sibling subclusters and parts) so that
+        # splitting never moves or orphans anything.
+        keep_ids = (
+            {int(tid) for part in self.split_families[fam_idx] for tid in part}
+            if fam_idx >= 0
+            else group_ids
+        )
+        for tid in sorted(keep_ids & by_id.keys()):
+            target = by_id[tid]
+            if target.host_id is not None:
+                self._set_manual_owner(tid, target, target.class_id, int(target.host_id))
 
         if fam_idx >= 0:
             new_family = [
@@ -2383,7 +2385,11 @@ class ReviewState(MergeMixin):
         return True
 
     def merge_split_family(self, result: Any, selected_ids: Any) -> bool:
-        """Dissolve the split family containing ``selected_ids`` so geometry regroups."""
+        """Dissolve the split family containing ``selected_ids``.
+
+        Every member takes the owner with most members; on equal counts, the
+        owner of the selected mark wins.
+        """
         sel_ids = _normalize_target_id_selection(selected_ids)
         if not sel_ids:
             raise ValueError("Select a member of a split cluster to merge.")
@@ -2407,17 +2413,22 @@ class ReviewState(MergeMixin):
             for t in getattr(result, "targets", ())
             if int(t.id) not in discarded
         }
-        distinct_owners: set[int] = set()
-        for part in family:
-            for tid in part:
-                t = by_id.get(int(tid))
-                if t is not None and t.host_id is not None:
-                    distinct_owners.add(int(t.host_id))
-        if len(distinct_owners) > 1:
-            raise ValueError(
-                "Cannot merge split subclusters with distinct owners "
-                f"{sorted(distinct_owners)}. Unassign or reassign them first."
-            )
+        members = [
+            (int(tid), by_id[int(tid)])
+            for part in family
+            for tid in part
+            if int(tid) in by_id
+        ]
+        sizes = Counter(int(t.host_id) for _, t in members if t.host_id is not None)
+        if sizes:
+            selected = {by_id[tid].host_id for tid in sel_ids if tid in by_id}
+            owner = max(sizes, key=lambda h: (sizes[h], h in selected, -h))
+            if owner in self.locked_hosts and sizes[owner] < len(members):
+                raise ValueError("The target nucleus is locked.")
+            for tid, target in members:
+                class_id = self._manual_assignment_class(target.class_id)
+                if class_id is not None:
+                    self._set_manual_owner(tid, target, class_id, owner)
         self.split_families = _canonicalize_split_families(
             [f for idx, f in enumerate(self.split_families) if idx != fam_idx]
         )
