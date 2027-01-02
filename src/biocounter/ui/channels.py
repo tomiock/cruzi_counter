@@ -10,9 +10,9 @@ _HOST_ACTIONS = frozenset(
 
 
 def channel_scopes(ui: UiMetadata) -> tuple[str, ...]:
-    """Ordered visual channel scopes from channel_keys or channel_roles."""
+    """Ordered visual channel scopes from channel_order or channel_roles."""
     seen: list[str] = []
-    for _, scope in ui.channel_keys:
+    for scope in ui.channel_order:
         if scope and scope not in seen:
             seen.append(scope)
     if not seen:

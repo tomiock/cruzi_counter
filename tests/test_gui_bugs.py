@@ -749,7 +749,7 @@ def test_widget_config_is_pure_until_explicitly_applied(window, tmp_path: Path, 
     window._on_relink_current()
     canvas = window.editor.canvas
     canvas.setFocus()
-    QTest.keyClick(canvas, Qt.Key_4)
+    QTest.keyClick(canvas, Qt.Key_A)
     qapp.processEvents()
     _canvas_click(window, 10.0, 10.0, qapp)
     window._on_autosave()
@@ -1110,7 +1110,7 @@ def test_gui_added_amastigote_without_cells_stays_unassigned_manual(
     window._load_session_object(sess, dirty=False)
     canvas = window.editor.canvas
     canvas.setFocus()
-    QTest.keyClick(canvas, Qt.Key_4)
+    QTest.keyClick(canvas, Qt.Key_A)
     qapp.processEvents()
 
     _canvas_click(window, 40.0, 40.0, qapp)
@@ -1393,9 +1393,10 @@ def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
     canvas.setFocus()
     QTest.keyClick(canvas, Qt.Key_N)
     qapp.processEvents()
-    for x, y in ((60, 100), (140, 150), (60, 200)):
-        _canvas_click(window, x, y, qapp)
-    _canvas_click(window, 62, 102, qapp)
+    canvas.command_requested.emit(
+        "draw_nucleus", [(60.0, 100.0), (140.0, 150.0), (60.0, 200.0)]
+    )
+    qapp.processEvents()
     assert not canvas.has_gesture
 
     drawn = max(res.nuclei, key=lambda nucleus: nucleus.id)

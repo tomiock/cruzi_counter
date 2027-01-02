@@ -8,6 +8,7 @@ application window.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -58,10 +59,15 @@ from .channels import (
     scope_role,
     scope_with_role,
 )
+from .keymap import KEYS, mnemonic, sequences, shortcut_for, with_key
 from .canvas import ContourCanvas
 from .display import ChannelDisplaySettings, IlluminationCache, apply_display_pipeline
 from .display_popover import ChannelDisplayButton, ChannelDisplayPopover
 
+# Shortcut commands that act on the whole lasso group instead of the selection.
+_GROUP_KEY_COMMANDS = frozenset(
+    {"assign", "unassign", "exclude", "discard", "lock", "delete"}
+)
 _STATIC_BATCH_COMMANDS = frozenset(
     {
         "assign",
@@ -223,8 +229,6 @@ class ReviewEditor(QWidget):
         return fallback
 
     def _channel_keys(self) -> tuple[tuple[str, str], ...]:
-        if self._ui.channel_keys:
-            return tuple(self._ui.channel_keys)
         scopes = list(channel_scopes(self._ui))
         if not scopes:
             for spec in self._ordered_channel_specs():
@@ -236,7 +240,9 @@ class ReviewEditor(QWidget):
             combined = scope_with_role("combined", self._ui)
             if combined and combined not in scopes:
                 scopes.append(combined)
-        return tuple((str(i + 1), scope) for i, scope in enumerate(scopes))
+        return tuple(
+            (KEYS.get(f"view_{i}", str(i)), scope) for i, scope in enumerate(scopes, 1)
+        )
 
     def _host_scope(self) -> str:
         return scope_with_role("host", self._ui)
@@ -312,34 +318,28 @@ class ReviewEditor(QWidget):
         return command in _STATIC_BATCH_COMMANDS or command.startswith("reclassify_")
 
     def _build_ui(self) -> None:
-        self.act_fit = QAction("F\u0332it view", self)
+        self.act_fit = QAction("Fit view", self)
         self.act_fit.setObjectName("review_action_fit")
-        self.act_fit.setShortcut(QKeySequence("F"))
         self.act_fit.setShortcutContext(Qt.WindowShortcut)
 
         self.act_fit_actual = QAction("Actual size 1:1", self)
         self.act_fit_actual.setObjectName("review_action_one_to_one")
-        self.act_fit_actual.setShortcut(QKeySequence("Shift+F"))
         self.act_fit_actual.setShortcutContext(Qt.WindowShortcut)
 
         self.act_review = QAction("Review mode", self)
         self.act_review.setObjectName("review_action_review")
-        self.act_review.setShortcut(QKeySequence("Shift+R"))
         self.act_review.setShortcutContext(Qt.WindowShortcut)
 
-        self.act_contour = QAction("C\u0332ontours", self)
+        self.act_contour = QAction("Contours", self)
         self.act_contour.setObjectName("review_action_contour")
-        self.act_contour.setShortcut(QKeySequence("N"))
         self.act_contour.setShortcutContext(Qt.WindowShortcut)
 
-        self.act_recalculate = QAction("R\u0332ecalculate", self)
+        self.act_recalculate = QAction("Recalculate", self)
         self.act_recalculate.setObjectName("review_action_recalculate")
-        self.act_recalculate.setShortcut(QKeySequence("R"))
         self.act_recalculate.setShortcutContext(Qt.WindowShortcut)
 
         self.act_undo = QAction("Undo", self)
         self.act_undo.setObjectName("review_action_undo")
-        self.act_undo.setShortcut(QKeySequence("Ctrl+Z"))
         self.act_undo.setShortcutContext(Qt.WindowShortcut)
 
         for action in (
@@ -372,12 +372,6 @@ class ReviewEditor(QWidget):
             self.cmb_channel.setItemData(
                 row, ch_tooltips.get(scope, label), Qt.ToolTipRole
             )
-        self.cmb_channel.setToolTip(
-            " | ".join(
-                f"{key} · {ch_labels.get(ch, ch)}"
-                for key, ch in self._channel_keys()
-            )
-        )
         display_bar.addWidget(self.cmb_channel)
         display_bar.addStretch(1)
         root.addLayout(display_bar)
@@ -386,16 +380,9 @@ class ReviewEditor(QWidget):
         review_bar.setContentsMargins(4, 0, 4, 3)
         review_bar.setSpacing(6)
 
-        self.btn_recalculate = self._make_button(
-            "R\u0332ecalculate",
-            "review_recalculate",
-            tooltip="Recalculate associations/statistics for the current field (R)",
-        )
-        self.btn_undo = self._make_button(
-            "Undo (Ctrl+Z)",
-            "review_undo",
-            tooltip="Undoes the last change in this field (Ctrl+Z)",
-        )
+        # Texts and tooltips that name a key are set by apply_keys().
+        self.btn_recalculate = self._make_button("Recalculate", "review_recalculate")
+        self.btn_undo = self._make_button("Undo", "review_undo")
         self.btn_auto = self._make_button(
             "Auto recalculate",
             "review_auto",
@@ -412,11 +399,7 @@ class ReviewEditor(QWidget):
         review_bar.addStretch(1)
 
         self.btn_links = self._make_button(
-            "L\u0332inks",
-            "review_links",
-            checkable=True,
-            checked=True,
-            tooltip="Show or hide association links (L)",
+            "Links", "review_links", checkable=True, checked=True
         )
         self.btn_mask = self._make_button(
             "Segmented border",
@@ -425,10 +408,8 @@ class ReviewEditor(QWidget):
             checked=False,
             tooltip="Show or hide exact segmented host border",
         )
-        self.btn_fit = self._make_button("F\u0332it", "review_fit", tooltip="Fit view (F)")
-        self.btn_one_to_one = self._make_button(
-            "1:1", "review_one_to_one", tooltip="Actual size 1:1 (Shift+F)"
-        )
+        self.btn_fit = self._make_button("Fit", "review_fit")
+        self.btn_one_to_one = self._make_button("1:1", "review_one_to_one")
         self.btn_inspector = self._make_button(
             "Inspector",
             "review_inspector_toggle",
@@ -446,7 +427,6 @@ class ReviewEditor(QWidget):
             review_bar.addWidget(btn)
         self.act_links = QAction(self)
         self.act_links.setObjectName("review_action_links")
-        self.act_links.setShortcut(QKeySequence("L"))
         self.act_links.setShortcutContext(Qt.WindowShortcut)
         self.act_links.triggered.connect(
             lambda: self.btn_links.toggle() if self.btn_links.isEnabled() else None
@@ -485,7 +465,7 @@ class ReviewEditor(QWidget):
         splitter.setStretchFactor(1, 1)
         root.addWidget(splitter, 1)
 
-        self.hint_label = QLabel(self._ui.hint_text, self.canvas.viewport())
+        self.hint_label = QLabel(self.canvas.viewport())
         self.hint_label.setObjectName("review_hint")
         self.hint_label.setTextFormat(Qt.RichText)
         self.hint_label.setAlignment(Qt.AlignHCenter | Qt.AlignVCenter)
@@ -760,40 +740,93 @@ class ReviewEditor(QWidget):
         self.btn_mask.toggled.connect(self.canvas.set_show_exact_boundary)
         self.cmb_channel.currentIndexChanged.connect(self._on_channel_index_changed)
 
-        ch_labels = self._channel_labels()
-        for key, channel in self._channel_keys():
-            action = QAction(f"{ch_labels.get(channel, channel)} ({key})", self)
-            action.setShortcut(QKeySequence(key))
+        self._channel_actions: list[QAction] = []
+        for _key, channel in self._channel_keys():
+            action = QAction(self)
             action.setShortcutContext(Qt.WindowShortcut)
             action.triggered.connect(
                 lambda _checked=False, value=channel: self._select_channel_scope(value)
             )
             self.addAction(action)
+            self._channel_actions.append(action)
 
-        shortcuts: list[tuple[str, str]] = []
-        for class_id, style in self._ui.classes.items():
-            if style.add_shortcut:
-                shortcuts.append((style.add_shortcut, f"tool:add_{class_id}"))
+        shortcuts: list[tuple[str, str]] = [
+            (f"add_target_{i}", f"tool:add_{class_id}")
+            for i, class_id in enumerate(self._ui.classes, 1)
+            if f"add_target_{i}" in KEYS
+        ]
         shortcuts.extend(
             [
-                ("A", "tool:assign"),
-                ("Shift+A", "unassign"),
-                ("E", "exclude"),
-                ("D", "discard"),
-                ("K", "lock"),
-                ("Delete", "delete"),
-                ("S", "split_cluster"),
-                ("Shift+S", "merge_clusters"),
+                ("assign", "tool:assign"),
+                ("unassign", "unassign"),
+                ("exclude", "exclude"),
+                ("discard", "discard"),
+                ("lock", "lock"),
+                ("delete", "delete"),
+                ("split_cluster", "split_cluster"),
+                ("merge_clusters", "merge_clusters"),
             ]
         )
-        for key, command in shortcuts:
+        self._key_actions: list[tuple[QAction, str]] = [
+            (self.act_fit, "fit"),
+            (self.act_fit_actual, "one_to_one"),
+            (self.act_review, "review"),
+            (self.act_contour, "nuclei"),
+            (self.act_recalculate, "recalculate"),
+            (self.act_undo, "undo"),
+            (self.act_links, "links"),
+        ]
+        for action_id, command in shortcuts:
             action = QAction(self)
-            action.setShortcut(QKeySequence(key))
+            self._key_actions.append((action, action_id))
             action.setShortcutContext(Qt.WindowShortcut)
             action.triggered.connect(
                 lambda _checked=False, cmd=command: self._dispatch(cmd)
             )
             self.addAction(action)
+        self.apply_keys()
+
+    def apply_keys(self) -> None:
+        """Show and bind the current keys of :mod:`.keymap`."""
+        for action, action_id in self._key_actions:
+            action.setShortcuts(sequences(action_id))
+        ch_labels = self._channel_labels()
+        channel_tips = []
+        for i, (action, (key, channel)) in enumerate(
+            zip(self._channel_actions, self._channel_keys()), 1
+        ):
+            label = ch_labels.get(channel, channel)
+            rebindable = f"view_{i}" in KEYS
+            action.setShortcuts(
+                sequences(f"view_{i}") if rebindable else [QKeySequence(key)]
+            )
+            action.setText(f"{label} ({key})" if key else label)
+            channel_tips.append(f"{key} · {label}" if key else label)
+        self.cmb_channel.setToolTip(" | ".join(channel_tips))
+
+        self.act_fit.setText(mnemonic("Fit view", "fit"))
+        self.act_recalculate.setText(mnemonic("Recalculate", "recalculate"))
+        self.btn_recalculate.setText(mnemonic("Recalculate", "recalculate"))
+        self.btn_links.setText(mnemonic("Links", "links"))
+        self.btn_fit.setText(mnemonic("Fit", "fit"))
+        self.btn_undo.setText(with_key("Undo", "undo"))
+        for button, tip, action_id in (
+            (
+                self.btn_recalculate,
+                "Recalculate associations/statistics for the current field",
+                "recalculate",
+            ),
+            (self.btn_undo, "Undoes the last change in this field", "undo"),
+            (self.btn_links, "Show or hide association links", "links"),
+            (self.btn_fit, "Fit view", "fit"),
+            (self.btn_one_to_one, "Actual size 1:1", "one_to_one"),
+        ):
+            button.setToolTip(with_key(tip, action_id))
+        self.hint_label.setText(
+            self._ui.hint_text.format_map({a: k or "—" for a, k in KEYS.items()})
+        )
+        self._reposition_hint()
+        self._sync_selection_label(force=True)
 
     def _on_gesture_finished(self) -> None:
         self._sync_selection_label()
@@ -1094,6 +1127,10 @@ class ReviewEditor(QWidget):
         index = self.current_index
         host_scope = self._host_scope()
         config = self._field_config(result)
+        self.canvas.nucleus_area_limits = (
+            getattr(config, "nuclei_min_area", 0),
+            getattr(config, "nuclei_max_area", math.inf),
+        )
         review = self._host_review.get(index)
         if (
             labels is not None
@@ -1196,7 +1233,7 @@ class ReviewEditor(QWidget):
         self.canvas.fit_to_window()
         self._save_field_view()
         self.canvas.setFocus(Qt.OtherFocusReason)
-        self.status.showMessage("Fit view (F)")
+        self.status.showMessage(with_key("Fit view", "fit"))
 
     def one_to_one(self) -> None:
         viewport_center = self.canvas.viewport().rect().center()
@@ -1205,7 +1242,7 @@ class ReviewEditor(QWidget):
         self.canvas.centerOn(scene_center)
         self._save_field_view()
         self.canvas.setFocus(Qt.OtherFocusReason)
-        self.status.showMessage("Actual size 1:1 (Shift+F)")
+        self.status.showMessage(with_key("Actual size 1:1", "one_to_one"))
 
     def _on_recalculate_clicked(self) -> None:
         self.recalculate()
@@ -1220,7 +1257,7 @@ class ReviewEditor(QWidget):
         if not self._auto_enabled:
             self._auto_timer.stop()
             self.status.showMessage(
-                "Auto recalc OFF — use R/Recalc for deterministic manual comparison"
+                f"Auto recalc OFF — use {KEYS['recalculate']}/Recalc for deterministic manual comparison"
             )
         else:
             self.status.showMessage("Auto recalc ON — after every edit")
@@ -1234,6 +1271,16 @@ class ReviewEditor(QWidget):
         if self._field_excluded and command != "tool:review":
             self.status.showMessage("Foto excluida; restáurala para editar.")
             return
+        group_command = command.removeprefix("tool:")
+        if (
+            group_command in _GROUP_KEY_COMMANDS
+            and payload is None
+            and self.canvas.lasso_selection
+            and not self.canvas.annotations_hidden
+        ):
+            if not self.canvas.run_group_command(group_command):
+                self.status.showMessage("Action unavailable for a group selection.")
+            return
         if command.startswith("tool:"):
             self._set_tool(command.removeprefix("tool:"))
             return
@@ -1241,7 +1288,9 @@ class ReviewEditor(QWidget):
         if result is None:
             return
         if self.canvas.annotations_hidden:
-            self.status.showMessage("Press V to show the marks again before editing.")
+            self.status.showMessage(
+                f"Press {KEYS['marks']} to show the marks again before editing."
+            )
             return
         if self.canvas.has_gesture and payload is None:
             self.status.showMessage("Finish or cancel the current gesture first.")
@@ -1313,7 +1362,9 @@ class ReviewEditor(QWidget):
         if result is None:
             return
         if self.canvas.annotations_hidden:
-            self.status.showMessage("Press V to show the marks again before editing.")
+            self.status.showMessage(
+                f"Press {KEYS['marks']} to show the marks again before editing."
+            )
             return
         if self.canvas.has_gesture and payload is None:
             self.status.showMessage("Finish or cancel the current gesture first.")
@@ -1709,7 +1760,7 @@ class ReviewEditor(QWidget):
         group_hint = ""
         if lasso:
             group_summary = f"group: {lasso_count}"
-            group_hint = "Right-click group actions · Esc clears"
+            group_hint = f"Right-click group actions · {KEYS['cancel']} clears"
         result = self.current_result()
         if selection is None or result is None or lasso:
             text = f"{lasso_count}\n{group_hint}" if lasso else "No selection"
@@ -1812,6 +1863,9 @@ class ReviewEditor(QWidget):
                 tool, hint = _tool_pair(self._ui.armed_labels.get(armed), armed)
             else:
                 tool, hint = _tool_pair(self._ui.tool_labels.get(self._tool), self._tool)
+            key_text = shortcut_for(armed or self._tool, self._ui.classes)
+            if key_text:
+                tool = f"{tool} ({key_text})"
             if group_hint:
                 hint = group_hint
             target_text = (

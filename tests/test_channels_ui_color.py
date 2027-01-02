@@ -19,7 +19,7 @@ from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 from biocounter.profiles.tcruzi.review import ReviewSettings
 from biocounter.profiles.tcruzi.ui import (
     PROVENANCE_TEXT,
-    TCRUZI_CHANNEL_KEYS,
+    TCRUZI_CHANNEL_ORDER,
     TCRUZI_CHANNEL_LABELS,
     TCRUZI_CHANNEL_ROLES,
     TCRUZI_CHANNEL_TOOLTIPS,
@@ -29,11 +29,7 @@ from biocounter.review.export import _load_base_rgb
 
 
 def test_tcruzi_channel_views_and_metadata_are_spec_derived() -> None:
-    assert TCRUZI_CHANNEL_KEYS == (
-        ("1", "ch1"),
-        ("2", "ch2"),
-        ("3", "combined"),
-    )
+    assert TCRUZI_CHANNEL_ORDER == ("ch1", "ch2", "combined")
     assert dict(TCRUZI_CHANNEL_LABELS) == {
         "ch1": "Nuclei (CH1)",
         "ch2": "Parasites (CH2)",
@@ -44,7 +40,7 @@ def test_tcruzi_channel_views_and_metadata_are_spec_derived() -> None:
         "ch2": "target",
         "combined": "combined",
     }
-    assert UI_METADATA.channel_keys == TCRUZI_CHANNEL_KEYS
+    assert UI_METADATA.channel_order == TCRUZI_CHANNEL_ORDER
     assert UI_METADATA.channel_labels == TCRUZI_CHANNEL_LABELS
     assert UI_METADATA.channel_roles == TCRUZI_CHANNEL_ROLES
     assert UI_METADATA.channel_tooltips == TCRUZI_CHANNEL_TOOLTIPS
@@ -60,7 +56,7 @@ def test_tcruzi_channel_views_and_metadata_are_spec_derived() -> None:
         ReviewSettings(85, 0.22, 1.8, 6.0, 3.8).channel_label
         == "Nuclei (CH1)"
     )
-    assert len(UI_METADATA.channel_keys) == 3
+    assert len(UI_METADATA.channel_order) == 3
 
 
 def test_config_groups_are_derived_while_parameter_keys_stay_stable() -> None:

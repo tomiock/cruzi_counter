@@ -249,26 +249,6 @@ RADIAL_RING_SLOTS: MappingProxyType[str, int] = MappingProxyType(
     }
 )
 
-RADIAL_HOVER_SHORTCUTS: MappingProxyType[str, str] = MappingProxyType(
-    {
-        "fit": "F",
-        "contour": "N",
-        "draw_nucleus": "N",
-        "exclude": "E",
-        "discard": "D",
-        "lock": "K",
-        "assign": "A",
-        "unassign": "Shift+A",
-        "split_cluster": "S",
-        "merge_clusters": "Shift+S",
-        "delete": "Del",
-        "add_amastigote": "4",
-        "add_trypomastigote": "5",
-        "reclassify_amastigote": "4",
-        "reclassify_trypomastigote": "5",
-    }
-)
-
 TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
     {
         "amastigote": UiClassStyle(
@@ -278,8 +258,6 @@ TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
             color=AMASTIGOTE_COLOR,
             hit_radius=PARASITE_HIT_RADII["amastigote"],
             glyph=RADIAL_GLYPHS["amastigote"],
-            add_shortcut="4",
-            add_label="Mark amastigote (4)",
             add_hint="Click empty to add; click another kind to replace it.",
             ring_slot=RADIAL_RING_SLOTS["amastigote"],
         ),
@@ -290,8 +268,6 @@ TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
             color=TRYPOMASTIGOTE_COLOR,
             hit_radius=PARASITE_HIT_RADII["trypomastigote"],
             glyph=RADIAL_GLYPHS["trypomastigote"],
-            add_shortcut="5",
-            add_label="Mark trypomastigote (5)",
             add_hint="Click empty to add; click another kind to replace it.",
             ring_slot=RADIAL_RING_SLOTS["trypomastigote"],
         ),
@@ -300,17 +276,17 @@ TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
 
 TCRUZI_TOOL_LABELS: MappingProxyType[str, UiToolLabel] = MappingProxyType(
     {
-        "review": UiToolLabel("Review (Shift+R)", ""),
+        "review": UiToolLabel("Review", ""),
         "edit": UiToolLabel(
-            "Nuclei (N)",
-            "Click inside: edit; outside: draw. Click an edge: insert vertex. Drag to merge.",
+            "Nuclei",
+            "Click a nucleus to edit it. Press empty space and drag to size a new one. Click an edge: insert vertex. Drag to merge.",
         ),
         "add_amastigote": UiToolLabel(
-            "Mark amastigote (4)",
+            "Mark amastigote",
             "Click empty to add; click another kind to replace it.",
         ),
         "add_trypomastigote": UiToolLabel(
-            "Mark trypomastigote (5)",
+            "Mark trypomastigote",
             "Click empty to add; click another kind to replace it.",
         ),
         "draw_territory": UiToolLabel(
@@ -321,17 +297,17 @@ TCRUZI_TOOL_LABELS: MappingProxyType[str, UiToolLabel] = MappingProxyType(
             "Move parasite",
             "Click the new center of the selected parasite.",
         ),
-        "assign": UiToolLabel("Assign amastigote (A)", "Click the target nucleus."),
+        "assign": UiToolLabel("Assign amastigote", "Click the target nucleus."),
     }
 )
 
 TCRUZI_ARMED_LABELS: MappingProxyType[str, UiToolLabel] = MappingProxyType(
     {
-        "exclude": UiToolLabel("Exclude (E)", "Click a nucleus to exclude or restore it."),
-        "discard": UiToolLabel("Discard / restore (D)", "Click a mark to discard or restore it."),
-        "lock": UiToolLabel("Lock / unlock (K)", "Click a mark to lock or unlock it."),
-        "unassign": UiToolLabel("Unassign (Shift+A)", "Click an amastigote to unassign it."),
-        "delete": UiToolLabel("Delete added mark (Del)", "Click a mark you added to delete it."),
+        "exclude": UiToolLabel("Exclude", "Click a nucleus to exclude or restore it."),
+        "discard": UiToolLabel("Discard / restore", "Click a mark to discard or restore it."),
+        "lock": UiToolLabel("Lock / unlock", "Click a mark to lock or unlock it."),
+        "unassign": UiToolLabel("Unassign", "Click an amastigote to unassign it."),
+        "delete": UiToolLabel("Delete added mark", "Click a mark you added to delete it."),
     }
 )
 
@@ -339,10 +315,10 @@ _HOST_CHANNEL = next(spec for spec in CHANNELS if spec.role == "host")
 _TARGET_CHANNEL = next(spec for spec in CHANNELS if spec.role == "target")
 _COMBINED_SCOPE = "combined"
 
-TCRUZI_CHANNEL_KEYS: tuple[tuple[str, str], ...] = (
-    ("1", _HOST_CHANNEL.id),
-    ("2", _TARGET_CHANNEL.id),
-    ("3", _COMBINED_SCOPE),
+TCRUZI_CHANNEL_ORDER: tuple[str, ...] = (
+    _HOST_CHANNEL.id,
+    _TARGET_CHANNEL.id,
+    _COMBINED_SCOPE,
 )
 TCRUZI_CHANNEL_LABELS: MappingProxyType[str, str] = MappingProxyType(
     {
@@ -460,8 +436,8 @@ PROVENANCE_TEXT = (
 )
 HINT_TEXT = (
     "<b>Right-click</b> actions (stays armed) · <b>Left-click</b> applies · "
-    "<b>Esc</b> Review · <b>Wheel</b> zoom · <b>Space+drag</b> pan · <b>V</b> marks · "
-    "<b>Shift+drag</b> lasso"
+    "<b>{cancel}</b> Review · <b>Wheel</b> zoom · <b>{pan}+drag</b> pan · "
+    "<b>{marks}</b> marks · <b>Shift+drag</b> lasso"
 )
 
 
@@ -523,12 +499,11 @@ UI_METADATA = UiMetadata(
         glyphs=RADIAL_GLYPHS,
         badges=RADIAL_BADGES,
         ring_slots=RADIAL_RING_SLOTS,
-        hover_shortcuts=RADIAL_HOVER_SHORTCUTS,
     ),
     tool_labels=TCRUZI_TOOL_LABELS,
     armed_labels=TCRUZI_ARMED_LABELS,
     channel_labels=TCRUZI_CHANNEL_LABELS,
-    channel_keys=TCRUZI_CHANNEL_KEYS,
+    channel_order=TCRUZI_CHANNEL_ORDER,
     channel_roles=TCRUZI_CHANNEL_ROLES,
     channel_tooltips=TCRUZI_CHANNEL_TOOLTIPS,
     host_label="Nucleus",

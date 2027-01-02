@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 import math
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Iterable, Mapping, Sequence
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import (
@@ -19,6 +19,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QLabel, QPushButton, QToolTip, QWidget
 
 from ..review.api import UiMetadata, UiRadialSpec
+from .keymap import shortcut_for
 
 Action = tuple[str, str, Callable[[], None]]
 
@@ -133,13 +134,13 @@ def _ring_slot(name: str, ring_slots: Mapping[str, int]) -> int:
     return ring_slots[command]
 
 
-def _hover_markup(button: QPushButton, hover_shortcuts: Mapping[str, str]) -> str:
+def _hover_markup(button: QPushButton, class_ids: Iterable[str]) -> str:
     text = str(button.property("label") or button.toolTip() or button.accessibleName() or "")
     if not text:
         return ""
     name = button.objectName()
     prefix = "review_radial_"
-    key = hover_shortcuts.get(name.removeprefix(prefix)) if name.startswith(prefix) else None
+    key = shortcut_for(name.removeprefix(prefix), class_ids) if name.startswith(prefix) else None
     if key is None:
         return html.escape(text)
     index = text.lower().find(key.lower())
@@ -366,7 +367,7 @@ class RadialMenu(QWidget):
         container = label.parentWidget() if label is not None else None
         if label is None or container is None:
             return
-        text = _hover_markup(button, self._radial.hover_shortcuts)
+        text = _hover_markup(button, self._ui_metadata.classes)
         if not text:
             self._hide_hover_label()
             return

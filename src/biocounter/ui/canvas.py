@@ -51,6 +51,7 @@ from .channels import (
     scope_is_combined,
     scope_is_host,
 )
+from .keymap import action_for, is_key
 from .radial import RadialMenu, _make_icon
 
 _DRAG_THRESHOLD_PX = 4.0
@@ -72,11 +73,17 @@ _RIGHT_SHIFT_SCAN = 0x36
 _EDGE_MIDDLE_MIN = 0.25
 _EDGE_MIDDLE_MAX = 0.75
 
-_DRAW_TOOLS = ("draw_nucleus", "draw_territory")
 _ARMED_COMMANDS = ("exclude", "discard", "lock", "unassign", "delete")
-_DRAFT_COMMIT = {"edit": "draw_nucleus", "draw_territory": "draw_territory"}
 _MIN_ZOOM = 1.0 / 64.0
 _MAX_ZOOM = 64.0
+# One-gesture nucleus: polygon sides, radius limits (image px) and the pointer
+# travel (view px) below which a press is a click that takes the typical size.
+_NUCLEUS_SIDES = 10
+_NUCLEUS_AREA_PER_R2 = _NUCLEUS_SIDES / 2 * math.sin(math.tau / _NUCLEUS_SIDES)
+_NUCLEUS_MIN_RADIUS = 8.0
+_NUCLEUS_MAX_RADIUS = 140.0
+_NUCLEUS_CLICK_PX = 6.0
+_NUCLEUS_DEFAULT_RADIUS = 23.0
 
 def _circle_contour(cx: float, cy: float, radius: float) -> list[tuple[float, float]]:
     r = max(float(radius), 1.0)
@@ -374,6 +381,16 @@ class _ReusingScene:
 
 
 @dataclass
+class _GrowState:
+    """A nucleus being sized from its center."""
+
+    center: tuple[float, float]
+    origin_view_pos: QPointF
+    radius: float = 0.0
+    dragged: bool = False
+
+
+@dataclass
 class _DragState:
     nucleus_id: int
     vertex_index: int
@@ -529,6 +546,9 @@ class ContourCanvas(QGraphicsView):
 
         self._draft_points: list[tuple[float, float]] = []
         self._draft_tool: Optional[str] = None
+        self._grow: Optional[_GrowState] = None
+        # Profile area limits (px) a drawn nucleus must respect.
+        self.nucleus_area_limits: tuple[float, float] = (0.0, math.inf)
         self._assign_parasite_id: Optional[int] = None
 
         self._excluded_nuclei: set[int] = set()
@@ -681,6 +701,7 @@ class ContourCanvas(QGraphicsView):
             or self._panning
             or self._radial is not None
             or bool(self._draft_points)
+            or self._grow is not None
             or self._v_hold_active
             or self._lasso_points is not None
             or bool(self._lasso_host_targets)
@@ -969,6 +990,9 @@ class ContourCanvas(QGraphicsView):
         if self._draft_points or self._draft_tool is not None:
             self._draft_points = []
             self._draft_tool = None
+            redraw = True
+        if self._grow is not None:
+            self._grow = None
             redraw = True
         if redraw:
             self._clear_preview()
@@ -1788,11 +1812,111 @@ class ContourCanvas(QGraphicsView):
             0.0 <= p.x() < self._img_w and 0.0 <= p.y() < self._img_h
         )
 
-    def _seed_draft_at(self, scene_pt: QPointF, tool: str) -> None:
-        """Start a draft at a captured scene point if the tool was just armed."""
-        if self._tool != tool or self._draft_points or self._draft_tool is not None:
+    def _typical_nucleus_radius(self) -> float:
+        radii = [
+            math.sqrt(cv2.contourArea(np.float32(pts)) / math.pi)
+            for nid, pts in self._display_contours.items()
+            if nid not in self._discarded_nuclei and len(pts) >= 3
+        ]
+        return float(np.median(radii)) if radii else _NUCLEUS_DEFAULT_RADIUS
+
+    def _nucleus_radius_limits(self) -> tuple[float, float]:
+        """Radii whose decagon fits the area limits, with 1 px of raster slack."""
+        low, high = self.nucleus_area_limits
+        return (
+            max(_NUCLEUS_MIN_RADIUS, math.sqrt(low / _NUCLEUS_AREA_PER_R2) + 1.0),
+            min(_NUCLEUS_MAX_RADIUS, math.sqrt(high / _NUCLEUS_AREA_PER_R2) - 1.0),
+        )
+
+    def _nucleus_polygon(
+        self, center: tuple[float, float], radius: float
+    ) -> list[tuple[float, float]]:
+        """Decagon around ``center``, trimmed to the image and other nuclei.
+
+        Empty when no usable free area is left.
+        """
+        cx, cy = center
+        step = math.tau / _NUCLEUS_SIDES
+        pts = [
+            (cx + radius * math.cos(i * step), cy + radius * math.sin(i * step))
+            for i in range(_NUCLEUS_SIDES)
+        ]
+        x0, y0 = max(0, int(cx - radius)), max(0, int(cy - radius))
+        x1 = min(self._img_w, int(cx + radius) + 2)
+        y1 = min(self._img_h, int(cy + radius) + 2)
+        offset = np.array((x0, y0), dtype=np.float64)
+
+        def local(points) -> list[np.ndarray]:
+            return [np.rint(np.asarray(points) - offset).astype(np.int32)]
+
+        mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
+        cv2.fillPoly(mask, local(pts), 1)
+        drawn = cv2.countNonZero(mask)
+        for nid, other in self._display_contours.items():
+            if nid not in self._discarded_nuclei and len(other) >= 3:
+                cv2.fillPoly(mask, local(other), 0)
+        if cv2.countNonZero(mask) == drawn and all(
+            0.0 <= x <= self._img_w - 1 and 0.0 <= y <= self._img_h - 1
+            for x, y in pts
+        ):
+            return pts
+        found, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        try:
+            # ValueError: nothing free (empty max) or a degenerate sliver.
+            free = compact_polygon(
+                max(found, key=cv2.contourArea), max_vertices=_NUCLEUS_SIDES
+            )
+        except ValueError:
+            return []
+        return [(float(x) + x0, float(y) + y0) for x, y in free.reshape(-1, 2)]
+
+    def _begin_nucleus(self, view_pos: QPointF) -> None:
+        scene_pt = self._scene_pos(view_pos)
+        if self._scene_in_image(scene_pt):
+            self._grow = _GrowState(
+                self._clamp_to_image(scene_pt.x(), scene_pt.y()), QPointF(view_pos)
+            )
+
+    def _update_nucleus(self, view_pos: QPointF) -> None:
+        grow = self._grow
+        if grow is None:
             return
-        self._add_draft_vertex(self._to_view(scene_pt.x(), scene_pt.y()))
+        scene_pt = self._scene_pos(view_pos)
+        grow.radius = min(
+            self._nucleus_radius_limits()[1],
+            math.hypot(scene_pt.x() - grow.center[0], scene_pt.y() - grow.center[1]),
+        )
+        travel = view_pos - grow.origin_view_pos
+        grow.dragged = grow.dragged or (
+            math.hypot(travel.x(), travel.y()) >= _NUCLEUS_CLICK_PX
+        )
+        pts = (
+            self._nucleus_polygon(grow.center, grow.radius)
+            if grow.radius >= 1.0
+            else []
+        )
+        if pts:
+            self._update_preview(pts)
+        else:
+            self._clear_preview()
+
+    def _finish_nucleus(self, view_pos: QPointF) -> None:
+        self._update_nucleus(view_pos)
+        grow, self._grow = self._grow, None
+        if grow is None:
+            return
+        self._clear_preview()
+        low, high = self._nucleus_radius_limits()
+        radius = grow.radius if grow.dragged else self._typical_nucleus_radius()
+        radius = min(max(radius, low), high)
+        before = set(self._display_contours)
+        self.command_requested.emit(
+            "draw_nucleus", self._nucleus_polygon(grow.center, radius)
+        )
+        created = set(self._display_contours) - before
+        if created:
+            self._set_selection(("nucleus", max(created)))
+        self.gesture_finished.emit()
 
     def _clamp_to_image(self, x: float, y: float) -> tuple[float, float]:
         max_x = max(0.0, float(self._img_w - 1))
@@ -2670,6 +2794,27 @@ class ContourCanvas(QGraphicsView):
         # Miss or ineligible host: keep the group and keep asking for a host.
         self._update_cursor(view_pos)
 
+    def run_group_command(self, command: str) -> bool:
+        """Run a keyboard command on the lasso group, as its group radial would."""
+        targets = self._lasso_selection
+        applicable = {
+            "assign": self._group_assign_applicable,
+            "unassign": self._group_unassign_applicable,
+            "delete": self._group_delete_applicable,
+            "exclude": lambda group: self._group_exclude_state(group) is not None,
+            "discard": lambda group: self._group_discard_state(group) is not None,
+            "lock": lambda group: self._group_lock_spec(group) is not None,
+        }.get(command)
+        if applicable is None or not applicable(targets):
+            return False
+        self._on_radial_dismiss()
+        if command == "assign":
+            self._arm_group_host_pick()
+        else:
+            self._lasso_host_targets = ()
+            self.batch_command_requested.emit(command, targets, None)
+        return True
+
     def _open_group_radial(self, view_pos: QPointF) -> None:
         targets = tuple(self._lasso_selection)
         polygon = self._lasso_polygon
@@ -2958,13 +3103,16 @@ class ContourCanvas(QGraphicsView):
             self._open_mixed_chooser(view_pos, target_list, for_actions=True)
             return
 
-        def emit_tool(tool: str, seed: bool = False) -> None:
+        def emit_tool(tool: str) -> None:
             if target != self._selection:
                 self._set_selection(target)
             self.command_requested.emit(f"tool:{tool}", None)
-            if seed and self._scene_in_image(origin):
-                self._seed_draft_at(origin, tool)
             self._update_cursor()
+
+        def draw_nucleus() -> None:
+            emit_tool("edit")
+            if self._tool == "edit" and not self._draft_points:
+                self._begin_nucleus(self._to_view(origin.x(), origin.y()))
 
         def arm_review_command(command: str) -> None:
             if target != self._selection:
@@ -3007,7 +3155,7 @@ class ContourCanvas(QGraphicsView):
                     (
                         "review_radial_draw_nucleus",
                         "Draw nucleus here",
-                        lambda: emit_tool("edit", True),
+                        draw_nucleus,
                     )
                 )
             actions.append(("review_radial_fit", "Fit", self.fit_to_window))
@@ -3432,15 +3580,13 @@ class ContourCanvas(QGraphicsView):
     def _finalize_draft(self) -> bool:
         if not self._draft_points:
             return False
-        tool = self._draft_tool or self._tool
-        command = _DRAFT_COMMIT.get(tool, tool)
         pts = [(float(x), float(y)) for x, y in self._draft_points]
-        if command not in _DRAW_TOOLS or len(pts) < 3 or not self._valid_polygon(pts):
+        if len(pts) < 3 or not self._valid_polygon(pts):
             return False
         self._draft_points = []
         self._draft_tool = None
         self._clear_preview()
-        self.command_requested.emit(command, pts)
+        self.command_requested.emit("draw_territory", pts)
         self.gesture_finished.emit()
         return True
 
@@ -3900,6 +4046,7 @@ class ContourCanvas(QGraphicsView):
         self.centerOn(target_center)
         if self._draft_points:
             self._update_draft_preview(pos)
+        self._update_nucleus(pos)
         self._update_cursor(pos)
         event.accept()
 
@@ -3914,6 +4061,13 @@ class ContourCanvas(QGraphicsView):
 
         if self._v_hold_active:
             # The lens hold owns the pointer for its whole duration.
+            event.accept()
+            return
+
+        if self._grow is not None:
+            # The pointer belongs to the nucleus being sized.
+            if btn == Qt.RightButton:
+                self.cancel_gesture()
             event.accept()
             return
 
@@ -4101,12 +4255,6 @@ class ContourCanvas(QGraphicsView):
             self._add_draft_vertex(pos)
             self._update_cursor(pos)
             return
-        if tool in _DRAW_TOOLS:
-            if not self._scope_allows("nucleus"):
-                return
-            self._add_draft_vertex(pos)
-            self._update_cursor(pos)
-            return
         if tool in self._add_tools:
             if not self._scope_allows("parasite"):
                 return
@@ -4184,8 +4332,8 @@ class ContourCanvas(QGraphicsView):
                 self._update_cursor(pos)
                 return
             # Unified nucleus gesture: existing nucleus -> edit/select, free image
-            # -> new polygon draft. Existing regions always win over parasites and
-            # never fall through to a new polygon (even locked/discarded ones).
+            # -> size a new one. Existing regions always win over parasites and
+            # never fall through to a new nucleus (even locked/discarded ones).
             if (
                 self._selected_editable_nucleus() is not None
                 and self._handle_edit_press(pos)
@@ -4207,9 +4355,9 @@ class ContourCanvas(QGraphicsView):
                 self._update_cursor(pos)
                 return
             scene_pt = self._scene_pos(pos)
-            if 0.0 <= scene_pt.x() < self._img_w and 0.0 <= scene_pt.y() < self._img_h:
+            if self._scene_in_image(scene_pt):
                 self._set_selection(None)
-                self._add_draft_vertex(pos)
+                self._begin_nucleus(pos)
                 self._update_cursor(pos)
                 return
             self._set_selection(None)
@@ -4233,6 +4381,11 @@ class ContourCanvas(QGraphicsView):
         if self._v_down:
             self._update_v_pointer(pos)
         if self._v_hold_active:
+            event.accept()
+            return
+        if self._grow is not None:
+            self._set_hover_tooltip("")
+            self._update_nucleus(pos)
             event.accept()
             return
         if self._panning:
@@ -4300,6 +4453,10 @@ class ContourCanvas(QGraphicsView):
         pos = QPointF(event.position())
         self._last_view_pos = pos
         btn = event.button()
+        if self._grow is not None and btn == Qt.LeftButton:
+            self._finish_nucleus(pos)
+            event.accept()
+            return
         if btn == Qt.RightButton and self._radial_mark_start is not None:
             self._finish_radial_mark(pos)
             event.accept()
@@ -4338,7 +4495,11 @@ class ContourCanvas(QGraphicsView):
             self._update_cursor(self._last_view_pos)
             event.accept()
             return
-        if key == Qt.Key_Escape:
+        command = action_for(
+            event,
+            ("cancel", "close_contour", "pan", "marks", "insert_vertex", "remove_vertex"),
+        )
+        if command == "cancel":
             if self._lasso_points is not None:
                 self._cancel_lasso_gesture()
                 event.accept()
@@ -4373,37 +4534,30 @@ class ContourCanvas(QGraphicsView):
                 return
             super().keyPressEvent(event)
             return
-        if (
-            self._radial is not None
-            and len(self._radial_targets) > 1
-            and key in (Qt.Key_Left, Qt.Key_Right)
-            and not (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
-        ):
-            self._cycle_radial_target(-1 if key == Qt.Key_Left else 1)
+        cycle = action_for(event, ("radial_previous", "radial_next"))
+        if cycle and self._radial is not None and len(self._radial_targets) > 1:
+            self._cycle_radial_target(-1 if cycle == "radial_previous" else 1)
             event.accept()
             return
-        if key in (Qt.Key_Return, Qt.Key_Enter):
+        if command == "close_contour":
             if self._draft_points:
                 self._finalize_draft()
                 self._update_cursor()
                 event.accept()
                 return
-        if key == Qt.Key_Space and not event.isAutoRepeat():
+        if command == "pan" and not event.isAutoRepeat():
             self._space_down = True
             if not self._panning and self._drag is None:
                 self._update_cursor()
             event.accept()
             return
-        if (
-            key == Qt.Key_V
-            and not event.isAutoRepeat()
-            and not (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
-        ):
+        if command == "marks" and not event.isAutoRepeat():
             if (
                 not self._v_down
                 and not self._v_hold_active
                 and self._radial is None
                 and self._drag is None
+                and self._grow is None
                 and not self._panning
                 and self._lasso_points is None
                 and not self._lasso_host_targets
@@ -4413,21 +4567,14 @@ class ContourCanvas(QGraphicsView):
                 self._v_timer.start()
             event.accept()
             return
-        if key == Qt.Key_F and (mods & Qt.ShiftModifier) and not (
-            mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
-        ):
-            self.zoom_1to1()
+        if command == "insert_vertex" and not event.isAutoRepeat():
+            self._add_vertex_on_edge()
             event.accept()
             return
-        if not (mods & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)):
-            if key == Qt.Key_C and not event.isAutoRepeat():
-                self._add_vertex_on_edge()
-                event.accept()
-                return
-            if key == Qt.Key_X and not event.isAutoRepeat():
-                self._remove_selected_vertex()
-                event.accept()
-                return
+        if command == "remove_vertex" and not event.isAutoRepeat():
+            self._remove_selected_vertex()
+            event.accept()
+            return
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event) -> None:
@@ -4445,13 +4592,13 @@ class ContourCanvas(QGraphicsView):
             self._update_cursor(self._last_view_pos)
             event.accept()
             return
-        if key == Qt.Key_Space and not event.isAutoRepeat():
+        if is_key("pan", key) and not event.isAutoRepeat():
             self._space_down = False
             if not self._panning:
                 self._update_cursor()
             event.accept()
             return
-        if key == Qt.Key_V and not event.isAutoRepeat():
+        if is_key("marks", key) and not event.isAutoRepeat():
             if self._v_down or self._v_hold_active:
                 self._v_down = False
                 if self._v_timer.isActive():
@@ -4507,7 +4654,7 @@ class ContourCanvas(QGraphicsView):
         if (
             watched is self._radial
             and etype == QEvent.Type.KeyPress
-            and event.key() == Qt.Key_Escape
+            and event.key() == qt_key("cancel")
             and self._radial_group
         ):
             self._on_radial_dismiss()
@@ -4532,6 +4679,15 @@ class ContourCanvas(QGraphicsView):
         return super().eventFilter(watched, event)
 
     def event(self, event) -> bool:
+        if (
+            event.type() == QEvent.Type.ShortcutOverride
+            and self._radial is not None
+            and len(self._radial_targets) > 1
+            and action_for(event, ("radial_previous", "radial_next"))
+        ):
+            # Keep the arrows for the radial instead of the photo shortcuts.
+            event.accept()
+            return True
         if event.type() in (QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
             if not (self._radial is not None and self._radial_owns_focus()):
                 self.cancel_gesture()

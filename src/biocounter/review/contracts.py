@@ -79,8 +79,6 @@ class UiClassStyle:
     alpha: int = 255
     hit_radius: float = 8.0
     glyph: str = ""
-    add_shortcut: str = ""
-    add_label: str = ""
     add_hint: str = ""
     ring_slot: int = 0
 
@@ -112,12 +110,11 @@ class UiCanvasPalette:
 
 @dataclass(frozen=True)
 class UiRadialSpec:
-    """SVG glyphs, badges, slot order and shortcuts for the radial menu."""
+    """SVG glyphs, badges and slot order for the radial menu."""
 
     glyphs: Mapping[str, str] = field(default_factory=dict)
     badges: Mapping[str, str] = field(default_factory=dict)
     ring_slots: Mapping[str, int] = field(default_factory=dict)
-    hover_shortcuts: Mapping[str, str] = field(default_factory=dict)
     slots: int = 8
 
 
@@ -152,7 +149,8 @@ class UiMetadata:
     tool_labels: Mapping[str, UiToolLabel] = field(default_factory=dict)
     armed_labels: Mapping[str, UiToolLabel] = field(default_factory=dict)
     channel_labels: Mapping[str, str] = field(default_factory=dict)
-    channel_keys: tuple[tuple[str, str], ...] = ()
+    # Visual channel scopes in the order of their "view_<n>" shortcuts.
+    channel_order: tuple[str, ...] = ()
     # Maps visual channel scope name to role: "host", "target", or "combined".
     channel_roles: Mapping[str, str] = field(default_factory=dict)
     channel_tooltips: Mapping[str, str] = field(default_factory=dict)
@@ -164,6 +162,7 @@ class UiMetadata:
     sidebar_labels: Mapping[str, str] = field(default_factory=dict)
     stats_rows: tuple[UiStatRow, ...] = ()
     provenance_text: str = ""
+    # May hold "{action}" placeholders filled with the current shortcut keys.
     hint_text: str = ""
     hint_details: str = ""
     uncertain_hit_radius: float = 0.0

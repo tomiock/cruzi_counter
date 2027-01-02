@@ -15,11 +15,12 @@ from PySide6.QtCore import (
     QThread,
     QTimer,
 )
-from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QPainter, QPen, QPixmap
+from PySide6.QtGui import QAction, QBrush, QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -62,6 +63,15 @@ from ..review.api import (
     save_session,
 )
 from .editor import ReviewEditor
+from .controls_dialog import ControlsDialog
+from .keymap import (
+    bindings,
+    load_bindings,
+    save_bindings,
+    sequences,
+    set_bindings,
+    with_key,
+)
 from .workers import BatchWorker, ExcelExportWorker
 
 
@@ -142,7 +152,9 @@ class BiocounterMainWindow(QMainWindow):
         self.status_bar = QStatusBar(self)
         self.setStatusBar(self.status_bar)
 
+        load_bindings(self._settings)
         self._build_ui()
+        self._apply_keys()
         self._apply_theme(self._theme)
         self._sync_config_to_widgets()
         self._refresh_stats_panel()
@@ -222,6 +234,28 @@ class BiocounterMainWindow(QMainWindow):
     def _on_toggle_theme(self) -> None:
         self._apply_theme("light" if self._theme == "dark" else "dark")
 
+    # ------------------------------------------------------------------ keys
+
+    def _apply_keys(self) -> None:
+        for action, action_id in self._key_actions:
+            action.setShortcuts(sequences(action_id))
+        self.act_save.setToolTip(with_key("Guardar sesión", "save"))
+        self.act_save_as.setToolTip(with_key("Guardar sesión como\u2026", "save_as"))
+        self.btn_mark_reviewed_next.setText(
+            with_key("Mark Reviewed & Next", "mark_reviewed")
+        )
+
+    def _on_edit_controls(self) -> None:
+        dialog = ControlsDialog(
+            list(self._ui.classes), bindings(), self
+        )
+        if dialog.exec() != QDialog.Accepted:
+            return
+        set_bindings(dialog.bindings)
+        save_bindings(self._settings)
+        self._apply_keys()
+        self.editor.apply_keys()
+
     # ------------------------------------------------------------------ UI
 
     def _build_ui(self) -> None:
@@ -243,15 +277,11 @@ class BiocounterMainWindow(QMainWindow):
             "Guardar",
             self,
         )
-        self.act_save.setShortcut(QKeySequence("Ctrl+S"))
-        self.act_save.setToolTip("Guardar sesión (Ctrl+S)")
         self.act_save.setEnabled(False)
         self.act_save.triggered.connect(self._on_save_session)
         tb.addAction(self.act_save)
 
         self.act_save_as = QAction("Guardar como\u2026", self)
-        self.act_save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
-        self.act_save_as.setToolTip("Guardar sesión como\u2026 (Ctrl+Shift+S)")
         self.act_save_as.setEnabled(False)
         self.act_save_as.triggered.connect(self._on_save_session_as)
         tb.addAction(self.act_save_as)
@@ -259,36 +289,39 @@ class BiocounterMainWindow(QMainWindow):
         tb.addSeparator()
 
         act_export = QAction("Export Excel (.xlsx)", self)
-        act_export.setShortcut(QKeySequence("Ctrl+E"))
         act_export.triggered.connect(self._on_export_excel)
         tb.addAction(act_export)
 
         tb.addSeparator()
 
         act_prev = QAction("\u2190 Prev", self)
-        act_prev.setShortcut(QKeySequence("Left"))
         act_prev.triggered.connect(lambda: self._step_image(-1))
         tb.addAction(act_prev)
 
         act_next = QAction("Next \u2192", self)
-        act_next.setShortcut(QKeySequence("Right"))
         act_next.triggered.connect(lambda: self._step_image(1))
         tb.addAction(act_next)
 
         act_mark = QAction("Mark Reviewed & Next", self)
-        act_mark.setShortcut(QKeySequence("Ctrl+Return"))
         act_mark.triggered.connect(self._on_mark_reviewed_and_next)
         tb.addAction(act_mark)
 
-        act_mark_enter = QAction("Mark Reviewed & Next (Keypad Enter)", self)
-        act_mark_enter.setShortcut(QKeySequence("Ctrl+Enter"))
-        act_mark_enter.triggered.connect(self._on_mark_reviewed_and_next)
-        self.addAction(act_mark_enter)
+        self._key_actions = (
+            (self.act_save, "save"),
+            (self.act_save_as, "save_as"),
+            (act_export, "export"),
+            (act_prev, "previous_photo"),
+            (act_next, "next_photo"),
+            (act_mark, "mark_reviewed"),
+        )
 
         tb.addSeparator()
         self.act_theme = QAction("Light Mode", self)
         self.act_theme.triggered.connect(self._on_toggle_theme)
         tb.addAction(self.act_theme)
+        act_controls = QAction("Controls\u2026", self)
+        act_controls.triggered.connect(self._on_edit_controls)
+        tb.addAction(act_controls)
         tb.addSeparator()
         self.act_exclude_photo = QAction("Excluir foto", self)
         self.act_exclude_photo.setEnabled(False)
@@ -375,7 +408,7 @@ class BiocounterMainWindow(QMainWindow):
         self.chk_reviewed.stateChanged.connect(self._on_toggle_reviewed)
         stats_lay.addWidget(self.chk_reviewed)
 
-        self.btn_mark_reviewed_next = QPushButton("Mark Reviewed & Next (Ctrl+Enter)")
+        self.btn_mark_reviewed_next = QPushButton()
         self.btn_mark_reviewed_next.clicked.connect(self._on_mark_reviewed_and_next)
         stats_lay.addWidget(self.btn_mark_reviewed_next)
 

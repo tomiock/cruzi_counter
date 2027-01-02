@@ -213,16 +213,16 @@ def _button(win: BiocounterMainWindow, name: str) -> QPushButton:
 _TOOL_KEYS = {
     "review": (Qt.Key_R, Qt.ShiftModifier),
     "edit": (Qt.Key_N, Qt.NoModifier),
-    "add_amastigote": (Qt.Key_4, Qt.NoModifier),
-    "add_trypomastigote": (Qt.Key_5, Qt.NoModifier),
+    "add_amastigote": (Qt.Key_A, Qt.NoModifier),
+    "add_trypomastigote": (Qt.Key_T, Qt.NoModifier),
     "add_extracellular": (Qt.Key_6, Qt.NoModifier),
-    "assign": (Qt.Key_A, Qt.NoModifier),
+    "assign": (Qt.Key_G, Qt.NoModifier),
 }
 _ACTION_KEYS = {
     "exclude": (Qt.Key_E, Qt.NoModifier),
     "discard": (Qt.Key_D, Qt.NoModifier),
     "lock": (Qt.Key_K, Qt.NoModifier),
-    "unassign": (Qt.Key_A, Qt.ShiftModifier),
+    "unassign": (Qt.Key_G, Qt.ShiftModifier),
     "delete": (Qt.Key_Delete, Qt.NoModifier),
 }
 
@@ -431,17 +431,12 @@ def test_nucleus_tool_draws_closes_and_edits_contour(tmp_path: Path, qapp):
         _scene_click(canvas, existing.x, existing.y, qapp)
         assert canvas.selection == ("nucleus", 1) and not canvas.has_gesture
 
-        _scene_click(canvas, 200, 270, qapp)
-        _scene_click(canvas, 270, 270, qapp)
-        QTest.keyClick(canvas, Qt.Key_Return)
-        assert canvas.has_gesture and {n.id for n in result.nuclei} == initial_ids
-        _scene_click(canvas, 238, 300, qapp)
-        _scene_click(canvas, 238, 300, qapp, button=Qt.RightButton)
-        assert canvas.has_gesture
-        _scene_click(canvas, 270, 330, qapp)
-        _scene_click(canvas, 200, 330, qapp)
-        _scene_click(canvas, 202, 272, qapp)
-        assert not canvas.has_gesture
+        # An arbitrary quadrilateral, through the canvas command.
+        canvas.command_requested.emit(
+            "draw_nucleus",
+            [(200.0, 270.0), (270.0, 270.0), (270.0, 330.0), (200.0, 330.0)],
+        )
+        qapp.processEvents()
         assert "nuclei (n)" in _tool_target_text(win).lower()
 
         new_ids = {n.id for n in result.nuclei} - initial_ids
@@ -480,9 +475,16 @@ def test_nucleus_tool_draws_closes_and_edits_contour(tmp_path: Path, qapp):
         assert len(nucleus.contour_xy) == 3
         assert result.stats.n_cells_total == initial_cells + 1
 
-        _scene_click(canvas, 350, 260, qapp)
-        _scene_click(canvas, 390, 285, qapp)
+        QTest.mousePress(
+            canvas.viewport(), Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 350, 260)
+        )
+        QTest.mouseMove(canvas.viewport(), _view_pos(canvas, 390, 285))
+        assert canvas.has_gesture
         QTest.keyClick(canvas, Qt.Key_Escape)
+        QTest.mouseRelease(
+            canvas.viewport(), Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 390, 285)
+        )
+        qapp.processEvents()
         assert not canvas.has_gesture
         assert {n.id for n in result.nuclei} == initial_ids | {new_id}
     finally:
@@ -987,7 +989,7 @@ def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
         _tool(win, "add_amastigote", qapp)
         _scene_click(canvas, p4.x, p4.y, qapp)
         assert p4.kind == "amastigote" and not p4.flagellated and p4.assigned_cell_id is None
-        assert "mark amastigote (4)" in _tool_target_text(win).lower()
+        assert "mark amastigote (a)" in _tool_target_text(win).lower()
         assert result.stats.n_tripos == 1
         assert result.stats.n_extracellular == 1
 
@@ -1012,38 +1014,103 @@ def test_radial_actions_undo_and_rmb_cancels_draft(tmp_path: Path, qapp):
         assert p3.count_state != "excluded_manual"
         assert result.stats.n_tripos == 1
 
-        # Empty-area radial "draw nucleus" arms the unified edit tool; RMB
-        # pops only the last draft vertex and never opens the radial.
+        # Radial "draw nucleus" sizes a nucleus from the menu-opening point:
+        # Esc and right-click cancel, nothing is created until a left click.
+        for cancel in (
+            lambda: QTest.keyClick(canvas, Qt.Key_Escape),
+            lambda: _scene_click(canvas, 390, 160, qapp, button=Qt.RightButton),
+        ):
+            _scene_click(canvas, 350, 160, qapp, button=Qt.RightButton)
+            _click_radial(win, "review_radial_draw_nucleus", qapp)
+            assert "nuclei (n)" in _tool_target_text(win).lower()
+            assert canvas.has_gesture
+            cancel()
+            qapp.processEvents()
+            assert not canvas.has_gesture
+            assert not _visible_widgets(win, QPushButton, "review_radial_fit")
+            assert len(result.nuclei) == initial_nuclei
+            assert result.stats.n_cells_total == initial_cells
+        # A left click away from the menu-opening point confirms the size.
         _scene_click(canvas, 350, 160, qapp, button=Qt.RightButton)
         _click_radial(win, "review_radial_draw_nucleus", qapp)
-        assert "nuclei (n)" in _tool_target_text(win).lower()
-        # First vertex is seeded from the menu-opening point (350, 160).
-        for x, y in ((400, 160), (400, 200)):
-            _scene_click(canvas, x, y, qapp)
-        assert canvas.has_gesture
-        _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
-        assert canvas.has_gesture
-        assert not _visible_widgets(win, QPushButton, "review_radial_fit")
-        _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
-        assert canvas.has_gesture
-        assert not _visible_widgets(win, QPushButton, "review_radial_fit")
-        _scene_click(canvas, 400, 200, qapp, button=Qt.RightButton)
+        QTest.mouseMove(canvas.viewport(), _view_pos(canvas, 390, 160))
+        _scene_click(canvas, 390, 160, qapp)
         assert not canvas.has_gesture
-        assert not _visible_widgets(win, QPushButton, "review_radial_fit")
-        QTest.keyClick(canvas, Qt.Key_Return)
-        qapp.processEvents()
-        assert len(result.nuclei) == initial_nuclei
-        assert result.stats.n_cells_total == initial_cells
+        assert len(result.nuclei) == initial_nuclei + 1
+        assert result.nuclei[-1].equiv_radius == pytest.approx(40.0, abs=4.0)
+    finally:
+        _close_window(win, qapp)
 
-        # Esc cancels a whole multi-vertex draft without creating anything.
-        for x, y in ((150, 150), (190, 150), (190, 190)):
-            _scene_click(canvas, x, y, qapp)
-        assert canvas.has_gesture
-        QTest.keyClick(canvas, Qt.Key_Escape)
+
+def test_nucleus_one_gesture_sizes_trims_and_undoes(tmp_path: Path, qapp):
+    win = _make_window(tmp_path, qapp)
+    try:
+        canvas = _canvas(win)
+        result = win.current_result()
+        QTest.keyClick(canvas, Qt.Key_N)
         qapp.processEvents()
-        assert not canvas.has_gesture
-        assert len(result.nuclei) == initial_nuclei
-        assert result.stats.n_cells_total == initial_cells
+        count = len(result.nuclei)
+        viewport = canvas.viewport()
+
+        def created():
+            assert len(result.nuclei) == count + 1
+            nucleus = result.nuclei[-1]
+            assert canvas.selection == ("nucleus", nucleus.id)
+            assert 3 <= len(nucleus.contour_xy) <= 10
+            assert all(
+                0 <= x <= WIDTH - 1 and 0 <= y <= HEIGHT - 1
+                for x, y in nucleus.contour_xy
+            )
+            return nucleus
+
+        # Nothing is drawn on press; the drag length is the radius.
+        QTest.mousePress(viewport, Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 200, 300))
+        qapp.processEvents()
+        assert canvas.has_gesture and not canvas._preview_items
+        QTest.mouseMove(viewport, _view_pos(canvas, 230, 300))
+        qapp.processEvents()
+        assert canvas._preview_items
+        QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 230, 300))
+        qapp.processEvents()
+        nucleus = created()
+        assert len(nucleus.contour_xy) == 10
+        assert nucleus.equiv_radius == pytest.approx(30.0, abs=3.0)
+        _undo(win, qapp)
+        assert len(result.nuclei) == count
+
+        # A plain click takes the median radius of the field (24 px).
+        _scene_click(canvas, 200, 300, qapp)
+        assert created().equiv_radius == pytest.approx(24.0, abs=3.0)
+        _undo(win, qapp)
+
+        # Radius limits follow the profile area limits (420..28000 px).
+        zoom = canvas.transform().m11()
+        _scene_drag(canvas, 200, 300, 200 + 7.0 / zoom, 300, qapp)
+        assert created().area >= 420
+        _undo(win, qapp)
+        _scene_drag(canvas, 330, 200, 500, 200, qapp)
+        assert created().area <= 28000
+        _undo(win, qapp)
+
+        # Centered next to nucleus 1 (90, 90, r24) the outline is trimmed.
+        _scene_drag(canvas, 130, 90, 170, 90, qapp)
+        trimmed = created()
+        assert min(math.hypot(x - 90, y - 90) for x, y in trimmed.contour_xy) >= 20.0
+        _undo(win, qapp)
+
+        # Center in the image corner.
+        _scene_drag(canvas, 1, 1, 41, 1, qapp)
+        created()
+        _undo(win, qapp)
+
+        # Right-click while dragging cancels without changes.
+        QTest.mousePress(viewport, Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 200, 300))
+        QTest.mousePress(viewport, Qt.RightButton, Qt.NoModifier, _view_pos(canvas, 230, 300))
+        QTest.mouseRelease(viewport, Qt.RightButton, Qt.NoModifier, _view_pos(canvas, 230, 300))
+        QTest.mouseRelease(viewport, Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 230, 300))
+        qapp.processEvents()
+        assert not canvas.has_gesture and not canvas._preview_items
+        assert len(result.nuclei) == count
     finally:
         _close_window(win, qapp)
 
@@ -1597,7 +1664,7 @@ def test_radial_hover_label_underlines_shortcut_fallbacks_and_compound_keys(
         assert _visible_widgets(win, QWidget, "review_radial_menu")
         assert_hover(
             "review_radial_add_amastigote",
-            "Add amastigote (sin flagelo) here (<u>4</u>)",
+            "<u>A</u>dd amastigote (sin flagelo) here",
             "Add amastigote (sin flagelo) here",
         )
         _click_radial(win, "review_radial_add_amastigote", qapp)
@@ -1605,10 +1672,10 @@ def test_radial_hover_label_underlines_shortcut_fallbacks_and_compound_keys(
         assert added.kind == "amastigote"
         assert (added.x, added.y) == pytest.approx((350.0, 160.0), abs=1.0)
 
-        # Created amastigote radial: compound Shift+A and Delete-key fallbacks.
+        # Created amastigote radial: compound Shift+G and Delete-key fallbacks.
         _scene_click(canvas, added.x, added.y, qapp, button=Qt.RightButton)
         assert canvas.selection == ("parasite", added.id)
-        assert_hover("review_radial_unassign", "Unassign (<u>Shift+A</u>)", "Unassign")
+        assert_hover("review_radial_unassign", "Unassign (<u>Shift+G</u>)", "Unassign")
         assert_hover("review_radial_delete", "<u>Del</u>ete", "Delete")
         _dismiss_radial(canvas, qapp)
 
@@ -1729,7 +1796,7 @@ def test_placing_and_drawing_then_ordinary_left_click_selects(tmp_path: Path, qa
         _scene_click(canvas, 300, 280, qapp)
         placed = max(result.parasites, key=lambda p: p.id)
         assert placed.manual and placed.kind == "amastigote"
-        assert "mark amastigote (4)" in _tool_target_text(win).lower()
+        assert "mark amastigote (a)" in _tool_target_text(win).lower()
         QTest.keyClick(canvas, Qt.Key_Escape)
         qapp.processEvents()
         assert "review (shift+r)" in _tool_target_text(win).lower()
@@ -1738,10 +1805,7 @@ def test_placing_and_drawing_then_ordinary_left_click_selects(tmp_path: Path, qa
             f"ordinary LMB after placing selected {canvas.selection!r}"
         )
         _tool(win, "edit", qapp)
-        for x, y in ((150, 260), (190, 260), (190, 300), (150, 300)):
-            _scene_click(canvas, x, y, qapp)
-        QTest.keyClick(canvas, Qt.Key_Return)
-        qapp.processEvents()
+        _scene_drag(canvas, 170, 280, 195, 280, qapp)
         new_ids = {n.id for n in result.nuclei} - initial_nuclei
         assert len(new_ids) == 1
         new_id = new_ids.pop()
@@ -1820,12 +1884,12 @@ def _near_white(image, x: int, y: int, spread: int = 3) -> bool:
 
 
 def _draw_polygon_nucleus(win, canvas, qapp, points):
+    """Add an arbitrarily shaped nucleus through the canvas command."""
     _tool(win, "edit", qapp)
-    for x, y in points:
-        _scene_click(canvas, x, y, qapp)
-    x0, y0 = points[0]
-    _scene_click(canvas, x0 + 2, y0 + 2, qapp)
-    assert not canvas.has_gesture, "polygon draft did not close by clicking the start handle"
+    canvas.command_requested.emit(
+        "draw_nucleus", [(float(x), float(y)) for x, y in points]
+    )
+    qapp.processEvents()
     result = win.current_result()
     return max(result.nuclei, key=lambda nucleus: nucleus.id)
 
@@ -1987,9 +2051,10 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
         qapp.processEvents()
         assert "nuclei (n)" in _tool_target_text(win).lower()
 
-        # Leaving CH1 cancels an in-progress contour draft and clears edit mode.
-        _scene_click(canvas, 350, 280, qapp)
-        _scene_click(canvas, 390, 300, qapp)
+        # Leaving CH1 cancels an in-progress nucleus and clears edit mode.
+        QTest.mousePress(
+            canvas.viewport(), Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 350, 280)
+        )
         assert canvas.has_gesture
         QTest.keyClick(canvas, Qt.Key_2)
         qapp.processEvents()
@@ -1999,8 +2064,9 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
         qapp.processEvents()
         QTest.keyClick(canvas, Qt.Key_N)
         qapp.processEvents()
-        _scene_click(canvas, 350, 280, qapp)
-        _scene_click(canvas, 390, 300, qapp)
+        QTest.mousePress(
+            canvas.viewport(), Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 350, 280)
+        )
         assert canvas.has_gesture
         channel.setCurrentIndex(channel.findData("ch2"))
         qapp.processEvents()
@@ -2385,7 +2451,7 @@ def test_radial_sticky_add_cursor_glyphs_and_click_semantics(tmp_path: Path, qap
         first = next(p for p in result.parasites if p.id in first_ids)
         assert first.manual and first.kind == "amastigote"
         assert (first.x, first.y) == pytest.approx((350.0, 160.0), abs=1.0)
-        assert "mark amastigote (4)" in _tool_target_text(win).lower()
+        assert "mark amastigote (a)" in _tool_target_text(win).lower()
         assert canvas.armed_command is None
 
         # Cursor glyphs are custom pixmap cursors per (glyph, badge, danger).
@@ -2491,7 +2557,7 @@ def test_radial_sticky_add_cursor_glyphs_and_click_semantics(tmp_path: Path, qap
         QTest.mouseMove(viewport, _view_pos(canvas, 300, 300))
         qapp.processEvents()
         assert canvas.cursor_action_icon == ("amastigote", "add", False)
-        assert "mark amastigote (4)" in _tool_target_text(win).lower()
+        assert "mark amastigote (a)" in _tool_target_text(win).lower()
 
         # Escape resets an idle armed tool; in a draft it cancels only gesture.
         QTest.keyClick(canvas, Qt.Key_Escape)
@@ -2500,8 +2566,9 @@ def test_radial_sticky_add_cursor_glyphs_and_click_semantics(tmp_path: Path, qap
         assert canvas.cursor_action_icon is None
 
         _tool(win, "edit", qapp)
-        _scene_click(canvas, 300, 140, qapp)
-        _scene_click(canvas, 340, 140, qapp)
+        QTest.mousePress(
+            canvas.viewport(), Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 300, 140)
+        )
         assert canvas.has_gesture
         QTest.keyClick(canvas, Qt.Key_Escape)
         qapp.processEvents()
