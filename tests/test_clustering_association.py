@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+import numpy as np
 import pytest
 
 from biocounter.core.association import (
@@ -147,6 +148,48 @@ def test_contours_vs_circles_gap() -> None:
     clusters, singletons = group_spatial_clusters([a, b], p, scale=1.0)
     assert len(clusters) == 1
     assert singletons == []
+
+
+def test_long_outline_links_and_reaches_host_far_from_its_center() -> None:
+    # Centers 120 px apart, outlines 4 px apart, host rim 4 px past the outline:
+    # the neighbour search must go by extent, not by center or equiv_radius.
+    long = [(0.0, -3.0), (100.0, -3.0), (100.0, 3.0), (0.0, 3.0)]
+    a = _target(1, 0.0, 0.0, 2.0, contour_xy=long)
+    b = _target(2, 120.0, 0.0, 5.0)
+    c = _target(3, 109.0, 0.0, 5.0)
+    p = _params(cluster_max_gap_px=8.0, cluster_max_span_px=200.0)
+    clusters, _ = group_spatial_clusters([a, c], p, scale=1.0)
+    assert [[t.id for t in g] for g in clusters] == [[1, 3]]
+
+    host = _host(1, -134.0, 0.0, radius=40.0)
+    _, _, targets, _ = associate([host], [], [a, b, c], p, image_shape=(600, 600))
+    assert [t.host_id for t in targets] == [1, 1, 1]
+
+
+def test_cached_transforms_and_copies_follow_the_current_objects() -> None:
+    # Same array object, edited in place: the reused transform must not be stale.
+    labels = np.zeros((100, 300), dtype=np.int32)
+    labels[40:60, 20:40] = 1
+    labels[40:60, 220:240] = 2
+    hosts = [_host(1, 30.0, 50.0), _host(2, 230.0, 50.0)]
+
+    def owner():
+        target = _target(1, 70.0, 50.0)
+        associate(hosts, [], [target], _params(), host_labels=labels)
+        return target.host_id
+
+    assert owner() == 1
+    labels[40:60, 20:40] = 0
+    labels[40:60, 80:100] = 2
+    assert owner() == 2
+
+    original = _target(1, 0.0, 0.0, contour_xy=_square(0.0, 0.0, 6.0))
+    clone = deepcopy(original)
+    assert clone == original
+    clone.contour_xy.append((0.0, 9.0))
+    clone.measurements["tail_length"] = 3.0
+    clone.x = 5.0
+    assert (len(original.contour_xy), original.measurements, original.x) == (4, {}, 0.0)
 
 
 def test_cluster_assigns_whole_group_to_nearest_host() -> None:

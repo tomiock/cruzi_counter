@@ -74,8 +74,6 @@ _STATIC_BATCH_COMMANDS = frozenset(
     }
 )
 
-AUTO_RECALC_DELAY_MS = 1500
-AUTO_RECALC_EDIT_THRESHOLD = 8
 AUTO_RECALC_RETRY_MS = 250
 
 
@@ -156,7 +154,8 @@ class ReviewEditor(QWidget):
         self._parameter_config = parameter_config
         self.results: list[ReviewedField] = []
         self._channels: dict[str, np.ndarray] = {}
-        self._host_review: dict[int, dict[int, str]] = {}
+        # Per field index: (labels, config, reasons); stale once either changes.
+        self._host_review: dict[int, tuple[Any, ConfigValues, dict[int, str]]] = {}
         self.current_index = -1
         self._auto_enabled = True
         self._tool = "review"
@@ -403,7 +402,7 @@ class ReviewEditor(QWidget):
             checkable=True,
             checked=True,
             tooltip=(
-                "Auto recalculate after 8 edits or 1.5 s; paused during gestures, "
+                "Auto recalculate after every edit; waits for gestures, "
                 "menus/modals, and inactive fields"
             ),
         )
@@ -710,8 +709,8 @@ class ReviewEditor(QWidget):
         layout.addWidget(self.lbl_stats)
 
         note = QLabel(
-            "Auto recalc fires after 8 edits or a 1.5 s timer, and pauses during "
-            "gestures, open menus/modals, and inactive fields.",
+            "Auto recalc runs after every edit and waits for gestures, "
+            "open menus/modals, and inactive fields.",
             panel,
         )
         note.setObjectName("review_note")
@@ -806,7 +805,7 @@ class ReviewEditor(QWidget):
             and result is not None
             and self._pending(result) > 0
         ):
-            self._schedule_auto(AUTO_RECALC_DELAY_MS)
+            self._schedule_auto(0)
 
     # -------------------------------------------------------------- loading
 
@@ -964,7 +963,7 @@ class ReviewEditor(QWidget):
             and self._auto_enabled
             and self._pending(result) > 0
         ):
-            self._schedule_auto(AUTO_RECALC_DELAY_MS)
+            self._schedule_auto(0)
 
     def _load_channels(self, result: ReviewedField) -> dict[str, np.ndarray]:
         img_set = result.image_set
@@ -1094,18 +1093,24 @@ class ReviewEditor(QWidget):
         labels = result.ensure_nuclei_labels(self._field_config(result))
         index = self.current_index
         host_scope = self._host_scope()
+        config = self._field_config(result)
+        review = self._host_review.get(index)
         if (
-            index not in self._host_review
-            and labels is not None
+            labels is not None
             and host_scope in self._channels
+            and (review is None or review[0] is not labels or review[1] != config)
         ):
-            self._host_review[index] = review_nuclei(
-                self._channels[host_scope],
+            review = self._host_review[index] = (
                 labels,
-                policy=self._profile.review_policy,
-                config=self._field_config(result),
+                config,
+                review_nuclei(
+                    self._channels[host_scope],
+                    labels,
+                    policy=self._profile.review_policy,
+                    config=config,
+                ),
             )
-        reasons = self._host_review.get(index, {})
+        reasons = review[2] if review else {}
         self.canvas.set_nucleus_review(
             {
                 n.id: reasons[n.id]
@@ -1218,10 +1223,10 @@ class ReviewEditor(QWidget):
                 "Auto recalc OFF — use R/Recalc for deterministic manual comparison"
             )
         else:
-            self.status.showMessage("Auto recalc ON — 8 edits or 1.5 s timer")
+            self.status.showMessage("Auto recalc ON — after every edit")
             result = self.current_result()
             if result is not None and self._pending(result) > 0:
-                self._schedule_auto(AUTO_RECALC_DELAY_MS)
+                self._schedule_auto(0)
 
     # --------------------------------------------------------------- edits
 
@@ -1357,23 +1362,17 @@ class ReviewEditor(QWidget):
                 return
         self._run_transaction(result, command, targets, payload)
 
-    def _finish_edit(
-        self,
-        result: ReviewedField,
-        index: int,
-        outcome: Any,
-    ) -> None:
+    def _finish_edit(self, result: ReviewedField, outcome: Any) -> None:
         if outcome.changed:
-            self._host_review.pop(index, None)
+            recalculated = self._recalculate_after_edit(result)
             self._refresh_overlays()
             self._update_inspector()
             self.field_edited.emit()
-            if outcome.message:
-                self.status.showMessage(outcome.message)
-            self._after_edit(index)
+            message = outcome.message or recalculated
+            if message:
+                self.status.showMessage(message)
             return
         if outcome.rolled_back:
-            self._host_review.pop(index, None)
             self._refresh_overlays()
             self._update_inspector()
         if outcome.error:
@@ -1393,11 +1392,10 @@ class ReviewEditor(QWidget):
         if self._field_excluded:
             self.status.showMessage("Foto excluida; restáurala para editar.")
             return
-        index = self.current_index
         outcome = self._service.apply_transaction(
             result, command, selections, payload
         )
-        self._finish_edit(result, index, outcome)
+        self._finish_edit(result, outcome)
 
     def _on_geometry_committed(self, host_id: int, contour: Any) -> None:
         if self._field_excluded:
@@ -1408,11 +1406,10 @@ class ReviewEditor(QWidget):
         result = self.current_result()
         if result is None:
             return
-        index = self.current_index
         outcome = self._service.commit_contour(
             result, int(host_id), contour, scope=self._scope
         )
-        self._finish_edit(result, index, outcome)
+        self._finish_edit(result, outcome)
 
     def _on_territory_geometry_committed(
         self, host_id: int, contour: Any
@@ -1442,21 +1439,28 @@ class ReviewEditor(QWidget):
         elif self._auto_timer.remainingTime() > delay_ms:
             self._auto_timer.start(delay_ms)
 
-    def _after_edit(self, index: int) -> None:
-        if self._field_excluded:
-            return
-        if not self._auto_enabled:
-            return
-        result = self.current_result()
-        if result is None:
-            return
-        if self._pending(result) >= AUTO_RECALC_EDIT_THRESHOLD:
-            if not self._is_interaction_blocked():
-                self.recalculate(automatic=True)
-            else:
-                self._schedule_auto(AUTO_RECALC_RETRY_MS)
-        else:
-            self._auto_timer.start(AUTO_RECALC_DELAY_MS)
+    def _recalculate_after_edit(self, result: ReviewedField) -> Optional[str]:
+        """Re-associate before the edit is drawn; return the status text, if any."""
+        if self._field_excluded or not self._auto_enabled:
+            return None
+        outcome = self._service.recalculate(
+            result,
+            automatic=True,
+            blocked=self.is_interaction_blocked(),
+            auto_enabled=True,
+            undo_on_change=False,
+        )
+        if outcome.ran:
+            self._auto_timer.stop()
+            return self._recalc_status(result, "Auto-recalculated")
+        if outcome.blocked:
+            self._auto_timer.start(AUTO_RECALC_RETRY_MS)
+        return outcome.error
+
+    def _recalc_status(self, result: ReviewedField, prefix: str) -> str:
+        summary = self._format_stats_summary(result.stats)
+        head = f"{prefix} {result.sample_id}"
+        return f"{head}: {summary}" if summary else head
 
     def _on_auto_timeout(self) -> None:
         if self._field_excluded:
@@ -1494,18 +1498,11 @@ class ReviewEditor(QWidget):
     ) -> bool:
         if outcome.ran:
             self._auto_timer.stop()
-            if outcome.changed:
-                self._host_review.pop(self.current_index, None)
             self._refresh_overlays()
             self._update_inspector()
-            summary = self._format_stats_summary(result.stats)
-            self.status.showMessage(
-                f"{prefix} {result.sample_id}: {summary}"
-                if summary
-                else f"{prefix} {result.sample_id}"
-            )
+            self.status.showMessage(self._recalc_status(result, prefix))
             if outcome.reschedule_auto:
-                self._schedule_auto(AUTO_RECALC_DELAY_MS)
+                self._schedule_auto(0)
             if outcome.changed:
                 self.field_edited.emit()
             return True
@@ -1520,7 +1517,7 @@ class ReviewEditor(QWidget):
                 self._update_inspector()
             self.status.showMessage(outcome.error)
             if outcome.reschedule_auto:
-                self._schedule_auto(AUTO_RECALC_DELAY_MS)
+                self._schedule_auto(0)
         return False
 
     def recalculate(
@@ -1647,14 +1644,13 @@ class ReviewEditor(QWidget):
         if not self._service.undo(result, blocked=False, from_canvas=from_canvas):
             self.status.showMessage("Nothing to undo on this field")
             return False
-        self._host_review.pop(index, None)
         self._refresh_overlays()
         self._update_inspector()
         self.status.showMessage(
             f"Undo restored geometry and associated state for {result.sample_id}"
         )
         if self._auto_enabled and self._pending(result) > 0:
-            self._schedule_auto(AUTO_RECALC_DELAY_MS)
+            self._schedule_auto(0)
         self.field_edited.emit()
         return True
 
@@ -1771,9 +1767,8 @@ class ReviewEditor(QWidget):
                         f"{host.area} px²"
                     )
                     if not host.manual:
-                        reason = self._host_review.get(self.current_index, {}).get(
-                            target
-                        )
+                        review = self._host_review.get(self.current_index)
+                        reason = review[2].get(target) if review else None
                         if reason:
                             flags.append(f"Review {self._host_scope()}: {reason}")
             else:

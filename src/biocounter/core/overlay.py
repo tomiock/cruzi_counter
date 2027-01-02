@@ -61,7 +61,7 @@ class OverlayStyle:
     cluster_contour_width: float = 2.0
     cluster_contour_dash_px: float = 7.0
     cluster_contour_gap_px: float = 5.0
-    cluster_contour_padding_px: float = 6.0
+    cluster_contour_radius_px: float = 11.0
 
     def visual_key_for(self, target: TargetObject) -> str:
         """Resolve the class visual key for a target (profile-owned)."""
@@ -125,56 +125,40 @@ def _draw_dashed_circle(
 
 def build_cluster_contour_polygon(
     targets: list[TargetObject],
-    padding_px: float = 6.0,
+    radius_px: float = 11.0,
 ) -> Optional[np.ndarray]:
     """Build a deterministic smooth closed contour enveloping a cluster (>=2).
 
-    Uses each member's ``contour_xy`` if available, otherwise a circle of
-    ``equiv_radius`` (fallback 5.0 px).  The union mask is dilated by
-    ``padding_px`` and gently smoothed into a closed ``(N, 2)`` float32 polygon.
+    Every member counts as the same disc of ``radius_px`` around its center,
+    however it was detected or placed.  Centers are also chained along their
+    minimum spanning tree so the outline stays in one piece.  Returns a closed
+    ``(N, 2)`` float32 polygon.
     """
     if len(targets) < 2:
         return None
-    pad = max(1, int(round(padding_px)))
-    margin = pad + 4
-    min_x = float("inf")
-    min_y = float("inf")
-    max_x = float("-inf")
-    max_y = float("-inf")
-    for t in targets:
-        if t.contour_xy is not None and len(t.contour_xy) >= 3:
-            pts = np.asarray(t.contour_xy, dtype=np.float64)
-            min_x = min(min_x, float(pts[:, 0].min()))
-            min_y = min(min_y, float(pts[:, 1].min()))
-            max_x = max(max_x, float(pts[:, 0].max()))
-            max_y = max(max_y, float(pts[:, 1].max()))
-        else:
-            r = max(1.0, float(t.equiv_radius or 5.0))
-            min_x = min(min_x, float(t.x) - r)
-            min_y = min(min_y, float(t.y) - r)
-            max_x = max(max_x, float(t.x) + r)
-            max_y = max(max_y, float(t.y) + r)
-    x0 = int(np.floor(min_x)) - margin
-    y0 = int(np.floor(min_y)) - margin
-    w = int(np.ceil(max_x)) + margin - x0 + 1
-    h = int(np.ceil(max_y)) + margin - y0 + 1
-    if w <= 0 or h <= 0:
-        return None
-    mask = np.zeros((h, w), dtype=np.uint8)
-    for t in targets:
-        if t.contour_xy is not None and len(t.contour_xy) >= 3:
-            pts = np.asarray(t.contour_xy, dtype=np.float64)
-            shifted = np.round(pts - np.array([x0, y0])).astype(np.int32)
-            cv2.fillPoly(mask, [shifted], 255)
-        else:
-            r = max(1, int(round(float(t.equiv_radius or 5.0))))
-            cx = int(round(float(t.x) - x0))
-            cy = int(round(float(t.y) - y0))
-            cv2.circle(mask, (cx, cy), r, 255, -1)
-    ksize = 2 * pad + 1
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
-    dilated = cv2.dilate(mask, kernel)
-    contours, _ = cv2.findContours(dilated, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    radius = max(1, int(round(radius_px)))
+    margin = radius + 4
+    xy = np.array([(t.x, t.y) for t in targets], dtype=np.float64)
+    x0, y0 = (int(v) - margin for v in np.floor(xy.min(axis=0)))
+    x1, y1 = (int(v) + margin for v in np.ceil(xy.max(axis=0)))
+    centers = [(int(x), int(y)) for x, y in np.round(xy - (x0, y0))]
+    mask = np.zeros((y1 - y0 + 1, x1 - x0 + 1), dtype=np.uint8)
+    for center in centers:
+        cv2.circle(mask, center, radius, 255, -1)
+    # Prim: join each member to its nearest already joined one.
+    joined = np.zeros(len(xy), dtype=bool)
+    joined[0] = True
+    nearest = np.hypot(*(xy - xy[0]).T)
+    parent = np.zeros(len(xy), dtype=int)
+    for _ in range(len(xy) - 1):
+        j = int(np.argmin(np.where(joined, np.inf, nearest)))
+        cv2.line(mask, centers[parent[j]], centers[j], 255, 2 * radius)
+        joined[j] = True
+        dist = np.hypot(*(xy - xy[j]).T)
+        closer = dist < nearest
+        nearest[closer] = dist[closer]
+        parent[closer] = j
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not contours:
         return None
     largest = max(contours, key=cv2.contourArea)
@@ -260,7 +244,7 @@ def render_overlay(
             if len(group) < 2:
                 continue
             poly = build_cluster_contour_polygon(
-                group, padding_px=style.cluster_contour_padding_px
+                group, radius_px=style.cluster_contour_radius_px
             )
             if poly is not None:
                 _draw_dashed_polygon(

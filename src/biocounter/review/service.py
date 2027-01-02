@@ -371,6 +371,11 @@ class ReviewService:
                 if state.apply(field_obj, command, atomic_selection, payload):
                     changed = True
             else:
+                if len(ordered) > 1 and command in {"unassign", "unassign_host"}:
+                    payload = state.whole_cluster_target_ids(
+                        field_obj,
+                        {oid for kind, oid in ordered if kind == "parasite"},
+                    )
                 for selection in ordered:
                     if state.apply(field_obj, command, selection, payload):
                         changed = True

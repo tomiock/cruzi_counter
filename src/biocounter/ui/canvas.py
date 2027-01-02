@@ -291,6 +291,88 @@ def _normalize_territories(territories) -> dict[int, list[tuple[float, float]]]:
     return out
 
 
+def _pen_key(pen: QPen) -> tuple:
+    style = pen.style()
+    return (
+        pen.color().rgba(),
+        pen.widthF(),
+        style,
+        pen.isCosmetic(),
+        tuple(pen.dashPattern()) if style == Qt.CustomDashLine else (),
+    )
+
+
+class _ReusingScene:
+    """Scene stand-in for one overlay redraw.
+
+    A shape identical to one already on screen keeps its item, so Qt repaints
+    only what changed.  Callers restyle whatever they get back; brush and
+    tooltip are reset here because only some callers set them.
+    """
+
+    def __init__(
+        self, scene: QGraphicsScene, previous: dict[tuple, list[QGraphicsItem]]
+    ) -> None:
+        self._scene = scene
+        self._previous = previous
+        self._current: dict[tuple, list[QGraphicsItem]] = {}
+
+    def _item(self, key: tuple, create: Callable[[], QGraphicsItem]) -> QGraphicsItem:
+        bucket = self._previous.get(key)
+        if bucket:
+            item = bucket.pop()
+            item.setToolTip("")
+        else:
+            item = create()
+        self._current.setdefault(key, []).append(item)
+        return item
+
+    def addPolygon(self, points, pen: QPen):
+        key = ("polygon", np.asarray(points, dtype=np.float64).tobytes(), _pen_key(pen))
+        item = self._item(
+            key,
+            lambda: self._scene.addPolygon(
+                QPolygonF([QPointF(float(x), float(y)) for x, y in points]), pen
+            ),
+        )
+        item.setBrush(QBrush(Qt.NoBrush))
+        return item
+
+    def addLine(self, x1: float, y1: float, x2: float, y2: float, pen: QPen):
+        return self._item(
+            ("line", x1, y1, x2, y2, _pen_key(pen)),
+            lambda: self._scene.addLine(x1, y1, x2, y2, pen),
+        )
+
+    def addEllipse(
+        self,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        pen: QPen,
+        brush: Optional[QBrush] = None,
+    ):
+        fill = QBrush(Qt.NoBrush) if brush is None else brush
+        return self._item(
+            ("ellipse", x, y, w, h, _pen_key(pen), fill.style(), fill.color().rgba()),
+            lambda: self._scene.addEllipse(x, y, w, h, pen, fill),
+        )
+
+    def addSimpleText(self, text: str, font: QFont):
+        return self._item(
+            ("text", text, font.key()),
+            lambda: self._scene.addSimpleText(text, font),
+        )
+
+    def commit(self) -> dict[tuple, list[QGraphicsItem]]:
+        """Remove the items no longer drawn and return the ones that are."""
+        for bucket in self._previous.values():
+            for item in bucket:
+                self._scene.removeItem(item)
+        return self._current
+
+
 @dataclass
 class _DragState:
     nucleus_id: int
@@ -374,6 +456,10 @@ class ContourCanvas(QGraphicsView):
         self.setMouseTracking(True)
         self._pixmap_item: Optional[QGraphicsPixmapItem] = None
         self._overlay_items: list[QGraphicsItem] = []
+        self._overlay_pool: dict[tuple, list[QGraphicsItem]] = {}
+        # (labels array, {(id, x, y, radius): outline}); labels are replaced,
+        # never edited in place, so outlines live as long as the array does.
+        self._label_contours: tuple[Optional[np.ndarray], dict] = (None, {})
         self._preview_items: list[QGraphicsItem] = []
         self._panning = False
         self._pan_start = QPointF()
@@ -541,6 +627,7 @@ class ContourCanvas(QGraphicsView):
         for item in self._overlay_items:
             self.scene().removeItem(item)
         self._overlay_items.clear()
+        self._overlay_pool = {}
         self._clear_lasso_highlights()
 
     def clear_preview(self) -> None:
@@ -936,18 +1023,23 @@ class ContourCanvas(QGraphicsView):
         labels = getattr(result, "nuclei_labels", None)
         state = getattr(result, "review_state", None)
         archived_runs = getattr(state, "discarded_host_runs", None) or {}
+        cached_labels, outlines = self._label_contours
+        if cached_labels is not labels:
+            outlines = {}
+            self._label_contours = (labels, outlines)
         for n in _all_nuclei(result):
             nid = int(n.id)
             pts = None
             if getattr(n, "contour_xy", None) is not None and len(n.contour_xy) >= 3:
                 pts = [(float(x), float(y)) for x, y in n.contour_xy]
             elif labels is not None:
-                pts = _contour_from_labels(
-                    labels,
-                    nid,
-                    (float(n.x), float(n.y)),
-                    float(getattr(n, "equiv_radius", 0.0)),
-                )
+                center = (float(n.x), float(n.y))
+                radius = float(getattr(n, "equiv_radius", 0.0))
+                key = (nid, *center, radius)
+                if key not in outlines:
+                    outlines[key] = _contour_from_labels(labels, nid, center, radius)
+                cached = outlines[key]
+                pts = None if cached is None else list(cached)
             if pts is None:
                 pts = _archived_discarded_contour(result, nid, compact=True)
                 if pts is not None:
@@ -1042,13 +1134,18 @@ class ContourCanvas(QGraphicsView):
         self._update_cursor()
 
     def _render_overlay(self) -> None:
-        self.clear_overlays()
+        scene = _ReusingScene(self.scene(), self._overlay_pool)
+        self._overlay_items = []
+        self._clear_lasso_highlights()
+        self._draw_overlay(scene)
+        self._overlay_pool = scene.commit()
+
+    def _draw_overlay(self, scene: _ReusingScene) -> None:
         self._clear_handles()
         result = self._result
         if result is None or not self._show_overlays:
             return
 
-        scene = self.scene()
         nuclei = _all_nuclei(result)
         nuc_map = {int(n.id): n for n in nuclei}
         labels = getattr(result, "nuclei_labels", None)
@@ -1072,15 +1169,14 @@ class ContourCanvas(QGraphicsView):
             needs_repair = nid in self._territories_needing_repair
             color = self._territory_repair_color if needs_repair else self._territory_color
             territory_fill = QColor(color.red(), color.green(), color.blue(), 28)
-            poly = QPolygonF([QPointF(x, y) for x, y in pts])
-            terr = scene.addPolygon(poly, QPen(color, 1.8, Qt.DashLine))
+            terr = scene.addPolygon(pts, QPen(color, 1.8, Qt.DashLine))
             terr.setBrush(QBrush(territory_fill))
             terr.setZValue(8)
             if needs_repair:
                 terr.setToolTip("Estimated territory needs repair; edit or delete it.")
             self._overlay_items.append(terr)
             if sel_territory_nid == nid:
-                sel_poly = scene.addPolygon(poly, QPen(self._select_color, 2.2))
+                sel_poly = scene.addPolygon(pts, QPen(self._select_color, 2.2))
                 sel_poly.setZValue(18)
                 self._overlay_items.append(sel_poly)
             label = "Estimated territory · needs repair" if needs_repair else "Estimated territory"
@@ -1130,14 +1226,11 @@ class ContourCanvas(QGraphicsView):
                         continue
                     poly_pts = build_cluster_contour_polygon(
                         group,
-                        padding_px=style.cluster_contour_padding_px,
+                        radius_px=style.cluster_contour_radius_px,
                     )
                     if poly_pts is None:
                         continue
-                    qpoly = QPolygonF(
-                        [QPointF(float(x), float(y)) for x, y in poly_pts]
-                    )
-                    item = scene.addPolygon(qpoly, cluster_pen)
+                    item = scene.addPolygon(poly_pts, cluster_pen)
                     item.setBrush(QBrush(Qt.NoBrush))
                     item.setZValue(3)
                     item.setAcceptedMouseButtons(Qt.NoButton)
@@ -1147,7 +1240,7 @@ class ContourCanvas(QGraphicsView):
                     if selected_parasite_ids and any(
                         int(p.id) in selected_parasite_ids for p in group
                     ):
-                        hl_item = scene.addPolygon(qpoly, highlight_pen)
+                        hl_item = scene.addPolygon(poly_pts, highlight_pen)
                         hl_item.setBrush(QBrush(Qt.NoBrush))
                         hl_item.setZValue(4)
                         hl_item.setAcceptedMouseButtons(Qt.NoButton)
@@ -1239,8 +1332,7 @@ class ContourCanvas(QGraphicsView):
                 width = 1.8
                 pen_style = Qt.DashLine
 
-            poly = QPolygonF([QPointF(x, y) for x, y in pts])
-            outline = scene.addPolygon(poly, QPen(color, width, pen_style))
+            outline = scene.addPolygon(pts, QPen(color, width, pen_style))
             outline.setBrush(QBrush(Qt.NoBrush))
             outline.setZValue(10)
             self._overlay_items.append(outline)
@@ -1254,7 +1346,7 @@ class ContourCanvas(QGraphicsView):
                     else f"Review nucleus #{nid}"
                 )
                 review_item = scene.addPolygon(
-                    poly, QPen(self._review_color, 1.3, Qt.DashLine)
+                    pts, QPen(self._review_color, 1.3, Qt.DashLine)
                 )
                 review_item.setBrush(QBrush(Qt.NoBrush))
                 review_item.setZValue(11)
@@ -1262,7 +1354,7 @@ class ContourCanvas(QGraphicsView):
                 self._overlay_items.append(review_item)
 
             if sel_nid == nid:
-                sel_item = scene.addPolygon(poly, QPen(self._select_color, 2.5))
+                sel_item = scene.addPolygon(pts, QPen(self._select_color, 2.5))
                 sel_item.setBrush(QBrush(Qt.NoBrush))
                 sel_item.setZValue(12)
                 self._overlay_items.append(sel_item)
@@ -1294,8 +1386,7 @@ class ContourCanvas(QGraphicsView):
                     self._raw_contours[nid] = raw_pts
                 if len(raw_pts) >= 3:
                     raw_item = scene.addPolygon(
-                        QPolygonF([QPointF(x, y) for x, y in raw_pts]),
-                        QPen(QColor(self._raw_contour_color), 1.0),
+                        raw_pts, QPen(QColor(self._raw_contour_color), 1.0)
                     )
                     raw_item.setBrush(QBrush(Qt.NoBrush))
                     raw_item.setZValue(13)

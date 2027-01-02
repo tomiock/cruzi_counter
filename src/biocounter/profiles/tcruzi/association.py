@@ -219,6 +219,7 @@ class TcruziAssociator:
         config: ConfigValues | None = None,
         *,
         excluded_target_ids: Optional[frozenset[int]] = None,
+        pinned_target_ids: Optional[frozenset[int]] = None,
     ) -> list[list[TargetObject]]:
         """Return current spatial clusters (>=2) using this profile's params."""
         params = _params(config)
@@ -228,6 +229,7 @@ class TcruziAssociator:
             params,
             scale=scale,
             excluded_target_ids=excluded_target_ids,
+            pinned_target_ids=pinned_target_ids,
         )
         return clusters
 

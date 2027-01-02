@@ -1118,7 +1118,7 @@ def test_gui_added_amastigote_without_cells_stays_unassigned_manual(
     assert len(res.parasites) == 1
     p = res.parasites[0]
     assert p.kind == "amastigote"
-    assert p.manual is True
+    assert p.id in res.review_state.created_targets
     assert p.assigned_cell_id is None
     assert p.count_state == "unassigned_manual"
     assert res.stats.n_cells_total == 0

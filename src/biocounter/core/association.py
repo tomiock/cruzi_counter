@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import cv2
 import numpy as np
 from scipy import ndimage as ndi
+from scipy.spatial import cKDTree
 from skimage.measure import regionprops
 
+from .geometry import region_solidity
 from .models import (
     Geometry,
     HostObject,
@@ -119,20 +121,40 @@ def _polygon_to_polygon_distance(poly_a: np.ndarray, poly_b: np.ndarray) -> floa
     return max(0.0, float(best))
 
 
+# Footprint radius of a hand-placed target, which is a point with no measured
+# area.  ponytail: fixed pixels; derive from detected sizes if scales diverge.
+POINT_TARGET_RADIUS_PX = 5.0
+
+
+def _footprint_radius(target: TargetObject) -> float:
+    if target.geometry.area > 0:
+        return float(target.equiv_radius)
+    return POINT_TARGET_RADIUS_PX
+
+
 def target_footprint_gap(a: TargetObject, b: TargetObject) -> float:
-    """Border-to-border gap between two targets (contour if present, else equiv_radius)."""
+    """Border-to-border gap between two targets (contour if present, else radius)."""
     poly_a = _valid_contour(a.contour_xy)
     poly_b = _valid_contour(b.contour_xy)
     if poly_a is not None and poly_b is not None:
         return _polygon_to_polygon_distance(poly_a, poly_b)
     if poly_a is not None:
-        return max(0.0, _point_to_polygon_distance(b.x, b.y, poly_a) - float(b.equiv_radius))
+        return max(0.0, _point_to_polygon_distance(b.x, b.y, poly_a) - _footprint_radius(b))
     if poly_b is not None:
-        return max(0.0, _point_to_polygon_distance(a.x, a.y, poly_b) - float(a.equiv_radius))
+        return max(0.0, _point_to_polygon_distance(a.x, a.y, poly_b) - _footprint_radius(a))
     return max(
         0.0,
-        float(np.hypot(a.x - b.x, a.y - b.y)) - (float(a.equiv_radius) + float(b.equiv_radius)),
+        float(np.hypot(a.x - b.x, a.y - b.y))
+        - (_footprint_radius(a) + _footprint_radius(b)),
     )
+
+
+def _extent(x: float, y: float, radius: float, contour_xy) -> float:
+    """Radius of a disc around ``(x, y)`` holding the whole footprint."""
+    poly = _valid_contour(contour_xy)
+    if poly is None:
+        return float(radius)
+    return max(float(radius), float(np.hypot(poly[:, 0] - x, poly[:, 1] - y).max()))
 
 
 def target_to_host_gap(
@@ -167,20 +189,25 @@ def group_spatial_clusters(
     *,
     scale: float = 1.0,
     excluded_target_ids: Optional[frozenset[int]] = None,
+    pinned_target_ids: Optional[frozenset[int]] = None,
 ) -> tuple[list[list[TargetObject]], list[TargetObject]]:
     """Group eligible non-flagellated assigned-class targets into spatial clusters.
+
+    Membership is geometric.  A member that is manual or listed in
+    ``pinned_target_ids`` fixes its component's owner, so a pinned component
+    never merges with a member currently owned by a different host.
 
     Returns ``(clusters, singletons)`` where each cluster has size >= 2.
     Deterministic and idempotent: never mutates targets or persists cluster IDs.
     """
     excluded = excluded_target_ids or frozenset()
+    pinned = pinned_target_ids or frozenset()
     eligible = sorted(
         (
             t
             for t in targets
             if not t.flagellated
             and t.class_id == params.assigned_class
-            and not t.manual
             and t.id not in excluded
         ),
         key=lambda t: t.id,
@@ -192,19 +219,26 @@ def group_spatial_clusters(
     max_gap = float(params.cluster_max_gap_px) * float(scale)
     max_span = float(params.cluster_max_span_px) * float(scale)
 
+    # Only pairs whose bounding discs are within ``max_gap`` can be linked.
+    reach = max_gap + 2.0 * max(
+        _extent(t.x, t.y, _footprint_radius(t), t.contour_xy) for t in eligible
+    )
+    pairs = cKDTree([(t.x, t.y) for t in eligible]).query_pairs(reach + 1e-6)
     edges: list[tuple[float, int, int, int, int]] = []
-    for i in range(n):
-        ti = eligible[i]
-        for j in range(i + 1, n):
-            tj = eligible[j]
-            gap = target_footprint_gap(ti, tj)
-            if gap <= max_gap:
-                lo, hi = (ti.id, tj.id) if ti.id <= tj.id else (tj.id, ti.id)
-                edges.append((gap, lo, hi, i, j))
+    for i, j in pairs:
+        gap = target_footprint_gap(eligible[i], eligible[j])
+        if gap <= max_gap:
+            edges.append((gap, eligible[i].id, eligible[j].id, i, j))
     edges.sort(key=lambda e: (e[0], e[1], e[2]))
 
     parent = list(range(n))
     members: dict[int, list[int]] = {i: [i] for i in range(n)}
+    hosts_of: list[set[int]] = [
+        set() if t.host_id is None else {t.host_id} for t in eligible
+    ]
+    pin_of: list[Optional[int]] = [
+        t.host_id if t.manual or t.id in pinned else None for t in eligible
+    ]
 
     def _find(x: int) -> int:
         while parent[x] != x:
@@ -215,6 +249,11 @@ def group_spatial_clusters(
     for _, _, _, i, j in edges:
         ri, rj = _find(i), _find(j)
         if ri == rj:
+            continue
+        pin_i, pin_j = pin_of[ri], pin_of[rj]
+        if (pin_i is not None and hosts_of[rj] - {pin_i}) or (
+            pin_j is not None and hosts_of[ri] - {pin_j}
+        ):
             continue
         comp_i = members[ri]
         comp_j = members[rj]
@@ -234,6 +273,8 @@ def group_spatial_clusters(
             ri, rj = rj, ri
         parent[rj] = ri
         members[ri].extend(members.pop(rj))
+        hosts_of[ri] |= hosts_of[rj]
+        pin_of[ri] = pin_i if pin_i is not None else pin_j
 
     clusters: list[list[TargetObject]] = []
     singletons: list[TargetObject] = []
@@ -288,6 +329,40 @@ def effective_max_distance(hosts: list[HostObject], params: AssociationParams) -
 
 def _edge_dist(x: float, y: float, width: int, height: int) -> float:
     return float(min(x, y, (width - 1) - x, (height - 1) - y))
+
+
+# ponytail: one slot per computation, so only the last field is remembered
+# (~4 arrays of image size); key by field if switching ever shows up in timings.
+_LAST: dict[str, tuple[np.ndarray, Any]] = {}
+
+
+def _remembered(slot: str, array: np.ndarray, compute: Callable[[np.ndarray], Any]) -> Any:
+    """``compute(array)``, reused while ``array`` is equal (parasite-only edits).
+
+    Compares contents, not identity. Callers must not mutate the returned value.
+    """
+    hit = _LAST.get(slot)
+    if hit is not None and np.array_equal(hit[0], array):
+        return hit[1]
+    value = compute(array)
+    _LAST[slot] = (array.copy(), value)
+    return value
+
+
+def _border_regions(
+    mask: np.ndarray,
+) -> tuple[np.ndarray, list[tuple[float, float, int, int, float]]]:
+    """Components of ``mask`` as ``(cy, cx, label, area, solidity)``, top-left first."""
+    cc_labels, _ = ndi.label(mask, structure=np.ones((3, 3), dtype=int))
+    regions = sorted(
+        (float(p.centroid[0]), float(p.centroid[1]), int(p.label), int(p.area), region_solidity(p.image, p.area))
+        for p in regionprops(cc_labels)
+    )
+    return cc_labels, regions
+
+
+def _background_edt(owner_labels: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    return ndi.distance_transform_edt(owner_labels == 0, return_indices=True)
 
 
 def _prepare_owner_labels(
@@ -345,21 +420,15 @@ def _prepare_owner_labels(
     if not np.any(border_mask):
         return labels, owned_borders
 
-    cc_labels, _ = ndi.label(border_mask, structure=np.ones((3, 3), dtype=int))
+    cc_labels, regions = _remembered("border", border_mask, _border_regions)
     new_labels = labels.copy()
     new_labels[border_mask] = 0
     provided = list(border_hosts or [])
     reserved_ids = {b.id for b in provided if b.id < 0}
     used_ids: set[int] = set()
-    for p in sorted(
-        regionprops(cc_labels),
-        key=lambda item: (float(item.centroid[0]), float(item.centroid[1])),
-    ):
-        area = int(p.area)
-        solidity = float(p.solidity)
+    for cy, cx, label, area, solidity in regions:
         if area < params.border_min_area or solidity < params.border_min_solidity:
             continue
-        cy, cx = p.centroid
         match = None
         for blocker in provided:
             if blocker.id in used_ids:
@@ -398,7 +467,7 @@ def _prepare_owner_labels(
             if blocker.id != raw_id:
                 blocker.id = raw_id
         owned_borders.append(blocker)
-        new_labels[cc_labels == p.label] = raw_id
+        new_labels[cc_labels == label] = raw_id
     provided_order = {id(blocker): index for index, blocker in enumerate(provided)}
     owned_borders.sort(key=lambda blocker: provided_order.get(id(blocker), len(provided)))
     return new_labels, owned_borders
@@ -534,6 +603,45 @@ def _unit_host_gap(
     return float(best)
 
 
+def _host_discs(hosts: list[HostObject]) -> np.ndarray:
+    """``(x, y, extent)`` per host, to skip hosts too far to own a unit."""
+    return np.array(
+        [
+            (h.x, h.y, _extent(h.x, h.y, h.equiv_radius, h.contour_xy))
+            for h in hosts
+        ],
+        dtype=np.float64,
+    ).reshape(-1, 3)
+
+
+def _unit_host_dists(
+    members: list[TargetObject],
+    hosts: list[HostObject],
+    discs: np.ndarray,
+    border_cap: float,
+    limit: Optional[float],
+) -> list[tuple[float, HostObject]]:
+    """``(gap, host)`` for hosts within ``limit`` of the unit, nearest first."""
+    near = hosts
+    if limit is not None and hosts:
+        xy = np.array([(m.x, m.y) for m in members], dtype=np.float64)
+        member_extent = max(
+            _extent(m.x, m.y, m.equiv_radius, m.contour_xy) for m in members
+        )
+        delta = discs[:, None, :2] - xy[None, :, :]
+        lower = np.hypot(delta[..., 0], delta[..., 1]).min(axis=1) - discs[:, 2]
+        near = [
+            hosts[i] for i in np.flatnonzero(lower <= limit + member_extent + 1e-6)
+        ]
+    dists = []
+    for host in near:
+        d = _unit_host_gap(members, host, border_cap)
+        if limit is None or d <= limit:
+            dists.append((d, host))
+    dists.sort(key=lambda item: (item[0], item[1].id))
+    return dists
+
+
 def _assign_cluster_units(
     clusters: list[list[TargetObject]],
     hosts: list[HostObject],
@@ -547,6 +655,8 @@ def _assign_cluster_units(
 ) -> set[int]:
     """Assign whole spatial clusters (and Voronoi-split subgroups) to owners."""
     cand_hosts = _unit_candidate_hosts(hosts, owned_borders)
+    discs = _host_discs(cand_hosts)
+    limit = eff_max if params.require_near_host else None
     border_cap = float(params.border_max_radius)
     tie_tol = float(params.cluster_tie_tolerance_px) * float(scale)
     handled_ids: set[int] = set()
@@ -576,12 +686,26 @@ def _assign_cluster_units(
     for group in clusters:
         for target in group:
             handled_ids.add(target.id)
-        dists: list[tuple[float, HostObject]] = []
-        for host in cand_hosts:
-            d = _unit_host_gap(group, host, border_cap)
-            if not params.require_near_host or d <= eff_max:
-                dists.append((d, host))
-        dists.sort(key=lambda item: (item[0], item[1].id))
+        # Grouping never mixes pins: at most one pinned owner per cluster.
+        pin = next(
+            (
+                t.host_id
+                for t in group
+                if t.manual and t.host_id is not None and t.host_id in owner_by_id
+            ),
+            None,
+        )
+        if pin is not None:
+            counts["n_clusters"] += 1
+            counts["n_cluster_members"] += len(group)
+            for target in group:
+                keep_manual = target.manual and target.host_id == pin
+                _set_member(target, owner_by_id[pin])
+                target.manual = keep_manual
+                target.in_cluster = True
+            counts["n_border_owned" if pin < 0 else "n_assigned"] += len(group)
+            continue
+        dists = _unit_host_dists(group, cand_hosts, discs, border_cap, limit)
         if not dists:
             counts["n_orphan_clusters"] += 1
             counts["n_clusters"] += 1
@@ -705,7 +829,7 @@ def _expand_split_families(
             for t in targets
             if not t.flagellated
             and t.class_id == params.assigned_class
-            and not t.manual
+            and not (t.manual and t.host_id is not None)
             and t.id not in excluded
             and t.id not in member_ids
         ),
@@ -725,6 +849,9 @@ def _expand_split_families(
             additions.setdefault(best_key[2], []).append(cand)
             member_ids.add(cand.id)
     for part_idx, extra in additions.items():
+        for cand in extra:
+            # A newcomer is not an explicit owner of the part it joins.
+            cand.manual = False
         parts[part_idx].extend(extra)
         parts[part_idx].sort(key=lambda t: t.id)
     return families, parts, member_ids
@@ -777,6 +904,8 @@ def _assign_manual_family_parts(
                 target.x, target.y, owner
             )
 
+    discs = _host_discs(cand_hosts)
+    limit = eff_max if params.require_near_host else None
     for part in parts:
         is_cluster_group = len(part) >= 2
         for target in part:
@@ -821,12 +950,7 @@ def _assign_manual_family_parts(
                 counts["n_assigned"] += len(part)
             continue
 
-        dists: list[tuple[float, HostObject]] = []
-        for host in cand_hosts:
-            d = _unit_host_gap(part, host, border_cap)
-            if not params.require_near_host or d <= eff_max:
-                dists.append((d, host))
-        dists.sort(key=lambda item: (item[0], item[1].id))
+        dists = _unit_host_dists(part, cand_hosts, discs, border_cap, limit)
         if not dists:
             if is_cluster_group:
                 counts["n_orphan_clusters"] += 1
@@ -912,9 +1036,7 @@ def associate(
     dist_map: Optional[np.ndarray] = None
     nearest_indices: Optional[np.ndarray] = None
     if owner_labels is not None and len(owner_by_id) > 0 and np.any(owner_labels != 0):
-        dist_map, nearest_indices = ndi.distance_transform_edt(
-            owner_labels == 0, return_indices=True
-        )
+        dist_map, nearest_indices = _remembered("edt", owner_labels, _background_edt)
 
     def _nearest_host(px: float, py: float) -> tuple[Optional[int], Optional[float], bool]:
         if not owner_by_id:

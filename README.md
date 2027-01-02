@@ -112,7 +112,7 @@ Select any image in the left-hand list to inspect it in the center viewer. The *
 | **Blue ring** | Uninfected host cell nucleus |
 | **Red thick ring** | Infected host cell nucleus (one consistent style for any positive count) |
 | **Red centroid-to-host line** | Assignment link: one per spatial cluster, tie sub-cluster, manual split part or assigned singleton; starts at the unweighted member-centroid and ends at the host nucleus center; subdued gray for discarded/excluded host, dashed for border-out, none for unassigned/extracellular groups |
-| **Green dashed contour** | Spatial cluster (or tie sub-cluster) of free amastigotes; follows the cluster live and hides with overlays |
+| **Green dashed contour** | Spatial cluster (or tie sub-cluster) of non-flagellated amastigotes, including ones you added, moved or assigned; follows the cluster live and hides with overlays |
 | **Red dot** | **Amastigote** (round, non-flagellated) |
 | **Yellow `X` (`T1`, `T2`, ...)** | **Trypomastigote** (flagellated amastigote — not counted as infection) |
 | **Orange circle** | Extracellular / floating amastigote (no valid host nucleus) |
@@ -130,14 +130,14 @@ Right-click a nucleus, parasite, empty image area or overlap to open the radial 
 | **Move a parasite** | Choose **Move** from its radial menu, then **Left-click** its new center (or drag it when the move tool is active) |
 | **Switch parasite class** | Right-click it and choose **Switch to amastigote (sin flagelo) / trypomastigote (con flagelo)**. Extracellular is derived automatically from an unassigned amastigote; there is no separate extracellular class. |
 | **Add a parasite** | Right-click empty image area and choose **Add amastigote / trypomastigote here**, or press `4` / `5` and click the image |
-| **Assign / unassign amastigotes** | In Combined view (`3`), choose **Assign** (`A`) then click the target nucleus (assigning one member of a cluster assigns the whole cluster; manual split parts stay atomic), or choose **Unassign** (`Shift+A`) to release it from its host. Both also work from the lasso menu; one `Ctrl+Z` undoes a group action. |
+| **Assign / unassign amastigotes** | In Combined view (`3`), choose **Assign** (`A`) then click the target nucleus, or choose **Unassign** (`Shift+A`) to release it from its host. Assigning one member assigns the whole cluster (manual split parts stay atomic) and parasites added next to it later take the same nucleus. Unassign acts only on the selection: one parasite leaves its cluster alone, and releasing locked members requires selecting the whole cluster. Both also work from the lasso menu; one `Ctrl+Z` undoes a group action. |
 | **Split / merge clusters** | Select a non-empty proper subset of one current spatial cluster (click or lasso), then choose **Separar cúmulo** (`S`) to split into manual parts; choose **Unir subcúmulos** (`Shift+S`) on a member of a split family to merge its parts back into automatic grouping. Conflicting part owners require unassigning/reassigning first; one `Ctrl+Z` undoes the split/merge. |
 | **Exclude a nucleus** | Choose **Exclude** (`E`) or press `E` then click the nucleus; repeat to remove the exclusion |
 | **Discard / restore a detection** | Choose **Discard** (`D`) then click the nucleus or parasite; discarded marks stay visible and can be restored by repeating **D** |
 | **Lock / unlock a mark** | Choose **Lock** (`K`); in the CH1 nuclei view `K` locks nucleus geometry, in the combined view it locks the nucleus and its owned parasites |
 | **Delete an added mark** | Choose **Delete** (`Del`) or press `Del` then click a nucleus or parasite you added manually; detector marks are discarded, not deleted |
 | **Undo last edit** | `Ctrl+Z` (or the **Undo** button; undo is per field) |
-| **Recalculate counts** | `R` or the **Recalculate** button; **Auto recalculate** runs after 8 edits or 1.5 s and pauses during gestures/menus |
+| **Recalculate counts** | `R` or the **Recalculate** button; **Auto recalculate** runs after every edit and pauses during gestures/menus |
 | **Zoom in / out** | Mouse scroll wheel (anchored at the cursor); each field remembers its zoom/pan view in memory and in the saved session |
 | **Pan image** | Hold **Space** + Left-Drag, or Middle-Click Drag |
 | **Fit image to window / actual size** | `F` fits the current field centered; `Shift+F` shows 1:1 pixels preserving the visible center |

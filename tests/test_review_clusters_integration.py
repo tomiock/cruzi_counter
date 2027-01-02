@@ -17,6 +17,7 @@ from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
 from biocounter.profiles.tcruzi.ui import TCRUZI_OVERLAY_LABELS, TCRUZI_OVERLAY_STYLE
 from biocounter.review.export import _cluster_groups_for_overlay, _overlay_inputs
 from biocounter.review.state import ReviewState
+from biocounter.review.service import ReviewService
 from biocounter.ui.canvas import ContourCanvas
 from _model_helpers import make_host, make_target
 
@@ -56,43 +57,144 @@ def _make_field_result(hosts, targets, *, shape=(300, 300)):
     return result, state
 
 
-def test_cluster_excluded_target_ids_prevents_bridging():
-    h1 = make_host(1, 100.0, 40.0, equiv_radius=20.0)
-    t1 = _target(1, 100.0, 100.0, 5.0)
-    t2 = _target(2, 114.0, 100.0, 5.0)
-    t3 = _target(3, 128.0, 100.0, 5.0)
+def _row(*targets, h1=None, h2=None):
+    hosts = [
+        h1 or make_host(1, 80.0, 50.0, equiv_radius=20.0),
+        h2 or make_host(2, 220.0, 50.0, equiv_radius=20.0),
+    ]
+    return _make_field_result(hosts, list(targets))
 
-    result, state = _make_field_result([h1], [t1, t2, t3])
-    assert len(state.cluster_groups(result)) == 1
-    assert [t.id for t in state.cluster_groups(result)[0]] == [1, 2, 3]
 
+def _units(state, result):
+    return [
+        (a.host_id, a.member_ids) for a in state.cluster_link_anchors(result)
+    ]
+
+
+def test_cluster_graph_membership_is_geometric():
     for attr in (
         "manual_kind_targets",
         "explicit_owner_targets",
-        "unassigned_targets",
-        "locked_targets",
         "moved_targets",
         "created_targets",
-        "discarded_targets",
+        "locked_targets",
     ):
-        r, s = _make_field_result([h1], [copy.deepcopy(t1), copy.deepcopy(t2), copy.deepcopy(t3)])
-        getattr(s, attr).add(2)
-        assert 2 in s.cluster_excluded_target_ids(r)
-        assert s.cluster_groups(r) == []
+        result, state = _row(
+            _target(1, 100.0, 100.0, host_id=1),
+            _target(2, 114.0, 100.0, host_id=1),
+            _target(3, 128.0, 100.0, host_id=1),
+        )
+        getattr(state, attr).add(2)
+        assert [[t.id for t in g] for g in state.cluster_groups(result)] == [[1, 2, 3]]
 
-    # Targets owned by a locked host are also excluded from bridging.
-    r_lock, s_lock = _make_field_result(
-        [h1],
-        [
-            copy.deepcopy(t1),
-            _target(2, 114.0, 100.0, 5.0, host_id=1),
-            copy.deepcopy(t3),
-        ],
+    for attr in ("unassigned_targets", "discarded_targets"):
+        result, state = _row(
+            _target(1, 100.0, 100.0),
+            _target(2, 114.0, 100.0),
+            _target(3, 128.0, 100.0),
+        )
+        getattr(state, attr).add(2)
+        assert state.cluster_groups(result) == []
+
+
+def test_added_and_moved_amastigotes_join_and_inherit_manual_owner():
+    result, state = _row(
+        _target(1, 100.0, 100.0),
+        _target(2, 112.0, 100.0),
+        _target(3, 200.0, 200.0),
     )
-    s_lock.locked_hosts.add(1)
-    assert 2 in s_lock.cluster_excluded_target_ids(r_lock)
-    assert s_lock.cluster_groups(r_lock) == []
+    # Manual assignment to the far nucleus keeps one unit with one link.
+    state.apply(result, "assign_host", ("parasite", 1), 2)
+    assert _units(state, result) == [(2, (1, 2))]
 
+    state.apply(result, "add_target:amastigote", None, (124.0, 100.0))
+    new_id = max(t.id for t in result.targets)
+    state.apply(result, "move_target", ("parasite", 3), (88.0, 100.0))
+    state.recalculate(result)
+
+    assert {t.host_id for t in result.targets} == {2}
+    assert _units(state, result) == [(2, (1, 2, 3, new_id))]
+
+
+def test_moved_pinned_amastigote_takes_the_owner_of_the_cluster_it_joins():
+    result, state = _row(
+        _target(1, 100.0, 100.0, host_id=1),
+        _target(2, 112.0, 100.0, host_id=1),
+        _target(3, 200.0, 200.0),
+    )
+    state.apply(result, "assign_host", ("parasite", 3), 2)
+    state.apply(result, "move_target", ("parasite", 3), (124.0, 100.0))
+    state.recalculate(result)
+
+    assert {t.host_id for t in result.targets} == {1}
+    assert 3 not in state.explicit_owner_targets
+
+
+def test_bridge_never_merges_different_manual_owners():
+    result, state = _row(
+        _target(1, 100.0, 100.0),
+        _target(2, 112.0, 100.0),
+        _target(3, 140.0, 100.0),
+        _target(4, 152.0, 100.0),
+    )
+    state.apply(result, "assign_host", ("parasite", 1), 1)
+    state.apply(result, "assign_host", ("parasite", 3), 2)
+    state.apply(result, "add_target:amastigote", None, (125.0, 100.0))
+    new_id = max(t.id for t in result.targets)
+    state.recalculate(result)
+
+    owners = {t.id: t.host_id for t in result.targets}
+    assert (owners[1], owners[2], owners[3], owners[4]) == (1, 1, 2, 2)
+    groups = [{t.id for t in g} for g in state.cluster_groups(result)]
+    assert len(groups) == 2
+    assert sum(new_id in g for g in groups) == 1
+    assert all(len({owners[i] for i in g}) == 1 for g in groups)
+
+
+@pytest.mark.parametrize("lock", ["member", "nucleus"])
+def test_lock_keeps_owner_and_newcomer_inherits_it(lock):
+    result, state = _row(
+        _target(1, 140.0, 60.0, host_id=2),
+        _target(2, 128.0, 60.0, host_id=2),
+    )
+    # Nucleus 1 is nearer, so an automatic recount would move them.
+    if lock == "member":
+        state.locked_targets.add(1)
+    else:
+        state.locked_hosts.add(2)
+    state.apply(result, "add_target:amastigote", None, (116.0, 60.0))
+    state.recalculate(result)
+    state.recalculate(result)
+
+    assert [t.host_id for t in result.targets] == [2, 2, 2]
+    assert len(state.cluster_groups(result)) == 1
+
+
+def test_cluster_actions_change_locked_members_but_lone_ones_are_refused(tmp_path):
+    h1 = make_host(1, 80.0, 50.0, equiv_radius=20.0)
+    h2 = make_host(2, 220.0, 50.0, equiv_radius=20.0)
+    t1 = _target(1, 100.0, 100.0, host_id=1)
+    t2 = _target(2, 112.0, 100.0, host_id=1)
+    win, res, app = _make_window_with_field(tmp_path, [h1, h2], [t1, t2])
+    try:
+        service = ReviewService(TCRUZI_PROFILE, DEFAULT_CONFIG)
+        service.state_for(res).locked_targets.add(2)
+        assert service.apply_transaction(res, "assign_host", ("parasite", 1), 2).changed
+        assert [t.host_id for t in res.targets] == [2, 2]
+
+        refused = service.apply_transaction(res, "unassign", ("parasite", 2))
+        assert refused.error and res.targets[1].host_id == 2
+
+        done = service.apply_transaction(
+            res, "unassign", (("parasite", 1), ("parasite", 2))
+        )
+        assert done.error is None
+        assert [t.host_id for t in res.targets] == [None, None]
+    finally:
+        win._dirty = False
+        win.editor.stop()
+        win.close()
+        app.processEvents()
 
 def test_atomic_assign_expands_to_full_cluster_and_tie_subcluster():
     h1 = make_host(1, 80.0, 50.0, equiv_radius=20.0)
@@ -125,17 +227,18 @@ def test_atomic_assign_expands_to_full_cluster_and_tie_subcluster():
 
 
 def test_build_cluster_contour_polygon_geometry():
-    t1 = _target(1, 100.0, 100.0, 5.0)
-    t2 = _target(2, 112.0, 100.0, 5.0)
-    assert build_cluster_contour_polygon([t1]) is None
-    poly = build_cluster_contour_polygon([t1, t2], padding_px=6.0)
-    assert poly is not None
-    assert poly.shape[1] == 2
-    assert len(poly) >= 10
-    assert float(poly[:, 0].min()) <= 100.0 - 5.0 - 4.0
-    assert float(poly[:, 0].max()) >= 112.0 + 5.0 + 4.0
-    poly2 = build_cluster_contour_polygon([t1, t2], padding_px=6.0)
-    assert np.array_equal(poly, poly2)
+    detected = _target(1, 100.0, 100.0, 14.0)
+    manual = _target(2, 160.0, 100.0, 0.0)  # point-placed: no area, far away
+    assert build_cluster_contour_polygon([detected]) is None
+    poly = build_cluster_contour_polygon([detected, manual], radius_px=11.0)
+    assert poly is not None and poly.shape[1] == 2
+    # Same reach around both members, and one outline holding both of them.
+    assert float(poly[:, 0].min()) == pytest.approx(89.0, abs=1.5)
+    assert float(poly[:, 0].max()) == pytest.approx(171.0, abs=1.5)
+    assert float(np.ptp(poly[:, 1])) == pytest.approx(22.0, abs=2.5)
+    assert np.array_equal(
+        poly, build_cluster_contour_polygon([detected, manual], radius_px=11.0)
+    )
 
 
 def test_export_cluster_groups_truth_only_and_overlay_pixels():
@@ -456,23 +559,18 @@ def test_gui_click_assign_expands_cluster_and_undo(tmp_path):
         click_scene(220.0, 50.0)  # host 2 nucleus -> emits assign
         app.processEvents()
 
-        dashed = [
-            item
-            for item in canvas._overlay_items
-            if isinstance(item, QGraphicsPolygonItem)
-            and item.pen().style() == Qt.CustomDashLine
-        ]
-        # Explicit overrides leave the cluster graph immediately, no auto timer.
-        assert dashed == []
-        canvas.draw_detections(res, show_overlays=True)
-        app.processEvents()
-        dashed = [
-            item
-            for item in canvas._overlay_items
-            if isinstance(item, QGraphicsPolygonItem)
-            and item.pen().style() == Qt.CustomDashLine
-        ]
-        assert dashed == []
+        # The assigned cluster stays one unit with its contour, no auto timer.
+        for redraw in (False, True):
+            if redraw:
+                canvas.draw_detections(res, show_overlays=True)
+                app.processEvents()
+            dashed = [
+                item
+                for item in canvas._overlay_items
+                if isinstance(item, QGraphicsPolygonItem)
+                and item.pen().style() == Qt.CustomDashLine
+            ]
+            assert len(dashed) == 1
 
 
         state = res.review_state

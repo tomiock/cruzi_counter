@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import copy
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Optional
 
 import numpy as np
@@ -24,6 +25,21 @@ class Geometry:
     mean_intensity: Optional[float] = None
     peak_intensity: Optional[float] = None
 
+    def __deepcopy__(self, memo: dict[int, Any]) -> "Geometry":
+        # Every other field is a scalar and points are tuples: copying the list
+        # is a full copy, at a fraction of the cost of the generic recursion.
+        contour = None if self.contour_xy is None else list(self.contour_xy)
+        return replace(self, contour_xy=contour)
+
+
+def _copy_object(obj: Any, memo: dict[int, Any]) -> Any:
+    """Deep copy of a host/target: only geometry and measurements are mutable."""
+    clone = object.__new__(type(obj))
+    clone.__dict__.update(obj.__dict__)
+    clone.geometry = copy.deepcopy(obj.geometry, memo)
+    clone.measurements = dict(obj.measurements)
+    return clone
+
 
 @dataclass
 class HostObject:
@@ -39,6 +55,8 @@ class HostObject:
     uncertainty_reason: Optional[str] = None
     confidence: Optional[float] = None
     measurements: dict[str, float] = field(default_factory=dict)
+
+    __deepcopy__ = _copy_object
 
     # Compatibility accessors for phase-2 consumers that are decomposed later.
     @property
@@ -227,6 +245,8 @@ class TargetObject:
     confidence: Optional[float] = None
     measurements: dict[str, float] = field(default_factory=dict)
     count_state: Optional[str] = None
+
+    __deepcopy__ = _copy_object
 
     # Compatibility accessors for phase-2 consumers that are decomposed later.
     @property

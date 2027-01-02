@@ -1278,7 +1278,7 @@ class ReviewState(MergeMixin):
         if name == "assign_host":
             return self._assign(result, selection, payload)
         if name == "unassign_host":
-            return self._unassign(result, selection)
+            return self._unassign(result, selection, payload)
         if name in ("exclude", "exclude_host", "exclude_target"):
             return self._exclude(result, selection)
         if name in ("discard", "discard_host", "discard_target"):
@@ -1502,12 +1502,20 @@ class ReviewState(MergeMixin):
     def _move_parasite(
         self, result: Any, selection: Any, payload: Any
     ) -> bool:
-        _, _, parasite = self._require_selection(result, selection, "parasite")
+        _, parasite_id, parasite = self._require_selection(
+            result, selection, "parasite"
+        )
         self._ensure_parasite_editable(parasite, "moving it")
         x, y = _normalize_point(payload)
         if float(parasite.x) == x and float(parasite.y) == y:
             return False
-        parasite_id = int(parasite.id)
+        # A pinned parasite that moves next to new neighbours joins them and
+        # takes their owner instead of dragging its own onto them.
+        mates_before = (
+            self._cluster_mates(result, parasite_id)
+            if parasite.manual and parasite.host_id is not None
+            else None
+        )
         if (
             parasite_id not in self.created_targets
             and parasite_id not in self.moved_targets
@@ -1520,7 +1528,26 @@ class ReviewState(MergeMixin):
         parasite.y = y
         self.moved_targets.add(parasite_id)
         self._remove_target_from_split_families(parasite_id)
+        if mates_before is not None:
+            owner = parasite.host_id
+            explicit = parasite_id in self.explicit_owner_targets
+            parasite.host_id = None
+            parasite.manual = False
+            self.explicit_owner_targets.discard(parasite_id)
+            if not self._cluster_mates(result, parasite_id) - mates_before:
+                parasite.host_id = owner
+                parasite.manual = True
+                if explicit:
+                    self.explicit_owner_targets.add(parasite_id)
         return True
+
+    def _cluster_mates(self, result: Any, target_id: int) -> set[int]:
+        """IDs sharing an automatic cluster with ``target_id`` (itself included)."""
+        for group in self.cluster_groups(result):
+            ids = {int(m.id) for m in group}
+            if target_id in ids:
+                return ids
+        return set()
 
     def _resolve_manual_kind(self, kind_id: str) -> tuple[str, bool]:
         resolver = _policy_hook(self.profile, "resolve_manual_kind")
@@ -1596,7 +1623,6 @@ class ReviewState(MergeMixin):
         _, parasite_id, parasite = self._require_selection(
             result, selection, "parasite"
         )
-        self._ensure_parasite_editable(parasite, "assigning it")
         assignment_class = self._manual_assignment_class(parasite.class_id)
         if assignment_class is None or parasite.flagellated:
             raise ValueError("Only host-assignable targets can be assigned.")
@@ -1639,20 +1665,24 @@ class ReviewState(MergeMixin):
         else:
             for group in self.cluster_groups(result, cfg):
                 if any(int(m.id) == parasite_id for m in group):
-                    distinct_hosts = {m.host_id for m in group}
-                    if len(distinct_hosts) > 1:
+                    distinct_hosts = {m.host_id for m in group} - {None}
+                    # Tie subclusters are separate units; unowned newcomers
+                    # travel with whichever one was picked.
+                    if len(distinct_hosts) > 1 and parasite.host_id is not None:
                         targets_to_assign = [
-                            m for m in group if m.host_id == parasite.host_id
+                            m for m in group if m.host_id in (None, parasite.host_id)
                         ]
                     else:
                         targets_to_assign = list(group)
                     break
 
-        # Prevalidate all members before mutating any state.
+        # Prevalidate all members before mutating any state.  An action on a
+        # cluster also moves its locked members; a lone locked one is refused.
+        if len(targets_to_assign) < 2:
+            self._ensure_parasite_editable(parasite, "assigning it")
         validated: list[tuple[int, Any, str]] = []
         for member in targets_to_assign:
             mid = int(member.id)
-            self._ensure_parasite_editable(member, "assigning it")
             m_class = self._manual_assignment_class(member.class_id)
             if m_class is None or member.flagellated:
                 raise ValueError("Only host-assignable targets can be assigned.")
@@ -1685,11 +1715,15 @@ class ReviewState(MergeMixin):
             any_changed = any_changed or changed
         return any_changed
 
-    def _unassign(self, result: Any, selection: Any) -> bool:
+    def _unassign(
+        self, result: Any, selection: Any, whole_cluster_ids: Any = None
+    ) -> bool:
         _, parasite_id, parasite = self._require_selection(
             result, selection, "parasite"
         )
-        self._ensure_parasite_editable(parasite, "unassigning it")
+        # Unassigning a whole cluster releases its locked members too.
+        if parasite_id not in (whole_cluster_ids or ()):
+            self._ensure_parasite_editable(parasite, "unassigning it")
         if not self._is_assignable(parasite.class_id) or parasite.flagellated:
             raise ValueError("Only host-assignable targets can be unassigned.")
         targets = [parasite]
@@ -2177,22 +2211,33 @@ class ReviewState(MergeMixin):
     # -------------------------------------------------------------- association
 
     def cluster_excluded_target_ids(self, result: Any) -> frozenset[int]:
-        """Return target IDs that must stay out of the spatial cluster graph."""
-        excluded: set[int] = (
-            {int(v) for v in self.manual_kind_targets}
-            | {int(v) for v in self.explicit_owner_targets}
-            | {int(v) for v in self.unassigned_targets}
-            | {int(v) for v in self.locked_targets}
-            | {int(v) for v in self.moved_targets}
-            | {int(v) for v in self.created_targets}
-            | {int(v) for v in self.discarded_targets}
-        )
-        locked_hosts = {int(v) for v in self.locked_hosts}
-        if locked_hosts:
-            for p in getattr(result, "targets", ()):
-                if p.host_id is not None and int(p.host_id) in locked_hosts:
-                    excluded.add(int(p.id))
+        """Return target IDs that must stay out of the spatial cluster graph.
+
+        Only targets without a current place in it: discarded, explicitly
+        unassigned, locked orphans, and explicit links to a discarded nucleus.
+        """
+        excluded: set[int] = {
+            int(v) for v in self.unassigned_targets | self.discarded_targets
+        }
+        for p in getattr(result, "targets", ()):
+            target_id = int(p.id)
+            if (p.host_id is None and target_id in self.locked_targets) or (
+                p.host_id in self.discarded_hosts
+                and target_id in self.explicit_owner_targets
+            ):
+                excluded.add(target_id)
         return frozenset(excluded)
+
+    def whole_cluster_target_ids(
+        self, result: Any, selected_ids: set[int]
+    ) -> frozenset[int]:
+        """IDs belonging to clusters whose every member is in ``selected_ids``."""
+        whole: set[int] = set()
+        for group in self.cluster_contour_groups(result):
+            ids = {int(m.id) for m in group}
+            if ids <= selected_ids:
+                whole |= ids
+        return frozenset(whole)
 
     def find_split_family(self, target_id: int) -> Optional[tuple[int, int]]:
         """Return ``(family_idx, part_idx)`` for ``target_id``, or None."""
@@ -2435,13 +2480,6 @@ class ReviewState(MergeMixin):
         config: Optional[ConfigValues] = None,
     ) -> list[list[Any]]:
         """Return current automatic spatial clusters (>=2) via the active profile."""
-        associator = getattr(
-            getattr(self.profile, "strategies", None), "associator", None
-        )
-        group_fn = getattr(associator, "cluster_groups", None)
-        if group_fn is None:
-            return []
-        cfg = self._resolve_config(config, result)
         discarded_hosts = {int(v) for v in self.discarded_hosts}
         discarded_targets = {int(v) for v in self.discarded_targets}
         active_hosts = [
@@ -2452,14 +2490,40 @@ class ReviewState(MergeMixin):
             for t in getattr(result, "targets", ())
             if int(t.id) not in discarded_targets
         ]
-        excluded = self.cluster_excluded_target_ids(result)
-        excluded = excluded | frozenset(self.split_family_target_ids())
+        locked_hosts = {int(v) for v in self.locked_hosts}
+        pinned = {int(v) for v in self.explicit_owner_targets | self.locked_targets}
+        pinned.update(int(t.id) for t in active_targets if t.host_id in locked_hosts)
+        return self._spatial_clusters(
+            active_targets,
+            active_hosts,
+            self._resolve_config(config, result),
+            excluded=self.cluster_excluded_target_ids(result)
+            | self.split_family_target_ids(),
+            pinned=pinned,
+        )
+
+    def _spatial_clusters(
+        self,
+        targets: list[Any],
+        hosts: list[Any],
+        config: ConfigValues,
+        *,
+        excluded: frozenset[int],
+        pinned: set[int],
+    ) -> list[list[Any]]:
+        associator = getattr(
+            getattr(self.profile, "strategies", None), "associator", None
+        )
+        group_fn = getattr(associator, "cluster_groups", None)
+        if group_fn is None:
+            return []
         return list(
             group_fn(
-                active_targets,
-                active_hosts,
-                cfg,
+                targets,
+                hosts,
+                config,
                 excluded_target_ids=excluded,
+                pinned_target_ids=frozenset(pinned),
             )
         )
 
@@ -2814,10 +2878,31 @@ class ReviewState(MergeMixin):
         )
         diag = assoc.diagnostics
 
+        # A newcomer to a cluster that already belongs to a locked nucleus
+        # inherits that owner instead of being redirected.
+        inherited: set[int] = set()
+        if locked_hosts:
+            for group in self._spatial_clusters(
+                work_parasites,
+                [*work_nuclei, *work_borders],
+                cfg,
+                excluded=cluster_excluded | self.split_family_target_ids(),
+                pinned=forced_manual_ids,
+            ):
+                pinned_hosts = {
+                    m.host_id
+                    for m in group
+                    if int(m.id) in forced_manual_ids and m.host_id in locked_hosts
+                }
+                inherited.update(
+                    int(m.id) for m in group if m.host_id in pinned_hosts
+                )
+
         stolen = [
             work
             for work in work_parasites
             if work.host_id in locked_hosts
+            and int(work.id) not in inherited
             and not (
                 orig_parasites[int(work.id)].host_id
                 == work.host_id
