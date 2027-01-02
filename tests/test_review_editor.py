@@ -184,10 +184,8 @@ def _make_window(
     qapp.processEvents()
     win.editor.fit_view()
     qapp.processEvents()
-    auto = _button(win, "review_auto")
-    if auto.isChecked():
-        QTest.mouseClick(auto, Qt.LeftButton)
-        qapp.processEvents()
+    win.editor.act_auto.setChecked(False)
+    qapp.processEvents()
     return win
 
 
@@ -196,12 +194,6 @@ def _close_window(win: BiocounterMainWindow, qapp) -> None:
     win.editor.stop()
     win.close()
     qapp.processEvents()
-
-
-def _combo(win: BiocounterMainWindow, name: str) -> QComboBox:
-    combo = win.findChild(QComboBox, name)
-    assert combo is not None, f"missing host control {name!r}"
-    return combo
 
 
 def _button(win: BiocounterMainWindow, name: str) -> QPushButton:
@@ -334,7 +326,7 @@ def _select_field(win: BiocounterMainWindow, index: int, qapp) -> None:
 
 
 def _recalculate(win: BiocounterMainWindow, qapp) -> None:
-    QTest.mouseClick(_button(win, "review_recalculate"), Qt.LeftButton)
+    win.editor.act_recalculate.trigger()
     qapp.processEvents()
 
 
@@ -1132,12 +1124,13 @@ def test_english_canvas_legend_and_toolbar_mnemonics(tmp_path: Path, qapp):
 
         for button_name, label in (
             ("review_links", "L\u0332inks"),
-            ("review_mask", "Segmented border"),
-            ("review_recalculate", "R\u0332ecalculate"),
+            ("review_mask", "Borders"),
+            ("review_undo", "Undo (Ctrl+Z)"),
         ):
             text = _button(win, button_name).text()
             assert text == label and "&" not in text
-        assert {c.objectName() for c in win.findChildren(QComboBox)} == {"review_channel"}
+        assert win.editor.act_recalculate.text() == "R\u0332ecalculate"
+        assert win.findChildren(QComboBox) == []
         assert win.list_images.count() == 2
         assert win.findChild(QWidget, "review_apply_action") is None
         assert win.findChild(QWidget, "review_direct") is None
@@ -1434,7 +1427,7 @@ def test_overlap_chooser_proposes_parasite_then_explicit_target_actions(tmp_path
         p1 = next(p for p in result.parasites if p.id == 1)
         p2 = next(p for p in result.parasites if p.id == 2)
         initial_stats = result.stats.to_dict()
-        assert _combo(win, "review_channel").currentText() == "Combined"
+        assert win.editor.view_buttons["combined"].isChecked()
         assert canvas.scope == "combined"
 
         # Mixed left-click asks first: no immediate selection, mutation or actions.
@@ -1976,30 +1969,24 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
         canvas = _canvas(win)
         p3 = next(p for p in result.parasites if p.id == 3)
         n2 = next(n for n in result.nuclei if n.id == 2)
-        channel = _combo(win, "review_channel")
-        assert channel.currentText() == "Combined"
+        views = win.editor.view_buttons
+        assert views["combined"].isChecked()
         assert canvas.scope == "combined"
-        assert channel.count() == 3
-        assert [channel.itemText(i) for i in range(channel.count())] == [
-            "Combined",
-            "Nuclei (CH1)",
-            "Parasites (CH2)",
-        ]
-        assert [channel.itemData(i, Qt.UserRole) for i in range(channel.count())] == [
-            "combined",
-            "ch1",
-            "ch2",
-        ]
-        assert "id: ch1" in channel.itemData(1, Qt.ToolTipRole)
-        assert "role: host" in channel.itemData(1, Qt.ToolTipRole)
-        assert "id: ch2" in channel.itemData(2, Qt.ToolTipRole)
-        assert "role: target" in channel.itemData(2, Qt.ToolTipRole)
+        assert {scope: button.text() for scope, button in views.items()} == {
+            "ch1": "Nuclei  1",
+            "ch2": "Parasites  2",
+            "combined": "Combined  3",
+        }
+        assert "id: ch1" in views["ch1"].toolTip()
+        assert "role: host" in views["ch1"].toolTip()
+        assert "id: ch2" in views["ch2"].toolTip()
+        assert "role: target" in views["ch2"].toolTip()
         assert set(win.editor._display_settings) == {"ch1", "ch2"}
 
         _select_parasite(win, 3, qapp)
         QTest.keyClick(canvas, Qt.Key_1)
         qapp.processEvents()
-        assert canvas.scope == "ch1" and channel.currentText() == "Nuclei (CH1)"
+        assert canvas.scope == "ch1" and views["ch1"].isChecked()
         assert canvas.selection is None
         _scene_click(canvas, p3.x, p3.y, qapp)
         assert canvas.selection is None
@@ -2008,7 +1995,7 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
 
         QTest.keyClick(canvas, Qt.Key_2)
         qapp.processEvents()
-        assert canvas.scope == "ch2" and channel.currentText() == "Parasites (CH2)"
+        assert canvas.scope == "ch2" and views["ch2"].isChecked()
         assert canvas.selection is None
         _scene_click(canvas, n2.x, n2.y, qapp)
         assert canvas.selection is None
@@ -2017,17 +2004,17 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
 
         QTest.keyClick(canvas, Qt.Key_3)
         qapp.processEvents()
-        assert canvas.scope == "combined" and channel.currentText() == "Combined"
+        assert canvas.scope == "combined" and views["combined"].isChecked()
         assert canvas.selection == ("parasite", 3)
         _scene_click(canvas, p3.x, p3.y, qapp)
         assert canvas.selection == ("parasite", 3)
         _scene_click(canvas, n2.x, n2.y, qapp)
         assert canvas.selection == ("nucleus", 2)
 
-        channel.setCurrentIndex(channel.findData("ch2"))
+        views["ch2"].click()
         qapp.processEvents()
         assert canvas.scope == "ch2" and canvas.selection is None
-        channel.setCurrentIndex(channel.findData("combined"))
+        views["combined"].click()
         qapp.processEvents()
         assert canvas.scope == "combined"
 
@@ -2068,7 +2055,7 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
             canvas.viewport(), Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 350, 280)
         )
         assert canvas.has_gesture
-        channel.setCurrentIndex(channel.findData("ch2"))
+        views["ch2"].click()
         qapp.processEvents()
         assert not canvas.has_gesture
         assert "review (shift+r)" in _tool_target_text(win).lower()
@@ -2574,6 +2561,8 @@ def test_radial_sticky_add_cursor_glyphs_and_click_semantics(tmp_path: Path, qap
         qapp.processEvents()
         assert not canvas.has_gesture
         assert "nuclei (n)" in _tool_target_text(win).lower()
+        # QTest keeps the button held across windows unless it is released.
+        QTest.mouseRelease(canvas.viewport(), Qt.LeftButton, Qt.NoModifier, _view_pos(canvas, 300, 140))
         QTest.keyClick(canvas, Qt.Key_Escape)
         qapp.processEvents()
         assert "review (shift+r)" in _tool_target_text(win).lower()
@@ -2681,7 +2670,7 @@ def test_native_windows_radial_activates_parasite_cursor(tmp_path, qapp, native_
         native_user32.SetForegroundWindow(hwnd)
         canvas = _canvas(win)
         viewport = canvas.viewport()
-        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("ch2"))
+        win.editor.view_buttons["ch2"].click()
         QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 320, 160)))
         QTest.qWait(80)
         QCursor.setPos(viewport.mapToGlobal(_view_pos(canvas, 350, 160)))
@@ -2743,8 +2732,7 @@ def test_production_editor_edits_dirty_named_save_reload_pending_and_decisions(
     win = _make_window(tmp_path, qapp, session=session)
     try:
         _select_field(win, 0, qapp)
-        auto = _button(win, "review_auto")
-        assert not auto.isChecked(), "auto-recalculate must be off for deterministic edits"
+        assert not win.editor.act_auto.isChecked(), "auto-recalculate must be off for deterministic edits"
         assert win._dirty is False
         field_a, field_b = win.session.results
         assert field_a.review_state is not None and field_a.review_state.is_empty()
@@ -3468,14 +3456,14 @@ def test_lasso_group_resets_on_click_escape_mode_scope_and_field(tmp_path: Path,
         # but clears when its marks are out of scope.
         _lasso_scene(canvas, qapp, _LASSO_CLUSTER)
         assert set(canvas.lasso_selection) == expected
-        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("ch2"))
+        win.editor.view_buttons["ch2"].click()
         qapp.processEvents()
         assert set(canvas.lasso_selection) == expected
-        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("ch1"))
+        win.editor.view_buttons["ch1"].click()
         qapp.processEvents()
         assert canvas.lasso_selection == ()
         assert _lasso_count_text(win) == ""
-        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("combined"))
+        win.editor.view_buttons["combined"].click()
         qapp.processEvents()
 
         # Switching field clears it.
@@ -3856,7 +3844,7 @@ def test_lasso_redetect_area_empty_offers_scope_stages_adds_inside_only_and_undo
         assert result.applied_config == make_config()
 
         # CH2-only scope runs only the parasite stage and adds only inside.
-        _combo(win, "review_channel").setCurrentIndex(_combo(win, "review_channel").findData("ch2"))
+        win.editor.view_buttons["ch2"].click()
         win.sp_par_core.setValue(40.0)
         qapp.processEvents()
         ch2_area = ((60, 250), (150, 250), (150, 320), (60, 320))

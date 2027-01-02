@@ -541,7 +541,7 @@ def test_relink_preserves_manual_links_and_avoids_noop_undo(window, tmp_path: Pa
 def test_contour_edit_recomputes_association_and_coalesces_undo(
     window, tmp_path: Path, qapp
 ):
-    _review_button(window, "review_auto").setChecked(False)
+    window.editor.act_auto.setChecked(False)
     cfg = make_config(max_cytoplasm_distance_px=10.0)
     n = _nuc(1, 100, 100, radius=40.0)
     p = _ama(1, 147, 100, assigned=1, manual=False)
@@ -1383,9 +1383,7 @@ def test_gui_contour_draw_vertex_edit_recalculate_and_reload_keep_labels(
     )
     res.recompute_association(cfg)
     assert parasite.kind == "amastigote" and not parasite.flagellated and parasite.assigned_cell_id is None
-    auto_check = window.findChild(QCheckBox, "review_auto")
-    if auto_check is not None:
-        auto_check.setChecked(False)
+    window.editor.act_auto.setChecked(False)
     sess = SessionData(root_dir=str(tmp_path), config=cfg, results=[res])
     window._load_session_object(sess, dirty=False)
 

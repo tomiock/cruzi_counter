@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QTabWidget,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -185,7 +186,7 @@ class BiocounterMainWindow(QMainWindow):
                 QToolButton:hover { background-color: #343b49; }
                 QPushButton { background-color: #2d3442; color: #e2e8f0; border: 1px solid #444d5e; border-radius: 4px; padding: 5px 10px; }
                 QPushButton:hover { background-color: #394254; }
-                QPushButton:checked { background-color: #2f6feb; color: #ffffff; border-color: #4c86f9; font-weight: bold; }
+                QPushButton:checked { background-color: #2f6feb; color: #ffffff; border-color: #4c86f9; }
                 QGroupBox { border: 1px solid #353c4a; border-radius: 5px; margin-top: 8px; padding-top: 10px; font-weight: bold; }
                 QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #9db4d0; }
                 QListWidget { background-color: #161920; color: #e2e8f0; border: 1px solid #353c4a; }
@@ -212,7 +213,7 @@ class BiocounterMainWindow(QMainWindow):
                 QToolButton:hover { background-color: #eaeef2; }
                 QPushButton { background-color: #ffffff; color: #1f2328; border: 1px solid #c5cdd6; border-radius: 4px; padding: 5px 10px; }
                 QPushButton:hover { background-color: #eaeef2; }
-                QPushButton:checked { background-color: #0969da; color: #ffffff; border-color: #0550ae; font-weight: bold; }
+                QPushButton:checked { background-color: #0969da; color: #ffffff; border-color: #0550ae; }
                 QGroupBox { border: 1px solid #d0d7de; border-radius: 5px; margin-top: 8px; padding-top: 10px; font-weight: bold; background-color: #ffffff; }
                 QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #0969da; }
                 QListWidget { background-color: #ffffff; color: #1f2328; border: 1px solid #d0d7de; }
@@ -239,11 +240,14 @@ class BiocounterMainWindow(QMainWindow):
     def _apply_keys(self) -> None:
         for action, action_id in self._key_actions:
             action.setShortcuts(sequences(action_id))
-        self.act_save.setToolTip(with_key("Save session", "save"))
-        self.act_save_as.setToolTip(with_key("Save session as\u2026", "save_as"))
-        self.btn_mark_reviewed_next.setText(
-            with_key("Mark Reviewed & Next", "mark_reviewed")
-        )
+        for action, tip, action_id in (
+            (self.act_save, "Save session", "save"),
+            (self.act_save_as, "Save session as\u2026", "save_as"),
+            (self.act_previous, "Previous photo", "previous_photo"),
+            (self.act_next, "Next photo", "next_photo"),
+            (self.act_mark_reviewed, "Mark reviewed and go to next", "mark_reviewed"),
+        ):
+            action.setToolTip(with_key(tip, action_id))
 
     def _on_edit_controls(self) -> None:
         dialog = ControlsDialog(
@@ -259,18 +263,33 @@ class BiocounterMainWindow(QMainWindow):
     # ------------------------------------------------------------------ UI
 
     def _build_ui(self) -> None:
+        # Top bar: the photo queue. File and settings commands live in menus;
+        # how the image is viewed is in the editor's own row.
         tb = QToolBar("Main", self)
         tb.setMovable(False)
         tb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.addToolBar(tb)
 
-        act_open = QAction("Open Folder & Auto-Count", self)
-        act_open.triggered.connect(self._on_open_folder)
-        tb.addAction(act_open)
+        def menu_button(text: str) -> QMenu:
+            menu = QMenu(self)
+            button = QToolButton(self)
+            button.setText(text)
+            button.setMenu(menu)
+            button.setPopupMode(QToolButton.InstantPopup)
+            button.setStyleSheet("QToolButton::menu-indicator { image: none; }")
+            tb.addWidget(button)
+            return menu
 
-        act_load = QAction("Load Session", self)
+        def spacer() -> None:
+            widget = QWidget(self)
+            widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+            widget.setStyleSheet("background: transparent;")
+            tb.addWidget(widget)
+
+        act_open = QAction("Open folder\u2026", self)
+        act_open.triggered.connect(self._on_open_folder)
+        act_load = QAction("Load session\u2026", self)
         act_load.triggered.connect(self._on_load_session)
-        tb.addAction(act_load)
 
         self.act_save = QAction(
             self.style().standardIcon(QStyle.SP_DialogSaveButton),
@@ -279,54 +298,63 @@ class BiocounterMainWindow(QMainWindow):
         )
         self.act_save.setEnabled(False)
         self.act_save.triggered.connect(self._on_save_session)
-        tb.addAction(self.act_save)
 
         self.act_save_as = QAction("Save as\u2026", self)
         self.act_save_as.setEnabled(False)
         self.act_save_as.triggered.connect(self._on_save_session_as)
-        tb.addAction(self.act_save_as)
 
-        tb.addSeparator()
-
-        act_export = QAction("Export Excel (.xlsx)", self)
+        act_export = QAction("Export Excel (.xlsx)\u2026", self)
         act_export.triggered.connect(self._on_export_excel)
-        tb.addAction(act_export)
 
-        tb.addSeparator()
+        # Menu entries are not on screen, so the window has to own their shortcuts.
+        self.addActions([self.act_save_as, act_export])
 
-        act_prev = QAction("\u2190 Prev", self)
-        act_prev.triggered.connect(lambda: self._step_image(-1))
-        tb.addAction(act_prev)
+        file_menu = menu_button("File \u25be")
+        file_menu.addActions([act_open, act_load])
+        file_menu.addSeparator()
+        file_menu.addActions([self.act_save, self.act_save_as])
+        file_menu.addSeparator()
+        file_menu.addAction(act_export)
+        tb.addAction(self.act_save)
+        spacer()
 
-        act_next = QAction("Next \u2192", self)
-        act_next.triggered.connect(lambda: self._step_image(1))
-        tb.addAction(act_next)
+        self.act_previous = QAction("\u2190", self)
+        self.act_previous.triggered.connect(lambda: self._step_image(-1))
+        tb.addAction(self.act_previous)
 
-        act_mark = QAction("Mark Reviewed & Next", self)
-        act_mark.triggered.connect(self._on_mark_reviewed_and_next)
-        tb.addAction(act_mark)
+        self.act_mark_reviewed = QAction("\u2713 Reviewed && next", self)
+        self.act_mark_reviewed.triggered.connect(self._on_mark_reviewed_and_next)
+        tb.addAction(self.act_mark_reviewed)
+        tb.widgetForAction(self.act_mark_reviewed).setStyleSheet(
+            "QToolButton { background-color: #238636; border: 1px solid #2ea043;"
+            " color: white; font-weight: bold; }"
+        )
+
+        self.act_next = QAction("\u2192", self)
+        self.act_next.triggered.connect(lambda: self._step_image(1))
+        tb.addAction(self.act_next)
+
+        self.act_exclude_photo = QAction("Exclude photo", self)
+        self.act_exclude_photo.setEnabled(False)
+        self.act_exclude_photo.triggered.connect(self._on_toggle_exclude_current)
+        tb.addAction(self.act_exclude_photo)
+        spacer()
 
         self._key_actions = (
             (self.act_save, "save"),
             (self.act_save_as, "save_as"),
             (act_export, "export"),
-            (act_prev, "previous_photo"),
-            (act_next, "next_photo"),
-            (act_mark, "mark_reviewed"),
+            (self.act_previous, "previous_photo"),
+            (self.act_next, "next_photo"),
+            (self.act_mark_reviewed, "mark_reviewed"),
         )
 
-        tb.addSeparator()
-        self.act_theme = QAction("Light Mode", self)
-        self.act_theme.triggered.connect(self._on_toggle_theme)
-        tb.addAction(self.act_theme)
+        settings_menu = menu_button("Settings \u25be")
         act_controls = QAction("Controls\u2026", self)
         act_controls.triggered.connect(self._on_edit_controls)
-        tb.addAction(act_controls)
-        tb.addSeparator()
-        self.act_exclude_photo = QAction("Exclude photo", self)
-        self.act_exclude_photo.setEnabled(False)
-        self.act_exclude_photo.triggered.connect(self._on_toggle_exclude_current)
-        tb.addAction(self.act_exclude_photo)
+        self.act_theme = QAction("Light Mode", self)
+        self.act_theme.triggered.connect(self._on_toggle_theme)
+        settings_menu.addActions([act_controls, self.act_theme])
 
         splitter = QSplitter(Qt.Horizontal, self)
         self.setCentralWidget(splitter)
@@ -360,6 +388,8 @@ class BiocounterMainWindow(QMainWindow):
         )
         self.editor.config = self.config
         self.editor.field_edited.connect(self._on_field_edited)
+        settings_menu.addSeparator()
+        settings_menu.addActions([self.editor.act_recalculate, self.editor.act_auto])
         center_lay.addWidget(self.editor)
         splitter.addWidget(center_w)
 
@@ -408,9 +438,6 @@ class BiocounterMainWindow(QMainWindow):
         self.chk_reviewed.stateChanged.connect(self._on_toggle_reviewed)
         stats_lay.addWidget(self.chk_reviewed)
 
-        self.btn_mark_reviewed_next = QPushButton()
-        self.btn_mark_reviewed_next.clicked.connect(self._on_mark_reviewed_and_next)
-        stats_lay.addWidget(self.btn_mark_reviewed_next)
 
         btn_reassoc = QPushButton("Re-link Targets to Nearest Hosts")
         btn_reassoc.clicked.connect(self._on_relink_current)

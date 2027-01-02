@@ -99,7 +99,7 @@ just release             # tag, push tag, and publish GitHub release
 ## 3. Step-by-Step Guide (Inside the App)
 
 ### Step 1 — Load & Auto-Count a Folder
-1. Click **Open Folder & Auto-Count** in the top toolbar.
+1. Open **File ▾ → Open folder…** in the top bar.
 2. Select the top-level experiment folder (e.g., `my_experiment/`).
 3. Wait for the progress bar to finish (~1–2 seconds per image on a normal CPU laptop).
 
@@ -121,7 +121,7 @@ Select any image in the left-hand list to inspect it in the center viewer. The *
 #### Radial Actions & Shortcuts
 Right-click a nucleus, parasite, empty image area or overlap to open the radial actions menu. **Left-click** an action to choose it; the chosen action stays **armed** (the cursor shows its icon) until you press **`Esc`** or choose another action. Apply an armed action with a **Left-click** on its target. When marks overlap, `←` / `→` switch the target while the menu is open. With a lasso group, `G`, `Shift+G`, `E`, `D`, `K` and `Del` act on the whole group.
 
-The keys below are the defaults. Toolbar **Controls…** rebinds them (primary and alternative key per action, saved for your user): left-click a key and press the new one, right-click to clear it. A key already in use moves to the new action. `Esc`, the radial arrows and mouse buttons are fixed.
+The keys below are the defaults. **Settings ▾ → Controls…** rebinds them (primary and alternative key per action, saved for your user): left-click a key and press the new one, right-click to clear it. A key already in use moves to the new action. `Esc`, the radial arrows and mouse buttons are fixed.
 
 | Action | Shortcut / Mouse |
 |---|---|
@@ -139,17 +139,17 @@ The keys below are the defaults. Toolbar **Controls…** rebinds them (primary a
 | **Lock / unlock a mark** | Choose **Lock** (`K`); in the CH1 nuclei view `K` locks nucleus geometry, in the combined view it locks the nucleus and its owned parasites |
 | **Delete an added mark** | Choose **Delete** (`Del`) or press `Del` then click a nucleus or parasite you added manually; detector marks are discarded, not deleted |
 | **Undo last edit** | `Ctrl+Z` (or the **Undo** button; undo is per field) |
-| **Recalculate counts** | `R` or the **Recalculate** button; **Auto recalculate** runs after every edit and pauses during gestures/menus |
+| **Recalculate counts** | `R` or **Settings ▾ → Recalculate**; **Settings ▾ → Auto recalculate** (on by default) runs after every edit and pauses during gestures/menus |
 | **Zoom in / out** | Mouse scroll wheel (anchored at the cursor); each field remembers its zoom/pan view in memory and in the saved session |
 | **Pan image** | Hold **Space** + Left-Drag, or Middle-Click Drag |
 | **Fit image to window / actual size** | `F` fits the current field centered; `Shift+F` shows 1:1 pixels preserving the visible center |
 | **Marks visibility / loupe** | Tap `V` to hide or show overlays (including cluster contours and links); hold `V` for a magnifier lens without marks |
-| **Switch channels** | View dropdown or `1` Nuclei (`CH1`), `2` Parasites (`CH2`), `3` `Combined` (derived max of host+target; no stored CH4 file). |
+| **Switch channels** | View buttons above the image or `1` Nuclei (`CH1`), `2` Parasites (`CH2`), `3` `Combined` (derived max of host+target; no stored CH4 file). |
 | **Display adjustments** | Two bottom-left icons (host / target) open popovers: Gain 50–350%, Black point 0–64, Contrast/gamma 0.5–2.0, Sharpening 0–100%, Illumination 0–100%. Hover previews, pin keeps open; Reset restores defaults. Display-only (does not alter images/detection/export) and persisted per session (`display_settings`). |
-| **Overlays** | `L` toggles assignment links; cluster contours follow overlays (`V`); segmented border of the selected nucleus is available from the radial/toolbar (no `S` shortcut, since `S` splits clusters). |
-| **Excluded photos** | Toolbar **Exclude photo** / **Restore photo** or right-click a row in the image list. Excluding a photo with edits asks for confirmation; the row shows a closed-eye indicator and strikethrough, navigation skips it, and opening it shows a read-only `Foto excluida` banner with restore. Excluded photos are omitted from Excel export. |
-| **Mark Reviewed & jump to next** | Click **Mark Reviewed & Next** or press `Ctrl+Enter`; use `←` / `→` to browse fields (skips excluded photos) |
-| **Save / Export / Close** | Visible **Save** button or `Ctrl+S` (saves directly to the current path, or opens Save As if unnamed); `Ctrl+Shift+S` **Save as…**; `Ctrl+E` exports Excel; `Esc` cancels the active gesture/menu or an active batch; closing prompts only for unsaved data edits |
+| **Overlays** | `L` toggles assignment links; cluster contours follow overlays (`V`); segmented border of the selected nucleus is available from the radial or the **Borders** button (no `S` shortcut, since `S` splits clusters). |
+| **Excluded photos** | **Exclude photo** / **Restore photo** in the top bar, or right-click a row in the image list. Excluding a photo with edits asks for confirmation; the row shows a closed-eye indicator and strikethrough, navigation skips it, and opening it shows a read-only `Photo excluded` banner with restore. Excluded photos are omitted from Excel export. |
+| **Mark Reviewed & jump to next** | Click **✓ Reviewed & next** in the top bar or press `Ctrl+Enter`; use `←` / `→` to browse fields (skips excluded photos) |
+| **Save / Export / Close** | Visible **Save** button or `Ctrl+S` (saves directly to the current path, or opens Save As if unnamed); `Ctrl+Shift+S` **Save as…** and `Ctrl+E` export to Excel are also under **File ▾**; `Esc` cancels the active gesture/menu or an active batch; closing prompts only for unsaved data edits |
 
 **Recalculate links** updates automatic associations for selected parasites, using
 the whole field to find possible hosts. `R` still recalculates the entire field.
@@ -180,10 +180,10 @@ recalculation until repaired.
 - **What is saved:** Counts, manual corrections, review decisions, split families, per-photo exclusions, per-field zoom/pan views and display adjustments, and the channel session manifest. Save takes an immediate snapshot of the current state without waiting for a pending auto-recalculation.
 - **Dirty indicator:** Data edits and exclude/restore actions mark the session dirty in the title/button; zoom, pan and visual display adjustments alone do not mark it dirty or trigger a close prompt. They are still saved with the next real save or any manual save.
 - **Automatic backup:** The app auto-saves every 10 minutes while there are unsaved data edits, writing an atomic sidecar `<session>.autosave.json` for named sessions (never overwriting the named session) or `biocounter_autosave.json` in the application data folder for unnamed sessions. A successful manual save marks the session clean and cleans up stale sidecars; Save As redirects autosave; save failures show a modal error and leave your work dirty and intact.
-- Later, click **Load Session** to resume exactly where you left off (per-field views and excluded photos included). Autosave sidecars are safety copies and are not opened automatically on startup.
+- Later, use **File ▾ → Load session…** to resume exactly where you left off (per-field views and excluded photos included). Autosave sidecars are safety copies and are not opened automatically on startup.
 
 ### Step 4 — Export Results to Excel
-1. Press **`Ctrl + E`** (or click **Export Excel (.xlsx)**). Pending review edits are resolved before the export snapshot is taken; photos marked as excluded are omitted. If every photo is excluded, the app informs you and does not create an empty export.
+1. Press **`Ctrl + E`** (or **File ▾ → Export Excel (.xlsx)…**). Pending review edits are resolved before the export snapshot is taken; photos marked as excluded are omitted. If every photo is excluded, the app informs you and does not create an empty export.
 2. Choose a filename (e.g., `experiment_results.xlsx`).
 3. Choose whether to embed side-by-side **Original + Annotated (`Conteo`)** images inside the Excel sheets:
    - **Yes:** Full visual report (larger file, takes ~20–60s for 100+ images).

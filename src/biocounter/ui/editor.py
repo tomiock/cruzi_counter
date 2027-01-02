@@ -17,7 +17,7 @@ from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
+    QButtonGroup,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -338,6 +338,15 @@ class ReviewEditor(QWidget):
         self.act_recalculate.setObjectName("review_action_recalculate")
         self.act_recalculate.setShortcutContext(Qt.WindowShortcut)
 
+        self.act_auto = QAction("Auto recalculate", self)
+        self.act_auto.setObjectName("review_auto")
+        self.act_auto.setCheckable(True)
+        self.act_auto.setChecked(True)
+        self.act_auto.setToolTip(
+            "Auto recalculate after every edit; waits for gestures, "
+            "menus/modals, and inactive fields"
+        )
+
         self.act_undo = QAction("Undo", self)
         self.act_undo.setObjectName("review_action_undo")
         self.act_undo.setShortcutContext(Qt.WindowShortcut)
@@ -358,51 +367,38 @@ class ReviewEditor(QWidget):
 
         ch_labels = self._channel_labels()
         ch_tooltips = self._channel_tooltips()
-        display_bar = QHBoxLayout()
-        display_bar.setContentsMargins(4, 3, 4, 3)
-        display_bar.setSpacing(6)
-        display_bar.addWidget(QLabel("View:", self))
-        self.cmb_channel = QComboBox(self)
-        self.cmb_channel.setObjectName("review_channel")
-        for scope in display_channel_scopes(self._ui):
-            label = ch_labels.get(scope, scope)
-            self.cmb_channel.addItem(label)
-            row = self.cmb_channel.count() - 1
-            self.cmb_channel.setItemData(row, scope, Qt.UserRole)
-            self.cmb_channel.setItemData(
-                row, ch_tooltips.get(scope, label), Qt.ToolTipRole
-            )
-        display_bar.addWidget(self.cmb_channel)
-        display_bar.addStretch(1)
-        root.addLayout(display_bar)
-
         review_bar = QHBoxLayout()
-        review_bar.setContentsMargins(4, 0, 4, 3)
+        review_bar.setContentsMargins(4, 3, 4, 3)
         review_bar.setSpacing(6)
 
-        # Texts and tooltips that name a key are set by apply_keys().
-        self.btn_recalculate = self._make_button("Recalculate", "review_recalculate")
+        # One exclusive button per view, in key order. Texts and tooltips that
+        # name a key are set by apply_keys().
+        shown = display_channel_scopes(self._ui)
+        view_group = QButtonGroup(self)
+        self.view_buttons: dict[str, QPushButton] = {}
+        for _key, scope in self._channel_keys():
+            if scope not in shown:
+                continue
+            button = self._make_button(
+                ch_labels.get(scope, scope),
+                f"review_view_{scope}",
+                checkable=True,
+                checked=scope == shown[0],
+                tooltip=ch_tooltips.get(scope, ch_labels.get(scope, scope)),
+            )
+            view_group.addButton(button)
+            self.view_buttons[scope] = button
+            review_bar.addWidget(button)
+
         self.btn_undo = self._make_button("Undo", "review_undo")
-        self.btn_auto = self._make_button(
-            "Auto recalculate",
-            "review_auto",
-            checkable=True,
-            checked=True,
-            tooltip=(
-                "Auto recalculate after every edit; waits for gestures, "
-                "menus/modals, and inactive fields"
-            ),
-        )
-        review_bar.addWidget(self.btn_recalculate)
         review_bar.addWidget(self.btn_undo)
-        review_bar.addWidget(self.btn_auto)
         review_bar.addStretch(1)
 
         self.btn_links = self._make_button(
             "Links", "review_links", checkable=True, checked=True
         )
         self.btn_mask = self._make_button(
-            "Segmented border",
+            "Borders",
             "review_mask",
             checkable=True,
             checked=False,
@@ -730,15 +726,17 @@ class ReviewEditor(QWidget):
         self.act_recalculate.triggered.connect(lambda: self.recalculate())
         self.act_undo.triggered.connect(lambda: self.undo())
 
-        self.btn_recalculate.clicked.connect(self._on_recalculate_clicked)
         self.btn_undo.clicked.connect(self._on_undo_clicked)
-        self.btn_auto.toggled.connect(self._on_auto_toggled)
+        self.act_auto.toggled.connect(self._on_auto_toggled)
         self.btn_fit.clicked.connect(self.fit_view)
         self.btn_one_to_one.clicked.connect(self.one_to_one)
         self.btn_inspector.toggled.connect(self.inspector.setVisible)
         self.btn_links.toggled.connect(self._refresh_overlays)
         self.btn_mask.toggled.connect(self.canvas.set_show_exact_boundary)
-        self.cmb_channel.currentIndexChanged.connect(self._on_channel_index_changed)
+        for scope, button in self.view_buttons.items():
+            button.clicked.connect(
+                lambda _checked=False, value=scope: self._select_channel_scope(value)
+            )
 
         self._channel_actions: list[QAction] = []
         for _key, channel in self._channel_keys():
@@ -791,7 +789,6 @@ class ReviewEditor(QWidget):
         for action, action_id in self._key_actions:
             action.setShortcuts(sequences(action_id))
         ch_labels = self._channel_labels()
-        channel_tips = []
         for i, (action, (key, channel)) in enumerate(
             zip(self._channel_actions, self._channel_keys()), 1
         ):
@@ -801,21 +798,17 @@ class ReviewEditor(QWidget):
                 sequences(f"view_{i}") if rebindable else [QKeySequence(key)]
             )
             action.setText(f"{label} ({key})" if key else label)
-            channel_tips.append(f"{key} · {label}" if key else label)
-        self.cmb_channel.setToolTip(" | ".join(channel_tips))
+            button = self.view_buttons.get(channel)
+            if button is not None:
+                short = label.partition(" (")[0]
+                button.setText(f"{short}  {key}" if key else short)
 
         self.act_fit.setText(mnemonic("Fit view", "fit"))
         self.act_recalculate.setText(mnemonic("Recalculate", "recalculate"))
-        self.btn_recalculate.setText(mnemonic("Recalculate", "recalculate"))
         self.btn_links.setText(mnemonic("Links", "links"))
         self.btn_fit.setText(mnemonic("Fit", "fit"))
         self.btn_undo.setText(with_key("Undo", "undo"))
         for button, tip, action_id in (
-            (
-                self.btn_recalculate,
-                "Recalculate associations/statistics for the current field",
-                "recalculate",
-            ),
             (self.btn_undo, "Undoes the last change in this field", "undo"),
             (self.btn_links, "Show or hide association links", "links"),
             (self.btn_fit, "Fit view", "fit"),
@@ -1026,19 +1019,10 @@ class ReviewEditor(QWidget):
             )
         return loaded
 
-    def _on_channel_index_changed(self, index: int) -> None:
-        scope = self.cmb_channel.itemData(index)
-        if isinstance(scope, str) and scope:
-            self._on_channel_changed(scope)
-
     def _select_channel_scope(self, scope: str) -> None:
-        for index in range(self.cmb_channel.count()):
-            if self.cmb_channel.itemData(index) == scope:
-                if self.cmb_channel.currentIndex() == index:
-                    self._on_channel_changed(scope)
-                else:
-                    self.cmb_channel.setCurrentIndex(index)
-                return
+        button = self.view_buttons.get(scope)
+        if button is not None:
+            button.setChecked(True)
         self._on_channel_changed(scope)
 
     def _on_channel_changed(self, channel: str) -> None:
@@ -1243,10 +1227,6 @@ class ReviewEditor(QWidget):
         self._save_field_view()
         self.canvas.setFocus(Qt.OtherFocusReason)
         self.status.showMessage(with_key("Actual size 1:1", "one_to_one"))
-
-    def _on_recalculate_clicked(self) -> None:
-        self.recalculate()
-        self.canvas.setFocus(Qt.OtherFocusReason)
 
     def _on_undo_clicked(self) -> None:
         self.undo()
