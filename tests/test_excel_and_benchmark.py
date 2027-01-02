@@ -422,8 +422,8 @@ def test_export_writes_exact_amastigote_bins_in_detail_and_summary(tmp_path: Pat
         "With 15+ ama",
         "Infected Cells",
         "% Infected",
-        "Nº amas",
-        "Nº tripos",
+        "No. amas",
+        "No. tripos",
         "Total Parasites",
         "Amas / Inf. Cell",
     ]
@@ -479,8 +479,8 @@ def test_export_empty_cells_and_image_block_below_bins(tmp_path: Path):
     assert ws["B10"].value == "=B26-SUM(B11:B25)"
     assert ws["B27"].value == "=IF(B26>0,(B26-B10)/B26,0)"
     assert ws["B28"].value == "=IF((B26-B10)>0,B2/(B26-B10),0)"
-    assert ws["B30"].value == "Foto original"
-    assert ws["G30"].value == "Conteo"
+    assert ws["B30"].value == "Original photo"
+    assert ws["G30"].value == "Count"
     merged = {str(rng) for rng in ws.merged_cells.ranges}
     assert {"B30:E30", "G30:J30"} <= merged
     assert "B17:E17" not in merged and "G17:J17" not in merged

@@ -239,8 +239,8 @@ class BiocounterMainWindow(QMainWindow):
     def _apply_keys(self) -> None:
         for action, action_id in self._key_actions:
             action.setShortcuts(sequences(action_id))
-        self.act_save.setToolTip(with_key("Guardar sesión", "save"))
-        self.act_save_as.setToolTip(with_key("Guardar sesión como\u2026", "save_as"))
+        self.act_save.setToolTip(with_key("Save session", "save"))
+        self.act_save_as.setToolTip(with_key("Save session as\u2026", "save_as"))
         self.btn_mark_reviewed_next.setText(
             with_key("Mark Reviewed & Next", "mark_reviewed")
         )
@@ -274,14 +274,14 @@ class BiocounterMainWindow(QMainWindow):
 
         self.act_save = QAction(
             self.style().standardIcon(QStyle.SP_DialogSaveButton),
-            "Guardar",
+            "Save",
             self,
         )
         self.act_save.setEnabled(False)
         self.act_save.triggered.connect(self._on_save_session)
         tb.addAction(self.act_save)
 
-        self.act_save_as = QAction("Guardar como\u2026", self)
+        self.act_save_as = QAction("Save as\u2026", self)
         self.act_save_as.setEnabled(False)
         self.act_save_as.triggered.connect(self._on_save_session_as)
         tb.addAction(self.act_save_as)
@@ -323,7 +323,7 @@ class BiocounterMainWindow(QMainWindow):
         act_controls.triggered.connect(self._on_edit_controls)
         tb.addAction(act_controls)
         tb.addSeparator()
-        self.act_exclude_photo = QAction("Excluir foto", self)
+        self.act_exclude_photo = QAction("Exclude photo", self)
         self.act_exclude_photo.setEnabled(False)
         self.act_exclude_photo.triggered.connect(self._on_toggle_exclude_current)
         tb.addAction(self.act_exclude_photo)
@@ -376,7 +376,7 @@ class BiocounterMainWindow(QMainWindow):
             "font-size: 13px; font-weight: bold; color: #ff7b72;"
         )
         stats_lay.addWidget(self.lbl_stats_banner)
-        self.btn_restore_excluded = QPushButton("Restaurar foto")
+        self.btn_restore_excluded = QPushButton("Restore photo")
         self.btn_restore_excluded.clicked.connect(self._on_toggle_exclude_current)
         self.btn_restore_excluded.setVisible(False)
         stats_lay.addWidget(self.btn_restore_excluded)
@@ -754,8 +754,8 @@ class BiocounterMainWindow(QMainWindow):
     ) -> None:
         excluded = bool(getattr(result, "excluded", False))
         text = self._format_list_row(result)
-        if excluded and "(excluida)" not in text:
-            text = f"{text} (excluida)"
+        if excluded and "(excluded)" not in text:
+            text = f"{text} (excluded)"
         item.setText(text)
         item.setToolTip(self._format_list_tooltip(result))
         item.setData(Qt.UserRole + 1, excluded)
@@ -785,7 +785,7 @@ class BiocounterMainWindow(QMainWindow):
         eye.setObjectName("field_eye_icon")
         eye.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         eye.setPixmap(self._make_eye_pixmap(excluded))
-        eye_label = "Foto excluida" if excluded else "Foto incluida"
+        eye_label = "Photo excluded" if excluded else "Photo included"
         eye.setAccessibleName(eye_label)
         eye.setToolTip(eye_label)
         row_lay.addWidget(eye)
@@ -811,7 +811,7 @@ class BiocounterMainWindow(QMainWindow):
         excluded_count = len(self.session.results) - len(included)
         text = f"Images ({done} / {len(included)} reviewed)"
         if excluded_count > 0:
-            text += f" \u00b7 {excluded_count} excluidas"
+            text += f" \u00b7 {excluded_count} excluded"
         self.lbl_queue.setText(text)
 
     def _update_current_list_item(self) -> None:
@@ -875,7 +875,7 @@ class BiocounterMainWindow(QMainWindow):
             self.chk_reviewed.blockSignals(False)
             self.chk_reviewed.setEnabled(False)
             self.act_exclude_photo.setEnabled(False)
-            self.act_exclude_photo.setText("Excluir foto")
+            self.act_exclude_photo.setText("Exclude photo")
             self.btn_restore_excluded.setVisible(False)
             return
 
@@ -914,13 +914,13 @@ class BiocounterMainWindow(QMainWindow):
         excluded = bool(getattr(result, "excluded", False))
         if excluded:
             banner = self.lbl_stats_banner.text()
-            if "Foto excluida" not in banner:
+            if "Photo excluded" not in banner:
                 self.lbl_stats_banner.setText(
-                    f"Foto excluida \u2014 {banner}" if banner else "Foto excluida"
+                    f"Photo excluded \u2014 {banner}" if banner else "Photo excluded"
                 )
         self.act_exclude_photo.setEnabled(True)
         self.act_exclude_photo.setText(
-            "Restaurar foto" if excluded else "Excluir foto"
+            "Restore photo" if excluded else "Exclude photo"
         )
         self.btn_restore_excluded.setVisible(excluded)
         self.chk_reviewed.setEnabled(not excluded)
@@ -950,13 +950,13 @@ class BiocounterMainWindow(QMainWindow):
     def _confirm_exclude_field(self, result: ReviewedField) -> bool:
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Question)
-        msg.setWindowTitle("Excluir foto")
+        msg.setWindowTitle("Exclude photo")
         msg.setText(
-            f"La foto {result.sample_id} tiene ediciones de revisi\u00f3n.\n"
-            "\u00bfExcluirla de conteos y exportaci\u00f3n? Sus ediciones se conservar\u00e1n para restaurar."
+            f"Photo {result.sample_id} has review edits.\n"
+            "Exclude it from counts and export? Its edits are kept for restore."
         )
-        btn_exclude = msg.addButton("Excluir", QMessageBox.AcceptRole)
-        msg.addButton("Cancelar", QMessageBox.RejectRole)
+        btn_exclude = msg.addButton("Exclude", QMessageBox.AcceptRole)
+        msg.addButton("Cancel", QMessageBox.RejectRole)
         msg.exec()
         return msg.clickedButton() is btn_exclude
 
@@ -1002,7 +1002,7 @@ class BiocounterMainWindow(QMainWindow):
         self.list_images.setCurrentRow(row)
         result = self.session.results[row]
         menu = QMenu(self)
-        label = "Restaurar foto" if result.excluded else "Excluir foto"
+        label = "Restore photo" if result.excluded else "Exclude photo"
         act = menu.addAction(label)
         act.triggered.connect(
             lambda _checked=False, r=row, exc=not result.excluded: self._set_field_excluded(
@@ -1032,7 +1032,7 @@ class BiocounterMainWindow(QMainWindow):
             return
         if result.excluded:
             self.status_bar.showMessage(
-                "Foto excluida; rest\u00e1urala para marcarla como revisada."
+                "Photo excluded; restore it to mark it reviewed."
             )
             return
         result.reviewed = True
@@ -1057,7 +1057,7 @@ class BiocounterMainWindow(QMainWindow):
         if result is None:
             return
         if result.excluded:
-            self.status_bar.showMessage("Foto excluida; restáurala para editar.")
+            self.status_bar.showMessage("Photo excluded; restore it to edit.")
             return
         if self.editor.is_interaction_blocked():
             return
@@ -1154,9 +1154,9 @@ class BiocounterMainWindow(QMainWindow):
         if hasattr(self, "act_save"):
             self.act_save.setEnabled(has_session)
             if has_session and self._dirty:
-                self.act_save.setText("Guardar *")
+                self.act_save.setText("Save *")
             else:
-                self.act_save.setText("Guardar")
+                self.act_save.setText("Save")
         if hasattr(self, "act_save_as"):
             self.act_save_as.setEnabled(has_session)
         base_title = self._branding.get("window_title", "Biocounter")
@@ -1254,7 +1254,7 @@ class BiocounterMainWindow(QMainWindow):
             self._remove_sidecar(unnamed_autosave)
         self._update_save_ui()
         ts = datetime.now().strftime("%H:%M")
-        self.status_bar.showMessage(f"Sesi\u00f3n guardada: {self._session_path} \u00b7 {ts}")
+        self.status_bar.showMessage(f"Session saved: {self._session_path} \u00b7 {ts}")
         return True
 
     def _save_session_dialog(self) -> bool:
@@ -1418,7 +1418,7 @@ class BiocounterMainWindow(QMainWindow):
         included = [r for r in self.session.results if not r.excluded]
         if not included:
             QMessageBox.information(
-                self, "Export Excel", "No hay fotos incluidas para exportar"
+                self, "Export Excel", "No included photos to export"
             )
             return
         excel_name = self._branding.get("excel_file", "biocounter_results.xlsx")

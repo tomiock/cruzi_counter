@@ -20,9 +20,8 @@ from .io import CHANNELS, channel_display_label, channel_tooltip_text
 RGB = tuple[int, int, int]
 
 # Parasite -> nucleus association links
-LINK_COLOR: RGB = (235, 70, 70)
-LINK_ALPHA: int = 190
-LINK_WIDTH: float = 1.3
+LINK_COLOR: RGB = (255, 110, 110)
+LINK_WIDTH: float = 1.0
 
 # Host nuclei
 NUCLEUS_UNINFECTED_COLOR: RGB = (90, 175, 255)
@@ -41,19 +40,19 @@ LABEL_INFECTED_COLOR: RGB = (255, 110, 110)
 
 # Parasites
 AMASTIGOTE_COLOR: RGB = (255, 55, 55)
-AMASTIGOTE_WIDTH: float = 2.0
+AMASTIGOTE_WIDTH: float = 1.6
 AMASTIGOTE_RADIUS: float = 5.5
 AMASTIGOTE_CENTER_COLOR: RGB = (255, 255, 255)
 AMASTIGOTE_CENTER_RADIUS: float = 1.5
 
 TRYPOMASTIGOTE_COLOR: RGB = (255, 230, 0)
-TRYPOMASTIGOTE_WIDTH: float = 2.2
+TRYPOMASTIGOTE_WIDTH: float = 1.6
 TRYPOMASTIGOTE_ARM: float = 6.5
 TRYPOMASTIGOTE_LABEL_OFFSET: tuple[int, int] = (8, -12)
 TRYPOMASTIGOTE_LABEL_FONT_SCALE: float = 0.45
 
 EXTRACELLULAR_COLOR: RGB = (255, 165, 45)
-EXTRACELLULAR_WIDTH: float = 2.0
+EXTRACELLULAR_WIDTH: float = 1.6
 EXTRACELLULAR_RADIUS: float = 5.5
 
 # Uncertain-parasite dashed ring
@@ -252,7 +251,7 @@ RADIAL_RING_SLOTS: MappingProxyType[str, int] = MappingProxyType(
 TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
     {
         "amastigote": UiClassStyle(
-            label="Amastigote (sin flagelo)",
+            label="Amastigote (no flagellum)",
             plural="amastigotes",
             short_label="A",
             color=AMASTIGOTE_COLOR,
@@ -262,7 +261,7 @@ TCRUZI_CLASS_UI: MappingProxyType[str, UiClassStyle] = MappingProxyType(
             ring_slot=RADIAL_RING_SLOTS["amastigote"],
         ),
         "trypomastigote": UiClassStyle(
-            label="Trypomastigote (con flagelo)",
+            label="Trypomastigote (flagellated)",
             plural="trypomastigotes",
             short_label="T",
             color=TRYPOMASTIGOTE_COLOR,
@@ -324,7 +323,7 @@ TCRUZI_CHANNEL_LABELS: MappingProxyType[str, str] = MappingProxyType(
     {
         _HOST_CHANNEL.id: channel_display_label(_HOST_CHANNEL),
         _TARGET_CHANNEL.id: channel_display_label(_TARGET_CHANNEL),
-        _COMBINED_SCOPE: "Combinado",
+        _COMBINED_SCOPE: "Combined",
     }
 )
 TCRUZI_CHANNEL_ROLES: MappingProxyType[str, str] = MappingProxyType(
@@ -339,7 +338,7 @@ TCRUZI_CHANNEL_TOOLTIPS: MappingProxyType[str, str] = MappingProxyType(
         _HOST_CHANNEL.id: channel_tooltip_text(_HOST_CHANNEL),
         _TARGET_CHANNEL.id: channel_tooltip_text(_TARGET_CHANNEL),
         _COMBINED_SCOPE: (
-            f"Combinado (max de {channel_display_label(_HOST_CHANNEL)} y "
+            f"Combined (max of {channel_display_label(_HOST_CHANNEL)} and "
             f"{channel_display_label(_TARGET_CHANNEL)})"
         ),
     }

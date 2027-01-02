@@ -1434,7 +1434,7 @@ def test_overlap_chooser_proposes_parasite_then_explicit_target_actions(tmp_path
         p1 = next(p for p in result.parasites if p.id == 1)
         p2 = next(p for p in result.parasites if p.id == 2)
         initial_stats = result.stats.to_dict()
-        assert _combo(win, "review_channel").currentText() == "Combinado"
+        assert _combo(win, "review_channel").currentText() == "Combined"
         assert canvas.scope == "combined"
 
         # Mixed left-click asks first: no immediate selection, mutation or actions.
@@ -1664,8 +1664,8 @@ def test_radial_hover_label_underlines_shortcut_fallbacks_and_compound_keys(
         assert _visible_widgets(win, QWidget, "review_radial_menu")
         assert_hover(
             "review_radial_add_amastigote",
-            "<u>A</u>dd amastigote (sin flagelo) here",
-            "Add amastigote (sin flagelo) here",
+            "<u>A</u>dd amastigote (no flagellum) here",
+            "Add amastigote (no flagellum) here",
         )
         _click_radial(win, "review_radial_add_amastigote", qapp)
         added, = [p for p in result.parasites if p.id not in original_ids]
@@ -1977,11 +1977,11 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
         p3 = next(p for p in result.parasites if p.id == 3)
         n2 = next(n for n in result.nuclei if n.id == 2)
         channel = _combo(win, "review_channel")
-        assert channel.currentText() == "Combinado"
+        assert channel.currentText() == "Combined"
         assert canvas.scope == "combined"
         assert channel.count() == 3
         assert [channel.itemText(i) for i in range(channel.count())] == [
-            "Combinado",
+            "Combined",
             "Nuclei (CH1)",
             "Parasites (CH2)",
         ]
@@ -2017,7 +2017,7 @@ def test_scope_keys_combo_filter_reset_and_nucleus_editor_guard(tmp_path: Path, 
 
         QTest.keyClick(canvas, Qt.Key_3)
         qapp.processEvents()
-        assert canvas.scope == "combined" and channel.currentText() == "Combinado"
+        assert canvas.scope == "combined" and channel.currentText() == "Combined"
         assert canvas.selection == ("parasite", 3)
         _scene_click(canvas, p3.x, p3.y, qapp)
         assert canvas.selection == ("parasite", 3)

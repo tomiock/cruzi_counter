@@ -248,7 +248,7 @@ def test_save_actions_shortcuts_and_sidecar_lifecycle(window, qapp, tmp_path: Pa
     assert session_path.exists()
     assert not unnamed_sidecar.exists()
     assert window._dirty is False
-    assert "Sesión guardada:" in window.status_bar.currentMessage()
+    assert "Session saved:" in window.status_bar.currentMessage()
     assert not window.windowTitle().startswith("*")
 
     # Quick save with existing path overwrites WITHOUT dialog even when clean

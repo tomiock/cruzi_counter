@@ -8,9 +8,18 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QGraphicsPolygonItem, QGraphicsScene
+from PySide6.QtWidgets import (
+    QApplication,
+    QGraphicsLineItem,
+    QGraphicsPolygonItem,
+    QGraphicsScene,
+)
 
-from biocounter.core.api import FieldStats, build_cluster_contour_polygon, render_overlay
+from biocounter.core.api import (
+    FieldStats,
+    build_cluster_contour_polygon,
+    render_overlay,
+)
 from biocounter.core.models import Geometry
 from biocounter.profiles.tcruzi.config import DEFAULT_CONFIG
 from biocounter.profiles.tcruzi.profile import TCRUZI_PROFILE
@@ -297,31 +306,50 @@ def test_canvas_live_cluster_contours_style_and_toggle():
     canvas.setScene(scene)
     canvas.draw_detections(result, show_overlays=True)
 
-    poly_items = [
-        item
-        for item in canvas._overlay_items
-        if isinstance(item, QGraphicsPolygonItem) and item.pen().style() == Qt.CustomDashLine
-    ]
+    poly_items = _cluster_contours(canvas)
     assert len(poly_items) == 2
     for item in poly_items:
         pen = item.pen()
         assert pen.isCosmetic() is True
-        assert pen.style() == Qt.CustomDashLine
-        assert pen.color().rgb() == (255 << 24 | 27 << 16 | 94 << 8 | 32)
-        assert item.brush().style() == Qt.NoBrush
-        assert item.zValue() == 3
+        assert pen.style() == Qt.SolidLine
+        assert pen.color().getRgb() == (0, 230, 120, 200)
+        assert item.brush().color().getRgb() == (0, 230, 120, 40)
         assert item.acceptedMouseButtons() == Qt.NoButton
 
     canvas.draw_detections(result, show_overlays=False)
     assert canvas._overlay_items == []
 
 
-def _dashed_cluster_contours(canvas: ContourCanvas) -> list[QGraphicsPolygonItem]:
+def test_selected_cluster_link_is_highlighted():
+    QApplication.instance() or QApplication([])
+    host = make_host(1, 100.0, 50.0, equiv_radius=20.0)
+    members = [_target(i, 100.0 + 12.0 * i, 100.0, 5.0, host_id=1) for i in (1, 2, 3)]
+    result, _ = _make_field_result([host], members)
+    canvas = ContourCanvas(ui_metadata=TCRUZI_PROFILE.ui)
+    scene = QGraphicsScene()
+    canvas.setScene(scene)
+
+    def link_colors():
+        return [
+            item.pen().color().getRgb()
+            for item in canvas._overlay_items
+            if isinstance(item, QGraphicsLineItem) and item.zValue() == 5
+        ]
+
+    canvas.draw_detections(result, show_overlays=True)
+    assert link_colors() == [(255, 110, 110, 110)]
+
+    canvas._selection = ("parasite", 2)
+    canvas.draw_detections(result, show_overlays=True)
+    assert link_colors() == [(255, 220, 0, 255)]
+
+
+
+def _cluster_contours(canvas: ContourCanvas) -> list[QGraphicsPolygonItem]:
     return [
         item
         for item in canvas._overlay_items
-        if isinstance(item, QGraphicsPolygonItem)
-        and item.pen().style() == Qt.CustomDashLine
+        if isinstance(item, QGraphicsPolygonItem) and item.zValue() == 3
     ]
 
 
@@ -442,7 +470,7 @@ def test_single_target_move_unassign_reclassify_delete_regroup_live():
         cv.setScene(QGraphicsScene())
         cv.draw_detections(res, show_overlays=True)
         assert len(st.cluster_contour_groups(res)) == 1
-        assert len(_dashed_cluster_contours(cv)) == 1
+        assert len(_cluster_contours(cv)) == 1
         return res, st, cv
 
     # Move t1 away: t2 & t3 remain grouped immediately.
@@ -450,31 +478,31 @@ def test_single_target_move_unassign_reclassify_delete_regroup_live():
     assert st.apply(res, "move_target", ("parasite", 1), (250.0, 250.0)) is True
     cv.draw_detections(res, show_overlays=True)
     assert [[t.id for t in g] for g in st.cluster_contour_groups(res)] == [[2, 3]]
-    assert len(_dashed_cluster_contours(cv)) == 1
+    assert len(_cluster_contours(cv)) == 1
 
     # Unassign t2: only t3 left (singleton) -> 0 contours immediately.
     assert st.apply(res, "unassign", ("parasite", 2), None) is True
     cv.draw_detections(res, show_overlays=True)
     assert st.cluster_contour_groups(res) == []
-    assert len(_dashed_cluster_contours(cv)) == 0
+    assert len(_cluster_contours(cv)) == 0
 
     # Reclassify t1 to flagellated: leaves t2 & t3 grouped immediately.
     res, st, cv = _setup()
     assert st.apply(res, "reclassify_trypomastigote", ("parasite", 1), None) is True
     cv.draw_detections(res, show_overlays=True)
     assert [[t.id for t in g] for g in st.cluster_contour_groups(res)] == [[2, 3]]
-    assert len(_dashed_cluster_contours(cv)) == 1
+    assert len(_cluster_contours(cv)) == 1
 
     # Discard (delete) t1 leaves t2 & t3 grouped; discarding t2 drops to 0.
     res, st, cv = _setup()
     assert st.apply(res, "discard", ("parasite", 1), None) is True
     cv.draw_detections(res, show_overlays=True)
     assert [[t.id for t in g] for g in st.cluster_contour_groups(res)] == [[2, 3]]
-    assert len(_dashed_cluster_contours(cv)) == 1
+    assert len(_cluster_contours(cv)) == 1
     assert st.apply(res, "discard", ("parasite", 2), None) is True
     cv.draw_detections(res, show_overlays=True)
     assert st.cluster_contour_groups(res) == []
-    assert len(_dashed_cluster_contours(cv)) == 0
+    assert len(_cluster_contours(cv)) == 0
 
 
 def test_merge_and_redetection_preserve_cluster_overrides_and_undo(tmp_path):
@@ -564,14 +592,7 @@ def test_gui_click_assign_expands_cluster_and_undo(tmp_path):
             if redraw:
                 canvas.draw_detections(res, show_overlays=True)
                 app.processEvents()
-            dashed = [
-                item
-                for item in canvas._overlay_items
-                if isinstance(item, QGraphicsPolygonItem)
-                and item.pen().style() == Qt.CustomDashLine
-            ]
-            assert len(dashed) == 1
-
+            assert len(_cluster_contours(canvas)) == 1
 
         state = res.review_state
         for t in res.targets:
@@ -591,15 +612,30 @@ def test_gui_click_assign_expands_cluster_and_undo(tmp_path):
 
         canvas.draw_detections(res, show_overlays=True)
         app.processEvents()
-        restored = [
-            item
-            for item in canvas._overlay_items
-            if isinstance(item, QGraphicsPolygonItem)
-            and item.pen().style() == Qt.CustomDashLine
-        ]
-        assert len(restored) == 1
+        assert len(_cluster_contours(canvas)) == 1
     finally:
         win._dirty = False
         win.editor.stop()
+        win.close()
+        app.processEvents()
+
+
+def test_gui_lasso_join_ignores_the_caught_nucleus(tmp_path):
+    hosts = [make_host(1, 60.0, 60.0, equiv_radius=20.0)]
+    targets = [
+        _target(1, 100.0, 60.0, 5.0, host_id=1),
+        _target(2, 180.0, 60.0, 5.0, host_id=None),
+    ]
+    win, res, app = _make_window_with_field(tmp_path, hosts, targets)
+    try:
+        canvas = win.editor.canvas
+        canvas._lasso_selection = (("nucleus", 1), ("parasite", 1), ("parasite", 2))
+        win.editor._dispatch("merge_clusters")
+        app.processEvents()
+        assert [t.host_id for t in res.targets] == [1, 1]
+        assert res.review_state.split_families == [[[1, 2]]]
+        assert len(_cluster_contours(canvas)) == 1
+    finally:
+        win._dirty = False
         win.close()
         app.processEvents()

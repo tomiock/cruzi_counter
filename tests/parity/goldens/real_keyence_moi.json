@@ -24849,7 +24849,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Nº amas"
+              "value": "No. amas"
             },
             "V2": {
               "alignment": {
@@ -25146,7 +25146,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Nº tripos"
+              "value": "No. tripos"
             },
             "W2": {
               "alignment": {
@@ -27266,7 +27266,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Nº amas"
+              "value": "No. amas"
             },
             "A20": {
               "alignment": {
@@ -28256,7 +28256,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Nº tripos"
+              "value": "No. tripos"
             },
             "A32": {
               "alignment": {
@@ -28626,7 +28626,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Cels"
+              "value": "Cells"
             },
             "B1": {
               "alignment": {
@@ -30890,7 +30890,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Foto original"
+              "value": "Original photo"
             },
             "B4": {
               "alignment": {
@@ -35926,7 +35926,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Conteo"
+              "value": "Count"
             }
           },
           "column_dimensions": {
@@ -36049,7 +36049,7 @@
                   "cy": 2724150
                 },
                 "pixel_height": 286,
-                "pixel_sha256": "890e5f2fb8651568abbf39c30e003c9a106fefe10d6978d449a5cdb9b3277c0d",
+                "pixel_sha256": "34878ff7f9735322bd44e9fcee239b5ce288f60fc785e984bbe3e5de55191723",
                 "pixel_width": 380,
                 "row": 31,
                 "row_off": 0
@@ -36079,7 +36079,7 @@
                   "cy": 2724150
                 },
                 "pixel_height": 286,
-                "pixel_sha256": "98db90a06565c1c775d5a35636106df99eca5f6ec477d52eb9018d2d06e3b78a",
+                "pixel_sha256": "4d8c56c93292ce8bb5b1f4e9a97649a9ac7fec6e190b325507d6edba51c8e7a2",
                 "pixel_width": 380,
                 "row": 48,
                 "row_off": 0
@@ -37456,7 +37456,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Nº amas"
+              "value": "No. amas"
             },
             "A20": {
               "alignment": {
@@ -38446,7 +38446,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Nº tripos"
+              "value": "No. tripos"
             },
             "A32": {
               "alignment": {
@@ -38730,7 +38730,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Cels"
+              "value": "Cells"
             },
             "B1": {
               "alignment": {
@@ -40994,7 +40994,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Foto original"
+              "value": "Original photo"
             },
             "B4": {
               "alignment": {
@@ -43654,7 +43654,7 @@
                 "locked": true
               },
               "quotePrefix": false,
-              "value": "Conteo"
+              "value": "Count"
             }
           },
           "column_dimensions": {
@@ -43777,7 +43777,7 @@
                   "cy": 2724150
                 },
                 "pixel_height": 286,
-                "pixel_sha256": "67f231e4678c8852c7080e742dc52a33259543ba6c1811f92d1e8adad28ceb1b",
+                "pixel_sha256": "76987a5527f308f8e3742ee0d401ee02b2eb82abf60f3180a413856b89b7a872",
                 "pixel_width": 380,
                 "row": 31,
                 "row_off": 0

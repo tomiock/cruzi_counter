@@ -1923,39 +1923,39 @@ def test_exclude_and_restore_clean_field_via_toolbar(
     window._load_session_object(sess, dirty=False)
 
     assert window.lbl_queue.text() == "Images (0 / 2 reviewed)"
-    assert window.act_exclude_photo.text() == "Excluir foto"
+    assert window.act_exclude_photo.text() == "Exclude photo"
     item0 = window.list_images.item(0)
     eye0 = window.list_images.itemWidget(item0).findChild(QLabel, "field_eye_icon")
     assert eye0 is not None
-    assert eye0.accessibleName() == "Foto incluida"
+    assert eye0.accessibleName() == "Photo included"
 
     window.act_exclude_photo.trigger()
     assert called == []
     assert sess.results[0].excluded is True
     assert window._dirty is True
-    assert window.lbl_queue.text() == "Images (0 / 1 reviewed) \u00b7 1 excluidas"
+    assert window.lbl_queue.text() == "Images (0 / 1 reviewed) \u00b7 1 excluded"
     assert window.current_index == 1
-    assert item0.text().endswith("(excluida)")
+    assert item0.text().endswith("(excluded)")
     assert item0.font().strikeOut() is True
     row0 = window.list_images.itemWidget(item0)
     name0 = row0.findChild(QLabel, "field_name_label")
-    assert name0 is not None and name0.text().endswith("(excluida)")
+    assert name0 is not None and name0.text().endswith("(excluded)")
     assert name0.font().strikeOut() is True
     eye0 = row0.findChild(QLabel, "field_eye_icon")
-    assert eye0.accessibleName() == "Foto excluida"
+    assert eye0.accessibleName() == "Photo excluded"
 
     window.list_images.setCurrentRow(0)
-    assert window.act_exclude_photo.text() == "Restaurar foto"
+    assert window.act_exclude_photo.text() == "Restore photo"
     assert window.btn_restore_excluded.isVisibleTo(window) is True
     window.act_exclude_photo.trigger()
     assert called == []
     assert sess.results[0].excluded is False
     assert window.lbl_queue.text() == "Images (0 / 2 reviewed)"
-    assert "(excluida)" not in item0.text()
+    assert "(excluded)" not in item0.text()
     assert item0.font().strikeOut() is False
     eye0 = window.list_images.itemWidget(item0).findChild(QLabel, "field_eye_icon")
-    assert eye0.accessibleName() == "Foto incluida"
-    assert window.act_exclude_photo.text() == "Excluir foto"
+    assert eye0.accessibleName() == "Photo included"
+    assert window.act_exclude_photo.text() == "Exclude photo"
 
 
 def test_exclude_edited_field_requires_confirmation(
@@ -2039,11 +2039,11 @@ def test_context_menu_exclude_and_restore_action(
 
     pos = window.list_images.visualItemRect(window.list_images.item(0)).center()
     window._on_image_list_context_menu(pos)
-    assert captured[-1] == ["Excluir foto"]
+    assert captured[-1] == ["Exclude photo"]
     assert sess.results[0].excluded is True
 
     window._on_image_list_context_menu(pos)
-    assert captured[-1] == ["Restaurar foto"]
+    assert captured[-1] == ["Restore photo"]
     assert sess.results[0].excluded is False
 
 
@@ -2066,7 +2066,7 @@ def test_excluded_field_is_read_only_and_restore_resumes_auto_timer(
     # Direct click on excluded row loads read-only view.
     window.list_images.setCurrentRow(0)
     assert window.current_index == 0
-    assert "Foto excluida" in window.lbl_stats_banner.text()
+    assert "Photo excluded" in window.lbl_stats_banner.text()
     assert window.btn_restore_excluded.isVisibleTo(window) is True
     assert window.chk_reviewed.isEnabled() is False
     assert window.editor._field_excluded is True
@@ -2189,7 +2189,7 @@ def test_export_filters_excluded_and_blocks_all_excluded(
         lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should not open")),
     )
     window._on_export_excel()
-    assert any("No hay fotos incluidas para exportar" in t for t in info_calls)
+    assert any("No included photos to export" in t for t in info_calls)
 
 
 def test_gui_session_save_load_preserves_excluded_v5(window, tmp_path: Path):
@@ -2203,7 +2203,7 @@ def test_gui_session_save_load_preserves_excluded_v5(window, tmp_path: Path):
     assert loaded.results[1].excluded is False
     window._load_session_object(loaded, dirty=False)
     assert window.current_index == 1
-    assert window.lbl_queue.text() == "Images (0 / 1 reviewed) \u00b7 1 excluidas"
+    assert window.lbl_queue.text() == "Images (0 / 1 reviewed) \u00b7 1 excluded"
 
 
 def test_autosave_persists_excluded_state(window, tmp_path: Path):

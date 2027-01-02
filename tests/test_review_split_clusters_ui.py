@@ -149,7 +149,7 @@ def test_canvas_radial_split_and_merge_visibility(qapp):
     assert menu is not None
     split_btn = menu.findChild(QPushButton, "review_radial_split_cluster")
     merge_btn = menu.findChild(QPushButton, "review_radial_merge_clusters")
-    assert split_btn is not None and split_btn.toolTip() == "Separar cúmulo"
+    assert split_btn is not None and split_btn.toolTip() == "Split cluster"
     assert merge_btn is None
     canvas._destroy_radial()
 
@@ -161,7 +161,7 @@ def test_canvas_radial_split_and_merge_visibility(qapp):
     assert menu is not None
     assert menu.findChild(QPushButton, "review_radial_split_cluster") is not None
     merge_btn = menu.findChild(QPushButton, "review_radial_merge_clusters")
-    assert merge_btn is not None and merge_btn.toolTip() == "Unir subcúmulos"
+    assert merge_btn is not None and merge_btn.toolTip() == "Join cluster"
     canvas._destroy_radial()
 
     # Group radial with lasso selection shows both actions.

@@ -119,7 +119,7 @@ def test_atomic_part_assignment_unassign_recalc_and_merge():
     # Merging always works: an unassigned part joins the owner of the rest.
     assert state.apply(field, "unassign", ("parasite", 1))
     assert state.merge_split_family(field, {1})
-    assert state.split_families == []
+    assert state.split_families == [[[1, 2, 3, 4]]]
     state.recalculate(field)
     assert [t.host_id for t in field.targets] == [2, 2, 2, 2]
 
@@ -312,7 +312,7 @@ def test_service_split_and_merge_are_undoable_with_owners_and_family():
         field, "merge_clusters", (("parasite", 3),)
     )
     assert outcome.changed and outcome.error is None
-    assert field.review_state.split_families == []
+    assert field.review_state.split_families == [[[1, 2, 3, 4]]]
     assert [t.host_id for t in field.targets] == [2, 2, 2, 2]
 
     # Undo merge restores family and owners; undo split removes the family.
@@ -368,7 +368,7 @@ def test_service_split_merge_accept_payload_when_selections_are_none():
 
     outcome = service.apply_transaction(field, "merge_clusters", None, 1)
     assert outcome.changed and outcome.error is None
-    assert state.split_families == []
+    assert state.split_families == [[[1, 2, 3, 4]]]
 
 
 def test_degraded_single_part_family_does_not_exclude_targets_from_clustering():
@@ -388,3 +388,53 @@ def test_degraded_single_part_family_does_not_exclude_targets_from_clustering():
     assert families == []
     assert parts == []
     assert member_ids == set()
+
+
+def test_join_by_hand_makes_one_cluster_that_behaves_like_any_other():
+    hosts = [_host(1, 100.0, 100.0), _host(2, 400.0, 100.0)]
+    # A pair beside nucleus 1 and a loose parasite far beyond the cluster gap.
+    targets = [
+        _target(1, 145.0, 100.0),
+        _target(2, 158.0, 100.0),
+        _target(3, 260.0, 100.0),
+    ]
+    field, state, _ = _field(hosts, targets)
+    state.recalculate(field)
+    assert [t.host_id for t in field.targets] == [1, 1, None]
+
+    # Selecting one member of the pair brings the whole pair; the majority wins.
+    assert state.merge_split_family(field, {2, 3})
+    state.recalculate(field)
+    assert [t.host_id for t in field.targets] == [1, 1, 1]
+    assert [len(g) for g in state.cluster_contour_groups(field)] == [3]
+    assert len(state.cluster_link_anchors(field)) == 1
+
+    # A parasite added next to it joins and takes the same nucleus.
+    field.targets.append(_target(4, 270.0, 100.0))
+    state.recalculate(field)
+    assert field.targets[-1].host_id == 1
+    assert state.split_families == [[[1, 2, 3, 4]]]
+    loaded = ReviewState.from_dict(state.to_dict(), TCRUZI_PROFILE)
+    assert loaded.split_families == state.split_families
+
+    # Reassigning moves all of it; unassigning one member takes only that one out.
+    assert state.apply(field, "assign", ("parasite", 3), 2)
+    assert [t.host_id for t in field.targets] == [2, 2, 2, 2]
+    assert state.apply(field, "unassign", ("parasite", 3))
+    state.recalculate(field)
+    assert [t.host_id for t in field.targets] == [2, 2, None, 2]
+    assert state.split_families == [[[1, 2, 4]]]
+
+
+def test_join_without_any_owner_takes_the_nearest_nucleus():
+    hosts = [_host(1, 100.0, 100.0), _host(2, 900.0, 100.0)]
+    targets = [_target(1, 300.0, 100.0), _target(2, 360.0, 100.0)]
+    field, state, _ = _field(hosts, targets)
+    state.recalculate(field)
+    assert [t.host_id for t in field.targets] == [None, None]
+
+    assert state.merge_split_family(field, {1, 2})
+    state.recalculate(field)
+    assert [t.host_id for t in field.targets] == [1, 1]
+    with pytest.raises(ValueError, match="at least two"):
+        state.merge_split_family(_field(hosts, [_target(1, 300.0, 100.0)])[0], {1})

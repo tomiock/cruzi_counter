@@ -33,7 +33,7 @@ def test_tcruzi_channel_views_and_metadata_are_spec_derived() -> None:
     assert dict(TCRUZI_CHANNEL_LABELS) == {
         "ch1": "Nuclei (CH1)",
         "ch2": "Parasites (CH2)",
-        "combined": "Combinado",
+        "combined": "Combined",
     }
     assert dict(TCRUZI_CHANNEL_ROLES) == {
         "ch1": "host",

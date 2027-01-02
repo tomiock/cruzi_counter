@@ -814,7 +814,10 @@ def _expand_split_families(
             ]
             if members:
                 active_parts.append(sorted(members, key=lambda t: t.id))
-        if len(active_parts) >= 2:
+        # One part of >=2 members is a cluster joined by hand.
+        if len(active_parts) >= 2 or (
+            len(family) == 1 and active_parts and len(active_parts[0]) >= 2
+        ):
             families.append(active_parts)
             parts.extend(active_parts)
             for part in active_parts:
@@ -1083,7 +1086,7 @@ def associate(
                 (sorted(int(t.id) for t in part) for part in family if part),
                 key=lambda part_ids: part_ids[0],
             )
-            if len(family_parts_ids) >= 2:
+            if len(family_parts_ids) >= 2 or len(family_parts_ids[0]) >= 2:
                 split_families_out.append(family_parts_ids)
     auto_excluded = (excluded_target_ids or frozenset()) | family_member_ids
     clusters, _ = group_spatial_clusters(

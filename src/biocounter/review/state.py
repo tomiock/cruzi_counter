@@ -31,6 +31,7 @@ from ..core.api import (
     TargetClassificationResult,
     TargetObject,
     center_in_region,
+    distance_to_host_boundary,
     edge_distance,
     effective_border_state,
     field_shape,
@@ -190,7 +191,11 @@ def _parse_moved_target_origins(
 def _canonicalize_split_families(
     families: list[list[list[int]]],
 ) -> list[list[list[int]]]:
-    """Return canonical sorted disjoint split families (>=2 non-empty parts)."""
+    """Return canonical sorted disjoint split families.
+
+    A family is >=2 parts from splitting a cluster, or one part of >=2 members:
+    a cluster joined by hand.
+    """
     seen: set[int] = set()
     canonical: list[list[list[int]]] = []
     for family in families:
@@ -200,7 +205,7 @@ def _canonicalize_split_families(
             if unique_ids:
                 seen.update(unique_ids)
                 parts.append(unique_ids)
-        if len(parts) >= 2:
+        if len(parts) >= 2 or (parts and len(parts[0]) >= 2):
             parts.sort(key=lambda p: p[0])
             canonical.append(parts)
     canonical.sort(key=lambda f: f[0][0])
@@ -214,9 +219,9 @@ def _parse_split_families(value: Any) -> list[list[list[int]]]:
     seen: set[int] = set()
     families: list[list[list[int]]] = []
     for fam_idx, raw_family in enumerate(value):
-        if not isinstance(raw_family, list) or len(raw_family) < 2:
+        if not isinstance(raw_family, list) or not raw_family:
             raise ValueError(
-                f"Review 'split_families[{fam_idx}]' must be a list of at least 2 parts."
+                f"Review 'split_families[{fam_idx}]' must be a non-empty list of parts."
             )
         parts: list[list[int]] = []
         for part_idx, raw_part in enumerate(raw_family):
@@ -241,6 +246,10 @@ def _parse_split_families(value: Any) -> list[list[list[int]]]:
                 seen.add(tid)
                 part_ids.append(tid)
             parts.append(sorted(part_ids))
+        if len(parts) == 1 and len(parts[0]) < 2:
+            raise ValueError(
+                f"Review 'split_families[{fam_idx}]' needs 2 parts or 2 members."
+            )
         parts.sort(key=lambda p: p[0])
         families.append(parts)
     families.sort(key=lambda f: f[0][0])
@@ -856,7 +865,7 @@ class ReviewState(MergeMixin):
                     )
                     if kept:
                         parts.append(kept)
-                if len(parts) >= 2:
+                if len(parts) >= 2 or (len(family) == 1 and parts):
                     pruned.append(parts)
             self.split_families = _canonicalize_split_families(pruned)
 
@@ -1736,6 +1745,15 @@ class ReviewState(MergeMixin):
             raise ValueError("Only host-assignable targets can be unassigned.")
         targets = [parasite]
         family_pos = self.find_split_family(parasite_id)
+        # A cluster joined by hand behaves like any other: one member unassigned
+        # alone leaves it.  Split parts stay atomic.
+        if (
+            family_pos is not None
+            and len(self.split_families[family_pos[0]]) == 1
+            and parasite_id not in (whole_cluster_ids or ())
+        ):
+            self._remove_target_from_split_families(parasite_id)
+            family_pos = None
         if family_pos is not None:
             fam_idx, part_idx = family_pos
             discarded = self.discarded_targets
@@ -2265,7 +2283,7 @@ class ReviewState(MergeMixin):
         return ids
 
     def _remove_target_from_split_families(self, target_id: int) -> bool:
-        """Remove ``target_id`` from its split family, dissolving if <2 parts."""
+        """Remove ``target_id`` from its split family, dissolving what is left over."""
         tid = int(target_id)
         if not self.split_families:
             return False
@@ -2281,7 +2299,7 @@ class ReviewState(MergeMixin):
                         new_parts.append(remaining)
                 else:
                     new_parts.append([int(v) for v in part])
-            if len(new_parts) >= 2:
+            if len(new_parts) >= 2 or (len(family) == 1 and new_parts):
                 updated.append(new_parts)
         if changed:
             self.split_families = _canonicalize_split_families(updated)
@@ -2385,52 +2403,89 @@ class ReviewState(MergeMixin):
         return True
 
     def merge_split_family(self, result: Any, selected_ids: Any) -> bool:
-        """Dissolve the split family containing ``selected_ids``.
+        """Join the clusters and loose parasites of ``selected_ids`` into one.
 
-        Every member takes the owner with most members; on equal counts, the
-        owner of the selected mark wins.
+        The joined cluster takes the owner with most members (on equal counts,
+        the selected mark's, then the nearest); with no owner at all, the
+        nearest nucleus.
         """
         sel_ids = _normalize_target_id_selection(selected_ids)
-        if not sel_ids:
-            raise ValueError("Select a member of a split cluster to merge.")
-        fam_indices = set()
-        for tid in sel_ids:
-            pos = self.find_split_family(tid)
-            if pos is None:
-                raise ValueError(
-                    "Selected target does not belong to a split cluster."
-                )
-            fam_indices.add(pos[0])
-        if len(fam_indices) != 1:
-            raise ValueError(
-                "Cannot merge members from different split families at once."
-            )
-        fam_idx = next(iter(fam_indices))
-        family = self.split_families[fam_idx]
         discarded = {int(v) for v in self.discarded_targets}
         by_id = {
             int(t.id): t
             for t in getattr(result, "targets", ())
             if int(t.id) not in discarded
         }
-        members = [
-            (int(tid), by_id[int(tid)])
-            for part in family
-            for tid in part
-            if int(tid) in by_id
+        for tid in sel_ids:
+            target = by_id.get(tid)
+            if target is None:
+                raise ValueError(f"Selected target {tid} is not active.")
+            if not self._is_host_assignable(target):
+                raise ValueError("Only host-assignable targets can be joined.")
+
+        # Selecting one member brings its whole cluster or split family.
+        units = [
+            {int(m.id) for m in group}
+            for group in self.cluster_contour_groups(result)
         ]
-        sizes = Counter(int(t.host_id) for _, t in members if t.host_id is not None)
+        units += [
+            {int(tid) for part in family for tid in part}
+            for family in self.split_families
+        ]
+        union = set(sel_ids)
+        for unit in units:
+            if unit & set(sel_ids):
+                union |= unit
+        union &= by_id.keys()
+        if len(union) < 2:
+            raise ValueError("Select at least two amastigotes to join.")
+        members = [(tid, by_id[tid]) for tid in sorted(union)]
+
+        hosts = {
+            int(h.id): h
+            for h in (*result.hosts, *getattr(result, "border_hosts", ()))
+            if int(h.id) not in self.discarded_hosts
+        }
+
+        def _distance(host_id: int) -> float:
+            host = hosts[host_id]
+            return min(distance_to_host_boundary(t.x, t.y, host) for _, t in members)
+
+        sizes = Counter(
+            int(t.host_id) for _, t in members if t.host_id in hosts
+        )
+        owner: Optional[int] = None
         if sizes:
-            selected = {by_id[tid].host_id for tid in sel_ids if tid in by_id}
-            owner = max(sizes, key=lambda h: (sizes[h], h in selected, -h))
+            selected = {by_id[tid].host_id for tid in sel_ids}
+            owner = max(
+                sizes, key=lambda h: (sizes[h], h in selected, -_distance(h))
+            )
             if owner in self.locked_hosts and sizes[owner] < len(members):
                 raise ValueError("The target nucleus is locked.")
+        else:
+            free = [
+                h
+                for h in hosts
+                if h not in self.locked_hosts and h not in self.excluded_hosts
+            ]
+            if free:
+                owner = min(free, key=_distance)
+
+        if owner is not None:
             for tid, target in members:
                 class_id = self._manual_assignment_class(target.class_id)
                 if class_id is not None:
                     self._set_manual_owner(tid, target, class_id, owner)
+        # Units are whole, so a family is either inside the union or apart from it.
         self.split_families = _canonicalize_split_families(
-            [f for idx, f in enumerate(self.split_families) if idx != fam_idx]
+            [
+                *(
+                    family
+                    for family in self.split_families
+                    if not any(union.intersection(part) for part in family)
+                ),
+                [sorted(union)],
+            ]
         )
         return True
 

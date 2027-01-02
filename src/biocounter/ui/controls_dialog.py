@@ -51,7 +51,7 @@ def _categories(
                 ("assign", "Assign to nucleus"),
                 ("unassign", "Unassign"),
                 ("split_cluster", "Split cluster"),
-                ("merge_clusters", "Merge subclusters"),
+                ("merge_clusters", "Join into one cluster"),
             ),
         ),
         (

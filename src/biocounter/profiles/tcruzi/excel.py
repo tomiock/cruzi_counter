@@ -117,8 +117,8 @@ def _write_detail(
     writer.write(1, total_col, "Total", style=blue_header)
 
     parasite_rows = (
-        (2, "Nº amas", _FILL_BLUE_BAND1, False),
-        (3, "Nº tripos", _FILL_BLUE_BAND2, False),
+        (2, "No. amas", _FILL_BLUE_BAND1, False),
+        (3, "No. tripos", _FILL_BLUE_BAND2, False),
         (4, "Total", _FILL_BLUE_BAND1, True),
     )
     for row_num, label, fill, bold in parasite_rows:
@@ -153,7 +153,7 @@ def _write_detail(
     writer.write(
         9,
         1,
-        "Cels",
+        "Cells",
         style=_header_style(_FILL_ORANGE_HDR, horizontal="left"),
     )
     orange_header = _header_style(_FILL_ORANGE_HDR)
@@ -286,7 +286,7 @@ def _write_detail(
         writer.write(
             _DETAIL_IMAGE_HEADER_ROW,
             2,
-            "Foto original",
+            "Original photo",
             style=_style(
                 bold=True,
                 font_size=12,
@@ -303,7 +303,7 @@ def _write_detail(
         writer.write(
             _DETAIL_IMAGE_HEADER_ROW,
             7,
-            "Conteo",
+            "Count",
             style=_style(
                 bold=True,
                 font_size=12,
@@ -349,8 +349,8 @@ def _write_summary(
         *_BIN_LABELS,
         "Infected Cells",
         "% Infected",
-        "Nº amas",
-        "Nº tripos",
+        "No. amas",
+        "No. tripos",
         "Total Parasites",
         "Amas / Inf. Cell",
     ]

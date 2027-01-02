@@ -57,10 +57,10 @@ class OverlayStyle:
     uncertain_ring_segments: int
     uncertain_ring_gap_fraction: float
     target_visual_key: Optional[Callable[[TargetObject], str]] = None
-    cluster_contour_color: RGB = (27, 94, 32)
-    cluster_contour_width: float = 2.0
-    cluster_contour_dash_px: float = 7.0
-    cluster_contour_gap_px: float = 5.0
+    cluster_contour_color: RGB = (0, 230, 120)
+    cluster_contour_width: float = 1.2
+    cluster_contour_alpha: int = 200
+    cluster_fill_alpha: int = 40
     cluster_contour_radius_px: float = 11.0
 
     def visual_key_for(self, target: TargetObject) -> str:
@@ -180,44 +180,30 @@ def build_cluster_contour_polygon(
     return pts.astype(np.float32)
 
 
-def _draw_dashed_polygon(
-    canvas: np.ndarray,
-    pts: np.ndarray,
-    color: RGB,
-    thickness: int,
-    dash_px: float,
-    gap_px: float,
-) -> None:
-    """Draw a closed polygon outline with alternating dash and gap segments."""
-    n = len(pts)
-    if n < 2:
+def _draw_cluster_hull(canvas: np.ndarray, poly: np.ndarray, style: OverlayStyle) -> None:
+    """Blend a faint fill and its thin outline over ``canvas``."""
+    pts = np.round(poly).astype(np.int32)
+    x, y, w, h = cv2.boundingRect(pts)
+    x0, y0 = max(0, x - 2), max(0, y - 2)
+    roi = canvas[y0 : y + h + 2, x0 : x + w + 2]
+    if roi.size == 0:
         return
-    dash = max(1.0, float(dash_px))
-    gap = max(1.0, float(gap_px))
-    drawing = True
-    remaining = dash
-    for i in range(n):
-        p0 = pts[i]
-        p1 = pts[(i + 1) % n]
-        dx = float(p1[0] - p0[0])
-        dy = float(p1[1] - p0[1])
-        seg_len = float(np.hypot(dx, dy))
-        if seg_len <= 1e-6:
-            continue
-        pos = 0.0
-        while pos < seg_len:
-            step = min(remaining, seg_len - pos)
-            if drawing:
-                t0 = pos / seg_len
-                t1 = (pos + step) / seg_len
-                a = (int(round(p0[0] + dx * t0)), int(round(p0[1] + dy * t0)))
-                b = (int(round(p0[0] + dx * t1)), int(round(p0[1] + dy * t1)))
-                cv2.line(canvas, a, b, color, thickness, cv2.LINE_AA)
-            pos += step
-            remaining -= step
-            if remaining <= 1e-6:
-                drawing = not drawing
-                remaining = dash if drawing else gap
+    local = pts - (x0, y0)
+    for alpha, fill in ((style.cluster_fill_alpha, True), (style.cluster_contour_alpha, False)):
+        layer = roi.copy()
+        if fill:
+            cv2.fillPoly(layer, [local], style.cluster_contour_color, cv2.LINE_AA)
+        else:
+            cv2.polylines(
+                layer,
+                [local],
+                True,
+                style.cluster_contour_color,
+                _px(style.cluster_contour_width),
+                cv2.LINE_AA,
+            )
+        weight = alpha / 255.0
+        cv2.addWeighted(layer, weight, roi, 1.0 - weight, 0.0, dst=roi)
 
 
 def render_overlay(
@@ -247,14 +233,7 @@ def render_overlay(
                 group, radius_px=style.cluster_contour_radius_px
             )
             if poly is not None:
-                _draw_dashed_polygon(
-                    canvas,
-                    poly,
-                    style.cluster_contour_color,
-                    _px(style.cluster_contour_width),
-                    style.cluster_contour_dash_px,
-                    style.cluster_contour_gap_px,
-                )
+                _draw_cluster_hull(canvas, poly, style)
 
     # 1. Draw connection lines from resolved unit centroids (or targets) to their host.
     if show_links:

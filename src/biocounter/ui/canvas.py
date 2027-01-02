@@ -60,7 +60,12 @@ _HANDLE_HIT_PX = 9.0
 _EDGE_HIT_IMAGE_PX = 9.0
 _CONTOUR_HALO_IMAGE_PX = 5.0
 _PARASITE_HALO_IMAGE_PX = 4.0
-_DEFAULT_LINK_ALPHA = 190
+_DEFAULT_LINK_ALPHA = 110
+_SELECTED_LINK_COLOR = (255, 220, 0)
+_SELECTED_LINK_COLOR = (255, 220, 0)
+_SELECTED_LINK_WIDTH = 1.6
+# Mark outlines keep a constant on-screen width so zooming never covers a mark.
+_PARASITE_MAX_WIDTH = 1.6
 _DEFAULT_NUCLEUS_UNINFECTED_ALPHA = 200
 _DEFAULT_NUCLEUS_INFECTED_ALPHA = 240
 _DEFAULT_UNCERTAIN_RING_ALPHA = 230
@@ -309,6 +314,12 @@ def _pen_key(pen: QPen) -> tuple:
     )
 
 
+def _screen_pen(pen: QPen) -> QPen:
+    """Keep overlay strokes one width on screen, so zoom never thickens them."""
+    pen.setCosmetic(True)
+    return pen
+
+
 class _ReusingScene:
     """Scene stand-in for one overlay redraw.
 
@@ -335,6 +346,7 @@ class _ReusingScene:
         return item
 
     def addPolygon(self, points, pen: QPen):
+        pen = _screen_pen(pen)
         key = ("polygon", np.asarray(points, dtype=np.float64).tobytes(), _pen_key(pen))
         item = self._item(
             key,
@@ -346,6 +358,7 @@ class _ReusingScene:
         return item
 
     def addLine(self, x1: float, y1: float, x2: float, y2: float, pen: QPen):
+        pen = _screen_pen(pen)
         return self._item(
             ("line", x1, y1, x2, y2, _pen_key(pen)),
             lambda: self._scene.addLine(x1, y1, x2, y2, pen),
@@ -360,6 +373,7 @@ class _ReusingScene:
         pen: QPen,
         brush: Optional[QBrush] = None,
     ):
+        pen = _screen_pen(pen)
         fill = QBrush(Qt.NoBrush) if brush is None else brush
         return self._item(
             ("ellipse", x, y, w, h, _pen_key(pen), fill.style(), fill.color().rgba()),
@@ -1216,35 +1230,25 @@ class ContourCanvas(QGraphicsView):
             txt.setZValue(16)
             self._overlay_items.append(txt)
 
+        picks = {(kind, int(raw_id)) for kind, raw_id in self._lasso_selection}
+        if self._selection is not None:
+            picks.add((self._selection[0], int(self._selection[1])))
+        font_num = QFont("Sans", 9, QFont.Bold)
+
         if self._scope_allows("parasite"):
             state = getattr(result, "review_state", None)
             contour_fn = getattr(state, "cluster_contour_groups", None)
             cluster_groups = contour_fn(result) if contour_fn is not None else ()
             if cluster_groups:
                 style = self._overlay_style
-                c_width = max(1.0, float(style.cluster_contour_width))
                 cluster_pen = QPen(
-                    QColor(*style.cluster_contour_color),
-                    c_width,
+                    QColor(*style.cluster_contour_color, style.cluster_contour_alpha),
+                    style.cluster_contour_width,
                 )
-                cluster_pen.setCosmetic(True)
-                cluster_pen.setStyle(Qt.CustomDashLine)
-                cluster_pen.setDashPattern(
-                    [
-                        max(1.0, float(style.cluster_contour_dash_px)) / c_width,
-                        max(1.0, float(style.cluster_contour_gap_px)) / c_width,
-                    ]
+                cluster_fill = QBrush(
+                    QColor(*style.cluster_contour_color, style.cluster_fill_alpha)
                 )
-                selected_parasite_ids: set[int] = set()
-                if self._selection is not None and self._selection[0] == "parasite":
-                    selected_parasite_ids.add(int(self._selection[1]))
-                for kind, raw_id in self._lasso_selection:
-                    if kind == "parasite":
-                        selected_parasite_ids.add(int(raw_id))
-                highlight_width = max(c_width + 1.0, 2.5)
-                highlight_pen = QPen(self._select_color, highlight_width)
-                highlight_pen.setCosmetic(True)
-                highlight_pen.setStyle(Qt.DashLine)
+                highlight_pen = QPen(self._select_color, 2.5, Qt.DashLine)
                 for group in cluster_groups:
                     if len(group) < 2:
                         continue
@@ -1255,15 +1259,13 @@ class ContourCanvas(QGraphicsView):
                     if poly_pts is None:
                         continue
                     item = scene.addPolygon(poly_pts, cluster_pen)
-                    item.setBrush(QBrush(Qt.NoBrush))
+                    item.setBrush(cluster_fill)
                     item.setZValue(3)
                     item.setAcceptedMouseButtons(Qt.NoButton)
                     item.setFlag(QGraphicsItem.ItemIsSelectable, False)
                     item.setFlag(QGraphicsItem.ItemIsFocusable, False)
                     self._overlay_items.append(item)
-                    if selected_parasite_ids and any(
-                        int(p.id) in selected_parasite_ids for p in group
-                    ):
+                    if any(("parasite", int(p.id)) in picks for p in group):
                         hl_item = scene.addPolygon(poly_pts, highlight_pen)
                         hl_item.setBrush(QBrush(Qt.NoBrush))
                         hl_item.setZValue(4)
@@ -1279,11 +1281,9 @@ class ContourCanvas(QGraphicsView):
         ):
             style = self._overlay_style
             pen_link = QPen(QColor(*style.link_color, _DEFAULT_LINK_ALPHA), style.link_width)
-            pen_link.setCosmetic(True)
+            pen_link_selected = QPen(QColor(*_SELECTED_LINK_COLOR), 1.6)
             pen_link_subdued = QPen(QColor(135, 145, 155, 90), style.link_width)
-            pen_link_subdued.setCosmetic(True)
             pen_link_border = QPen(self._border_out_color, style.link_width, Qt.DashLine)
-            pen_link_border.setCosmetic(True)
             state = getattr(result, "review_state", None)
             anchor_fn = getattr(state, "cluster_link_anchors", None)
             if anchor_fn is not None:
@@ -1292,7 +1292,11 @@ class ContourCanvas(QGraphicsView):
                     if n is None:
                         continue
                     nid = int(n.id)
-                    if nid in discarded_nuclei or nid in self._excluded_nuclei:
+                    if ("nucleus", nid) in picks or any(
+                        ("parasite", int(m)) in picks for m in anchor.member_ids
+                    ):
+                        line_pen = pen_link_selected
+                    elif nid in discarded_nuclei or nid in self._excluded_nuclei:
                         line_pen = pen_link_subdued
                     elif _is_border_out(n):
                         line_pen = pen_link_border
@@ -2848,15 +2852,18 @@ class ContourCanvas(QGraphicsView):
             actions.append(
                 (
                     "review_radial_split_cluster",
-                    "Separar cúmulo",
+                    "Split cluster",
                     lambda: emit_group("split_cluster"),
                 )
             )
-        if self._scope_allows("parasite") and self._target_in_split_family(targets):
+        if self._group_split_applicable(targets) and (
+            sum(kind == "parasite" for kind, _ in targets) >= 2
+            or self._target_in_split_family(targets)
+        ):
             actions.append(
                 (
                     "review_radial_merge_clusters",
-                    "Unir subcúmulos",
+                    "Join cluster",
                     lambda: emit_group("merge_clusters"),
                 )
             )
@@ -3275,7 +3282,7 @@ class ContourCanvas(QGraphicsView):
                 actions.append(
                     (
                         "review_radial_split_cluster",
-                        "Separar cúmulo",
+                        "Split cluster",
                         lambda: emit_single("split_cluster"),
                     )
                 )
@@ -3283,7 +3290,7 @@ class ContourCanvas(QGraphicsView):
                 actions.append(
                     (
                         "review_radial_merge_clusters",
-                        "Unir subcúmulos",
+                        "Join cluster",
                         lambda: emit_single("merge_clusters"),
                     )
                 )

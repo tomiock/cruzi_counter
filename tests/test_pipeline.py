@@ -482,7 +482,7 @@ def test_gui_offscreen_smoke(tmp_path: Path):
         assert px_items and not px_items[0].pixmap().isNull()
         combined_key = px_items[0].pixmap().cacheKey()
         assert (
-            editor.cmb_channel.currentText() == "Combinado"
+            editor.cmb_channel.currentText() == "Combined"
             and canvas.scope == "combined"
         )
         assert np.array_equal(
