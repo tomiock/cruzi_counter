@@ -280,7 +280,8 @@ def detect_image_stages(
 
     channel_ids: list[str] = []
     for spec in stage_specs:
-        for channel_id in getattr(spec, "input_channels", ()):
+        present = [c for c in spec.context_channels if c in image_set.channels]
+        for channel_id in (*spec.input_channels, *present):
             if channel_id not in channel_ids:
                 channel_ids.append(channel_id)
     load_started = time.perf_counter()
@@ -310,7 +311,9 @@ def detect_image_stages(
             LoadedField(
                 image_set=image_set,
                 channels={
-                    cid: loaded[cid] for cid in spec.input_channels if cid in loaded
+                    cid: loaded[cid]
+                    for cid in (*spec.input_channels, *spec.context_channels)
+                    if cid in loaded
                 },
             )
             if spec.input_channels

@@ -93,9 +93,11 @@ class TcruziHostDetector:
             )
         gray = _grayscale(image)
         params = nuclei_params(config)
+        target = field.channels.get(resolve_channel_id(CHANNELS, "target"))
         hosts, labels, diagnostics = _segment_nuclei(
             gray,
             params,
+            parasite_image=None if target is None else _grayscale(target),
             return_diagnostics=True,
             stage_id=STAGE_ID,
         )

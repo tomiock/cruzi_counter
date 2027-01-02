@@ -89,6 +89,7 @@ STAGES: tuple[StageSpec, ...] = (
         "Host detection",
         "host_detector",
         input_channels=("ch1",),
+        context_channels=("ch2",),
         order=0,
     ),
     StageSpec(

@@ -108,6 +108,8 @@ class StageSpec:
     depends_on: tuple[str, ...] = ()
     input_channels: tuple[str, ...] = ()
     order: int = 0
+    # Read when present, but do not make the stage part of that channel's scope.
+    context_channels: tuple[str, ...] = ()
 
 
 class HostDetector(Protocol):
