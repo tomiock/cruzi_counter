@@ -105,7 +105,7 @@ def test_keys_act_on_the_whole_lasso_group(tmp_path) -> None:
         canvas._lasso_selection = group
         QTest.keyClick(canvas, Qt.Key_E)  # parasites cannot be excluded
         app.processEvents()
-        assert "group selection" in win.editor.status.currentMessage()
+        assert "unlocked nucleus" in win.editor.status.currentMessage()
 
         QTest.keyClick(canvas, Qt.Key_D)
         app.processEvents()

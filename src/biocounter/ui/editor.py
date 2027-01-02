@@ -1258,8 +1258,9 @@ class ReviewEditor(QWidget):
             and self.canvas.lasso_selection
             and not self.canvas.annotations_hidden
         ):
-            if not self.canvas.run_group_command(group_command):
-                self.status.showMessage("Action unavailable for a group selection.")
+            message = self.canvas.run_group_command(group_command)
+            if message:
+                self.status.showMessage(message)
             return
         if command.startswith("tool:"):
             self._set_tool(command.removeprefix("tool:"))

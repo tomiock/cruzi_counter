@@ -60,7 +60,7 @@ _HANDLE_HIT_PX = 9.0
 _EDGE_HIT_IMAGE_PX = 9.0
 _CONTOUR_HALO_IMAGE_PX = 5.0
 _PARASITE_HALO_IMAGE_PX = 4.0
-_DEFAULT_LINK_ALPHA = 110
+_DEFAULT_LINK_ALPHA = 110
 _SELECTED_LINK_COLOR = (255, 220, 0)
 _SELECTED_LINK_COLOR = (255, 220, 0)
 _SELECTED_LINK_WIDTH = 1.6
@@ -2590,62 +2590,65 @@ class ContourCanvas(QGraphicsView):
         self._update_cursor(view_pos)
         self.gesture_finished.emit()
 
-    def _group_parasite_kinds(
+    def _group_editable_parasites(
         self, targets: tuple[tuple[str, int], ...]
-    ) -> Optional[list[Optional[str]]]:
+    ) -> tuple[tuple[str, int], ...]:
         if not targets or not self._scope_allows("parasite"):
-            return None
-        kinds: list[Optional[str]] = []
+            return ()
+        eligible: list[tuple[str, int]] = []
         for kind, raw_id in targets:
             if kind != "parasite":
-                return None
+                continue
             pid = int(raw_id)
-            parasite = self._parasite_by_id.get(pid)
-            if parasite is None:
-                return None
+            if self._parasite_by_id.get(pid) is None:
+                continue
             if pid in self._discarded_parasites:
-                return None
+                continue
             if self._is_parasite_locked(pid):
-                return None
-            kinds.append(getattr(parasite, "kind", None))
-        return kinds
+                continue
+            eligible.append(("parasite", pid))
+        return tuple(eligible)
 
-    def _group_assign_applicable(self, targets: tuple[tuple[str, int], ...]) -> bool:
+    def _group_assign_targets(
+        self, targets: tuple[tuple[str, int], ...]
+    ) -> tuple[tuple[str, int], ...]:
         if not scope_is_combined(self._scope, self._ui_metadata):
-            return False
-        kinds = self._group_parasite_kinds(targets)
-        return kinds is not None and all(
-            self._is_assignable_kind(kind) for kind in kinds
+            return ()
+        return tuple(
+            target
+            for target in self._group_editable_parasites(targets)
+            if self._is_assignable_kind(
+                self._target_control_key(self._parasite_by_id[target[1]])
+            )
         )
 
-    def _group_unassign_applicable(
+    def _group_unassign_targets(
         self, targets: tuple[tuple[str, int], ...]
-    ) -> bool:
-        if not scope_is_combined(self._scope, self._ui_metadata):
-            return False
-        kinds = self._group_parasite_kinds(targets)
-        return kinds is not None and all(
-            kind == self._primary_class for kind in kinds
+    ) -> tuple[tuple[str, int], ...]:
+        return tuple(
+            target
+            for target in self._group_assign_targets(targets)
+            if self._target_control_key(self._parasite_by_id[target[1]])
+            == self._primary_class
         )
 
-    def _group_exclude_state(
+    def _group_exclude_spec(
         self, targets: tuple[tuple[str, int], ...]
-    ) -> Optional[bool]:
+    ) -> Optional[tuple[tuple[tuple[str, int], ...], bool]]:
         if not targets or not self._scope_allows("nucleus"):
             return None
-        statuses: list[bool] = []
-        for kind, raw_id in targets:
-            if kind != "nucleus":
-                return None
-            nid = int(raw_id)
-            if nid not in self._contours:
-                return None
-            if nid in self._discarded_nuclei or nid in self._locked_nuclei:
-                return None
-            statuses.append(nid in self._excluded_nuclei)
-        if not statuses or any(status != statuses[0] for status in statuses):
+        selected = tuple(
+            target
+            for target in targets
+            if int(target[1]) in self._contours
+            and self._armed_target_applicable("exclude", target)
+        )
+        if not selected:
             return None
-        return bool(statuses[0])
+        statuses = [int(raw_id) in self._excluded_nuclei for _, raw_id in selected]
+        if any(status != statuses[0] for status in statuses):
+            return None
+        return selected, bool(statuses[0])
 
     def _group_lock_spec(
         self, targets: tuple[tuple[str, int], ...]
@@ -2771,81 +2774,70 @@ class ContourCanvas(QGraphicsView):
                 return True
         return False
 
-    def _arm_group_host_pick(self) -> None:
-        if not self._lasso_selection:
+    def _arm_group_host_pick(
+        self, targets: tuple[tuple[str, int], ...]
+    ) -> None:
+        if not targets:
             return
-        self._lasso_host_targets = self._lasso_selection
+        self._lasso_host_targets = tuple(targets)
         self._set_hover_tooltip("")
         self._update_cursor()
 
     def _handle_lasso_host_click(self, view_pos: QPointF) -> None:
-        targets = self._lasso_host_targets
-        if not targets:
+        pending = self._lasso_host_targets
+        if not pending:
             return
-        if (
-            scope_is_combined(self._scope, self._ui_metadata)
-            and self._lasso_selection
-            and self._group_assign_applicable(targets)
-        ):
+        targets = self._group_assign_targets(pending)
+        if not targets:
+            self._lasso_host_targets = ()
+            self._update_cursor(view_pos)
+            return
+        if scope_is_combined(self._scope, self._ui_metadata):
             nid = self._nucleus_at(view_pos, skip_discarded=True)
             if nid is not None and int(nid) not in self._locked_nuclei:
                 self._lasso_host_targets = ()
-                self.batch_command_requested.emit(
-                    "assign", self._lasso_selection, int(nid)
-                )
+                self.batch_command_requested.emit("assign", targets, int(nid))
                 self._update_cursor(view_pos)
                 return
         # Miss or ineligible host: keep the group and keep asking for a host.
         self._update_cursor(view_pos)
-
-    def run_group_command(self, command: str) -> bool:
-        """Run a keyboard command on the lasso group, as its group radial would."""
-        targets = self._lasso_selection
-        applicable = {
-            "assign": self._group_assign_applicable,
-            "unassign": self._group_unassign_applicable,
-            "delete": self._group_delete_applicable,
-            "exclude": lambda group: self._group_exclude_state(group) is not None,
-            "discard": lambda group: self._group_discard_state(group) is not None,
-            "lock": lambda group: self._group_lock_spec(group) is not None,
-        }.get(command)
-        if applicable is None or not applicable(targets):
-            return False
-        self._on_radial_dismiss()
-        if command == "assign":
-            self._arm_group_host_pick()
-        else:
-            self._lasso_host_targets = ()
-            self.batch_command_requested.emit(command, targets, None)
-        return True
 
     def _open_group_radial(self, view_pos: QPointF) -> None:
         targets = tuple(self._lasso_selection)
         polygon = self._lasso_polygon
         if not targets and not polygon:
             return
+        self._lasso_host_targets = ()
         if self._radial is not None:
             self._destroy_radial()
         self._radial_origin_scene = self._scene_pos(view_pos)
         actions: list[tuple[str, str, Callable[[], None]]] = []
 
-        def emit_group(command: str, payload: object = None) -> None:
-            if not self._lasso_selection and not self._lasso_polygon:
+        def emit_group(
+            command: str,
+            payload: object = None,
+            selected: tuple[tuple[str, int], ...] = targets,
+        ) -> None:
+            if not selected and not self._lasso_polygon:
                 return
-            self.batch_command_requested.emit(
-                command, self._lasso_selection, payload
-            )
+            self.batch_command_requested.emit(command, selected, payload)
 
-        if self._group_assign_applicable(targets):
+        assign_targets = self._group_assign_targets(targets)
+        if assign_targets:
             actions.append(
-                ("review_radial_assign", "Assign", self._arm_group_host_pick)
+                (
+                    "review_radial_assign",
+                    "Assign",
+                    lambda: self._arm_group_host_pick(assign_targets),
+                )
             )
-        if self._group_unassign_applicable(targets):
+        unassign_targets = self._group_unassign_targets(targets)
+        if unassign_targets:
             actions.append(
                 (
                     "review_radial_unassign",
                     "Unassign",
-                    lambda: emit_group("unassign"),
+                    lambda: emit_group("unassign", selected=unassign_targets),
                 )
             )
         if self._group_split_applicable(targets):
@@ -2867,8 +2859,12 @@ class ContourCanvas(QGraphicsView):
                     lambda: emit_group("merge_clusters"),
                 )
             )
-        kinds = self._group_parasite_kinds(targets)
-        if kinds is not None:
+        parasite_targets = self._group_editable_parasites(targets)
+        if parasite_targets:
+            kinds = [
+                self._target_control_key(self._parasite_by_id[pid])
+                for _, pid in parasite_targets
+            ]
             for kind_key, text in self._group_kind_text.items():
                 if all(kind == kind_key for kind in kinds):
                     continue
@@ -2876,16 +2872,19 @@ class ContourCanvas(QGraphicsView):
                     (
                         f"review_radial_reclassify_{kind_key}",
                         f"Switch to {text}",
-                        lambda key=kind_key: emit_group(f"reclassify_{key}"),
+                        lambda key=kind_key: emit_group(
+                            f"reclassify_{key}", selected=parasite_targets
+                        ),
                     )
                 )
-        exclude_state = self._group_exclude_state(targets)
-        if exclude_state is not None:
+        exclude_spec = self._group_exclude_spec(targets)
+        if exclude_spec is not None:
+            exclude_targets, excluded = exclude_spec
             actions.append(
                 (
                     "review_radial_exclude",
-                    "Remove exclusion" if exclude_state else "Exclude",
-                    lambda: emit_group("exclude"),
+                    "Remove exclusion" if excluded else "Exclude",
+                    lambda: emit_group("exclude", selected=exclude_targets),
                 )
             )
         lock_spec = self._group_lock_spec(targets)
@@ -2951,6 +2950,64 @@ class ContourCanvas(QGraphicsView):
         )
         self._radial_click_pos = QPointF(view_pos)
         self._update_cursor()
+
+    def run_group_command(self, command: str) -> Optional[str]:
+        """Apply a keyboard action to the active lasso group, if any.
+
+        Returns a status message when nothing can be applied, or ``None`` after
+        arming Assign or emitting the filtered batch command.
+        """
+        targets = tuple(self._lasso_selection)
+        if not targets:
+            return None
+        if command == "assign":
+            chosen = self._group_assign_targets(targets)
+            if not chosen:
+                return "Select at least one unlocked parasite in Combined to assign."
+            if self._radial is not None:
+                self._on_radial_dismiss()
+            self._arm_group_host_pick(chosen)
+            return None
+        if command == "unassign":
+            selected = self._group_unassign_targets(targets)
+            if not selected:
+                return "Select at least one unlocked parasite in Combined to unassign."
+        elif command == "exclude":
+            spec = self._group_exclude_spec(targets)
+            if spec is None:
+                if not self._scope_allows("nucleus"):
+                    return (
+                        "Action unavailable in this channel. "
+                        "Use 1, 2 or 3 to switch."
+                    )
+                if not any(kind == "nucleus" for kind, _ in targets):
+                    return "Select at least one unlocked nucleus to exclude."
+                return "Group action omitted: selected marks are in mixed states."
+            selected, _excluded = spec
+        elif command == "discard":
+            if self._group_discard_state(targets) is None:
+                return (
+                    "Group action omitted: selected marks cannot be discarded "
+                    "or are in mixed states."
+                )
+            selected = targets
+        elif command == "lock":
+            if self._group_lock_spec(targets) is None:
+                return (
+                    "Group action omitted: selected marks cannot be locked "
+                    "or are in mixed states."
+                )
+            selected = targets
+        elif command == "delete":
+            if not self._group_delete_applicable(targets):
+                return "Delete only applies to added marks that are not locked."
+            selected = targets
+        else:
+            return None
+        if self._radial is not None:
+            self._on_radial_dismiss()
+        self.batch_command_requested.emit(command, selected, None)
+        return None
 
     def _destroy_radial(self) -> None:
         menu = self._radial
