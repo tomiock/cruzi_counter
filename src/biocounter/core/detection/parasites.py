@@ -12,6 +12,7 @@ from skimage.feature import peak_local_max
 from skimage.measure import regionprops
 from skimage.segmentation import watershed
 
+from ..geometry import region_solidity
 from ..models import Geometry, StageDiagnostics, TargetObject
 from .nuclei import estimate_background_and_illumination
 
@@ -151,14 +152,13 @@ def detect_targets(
         markers[r, c] = idx
 
     next_id = len(peaks) + 1
-    for cc_id in range(1, n_core_cc + 1):
-        m = core_cc == cc_id
-        if not np.any(markers[m]):
-            max_val = float(fg_smooth[m].max())
-            if max_val >= params.min_peak_intensity:
-                sub = np.where(m, fg_smooth, -1.0)
-                rm, cm = np.unravel_index(int(np.argmax(sub)), sub.shape)
-                markers[rm, cm] = next_id
+    marked = set(core_cc[markers > 0].tolist())
+    for cc_id, crop in enumerate(ndi.find_objects(core_cc), start=1):
+        if cc_id not in marked:
+            sub = np.where(core_cc[crop] == cc_id, fg_smooth[crop], -1.0)
+            rm, cm = np.unravel_index(int(np.argmax(sub)), sub.shape)
+            if float(sub[rm, cm]) >= params.min_peak_intensity:
+                markers[crop[0].start + rm, crop[1].start + cm] = next_id
                 next_id += 1
 
     if next_id == 1:
@@ -215,7 +215,7 @@ def detect_targets(
                             x=float(bx),
                             y=float(by),
                             area=int(brightest.area),
-                            solidity=float(tp.solidity),
+                            solidity=region_solidity(tp.image, tp.area),
                             peak_intensity=float(brightest.intensity_max),
                         ),
                         measurements={
@@ -244,7 +244,7 @@ def detect_targets(
                 major = float(cp.axis_major_length)
                 minor = max(float(cp.axis_minor_length), 1.0)
                 aspect = major / minor
-                solidity = float(cp.solidity)
+                solidity = region_solidity(cp.image, cp.area)
                 tail_len = major * 0.5
                 measurements = {
                     "tail_length": tail_len,
@@ -259,7 +259,7 @@ def detect_targets(
                 major = float(tp.axis_major_length)
                 minor = max(float(tp.axis_minor_length), 1.0)
                 aspect = major / minor
-                solidity = float(tp.solidity)
+                solidity = region_solidity(tp.image, tp.area)
                 coords = tp.coords
                 dists = np.hypot(coords[:, 0] - cy, coords[:, 1] - cx)
                 tail_len = float(dists.max()) if dists.size else 0.0

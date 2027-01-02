@@ -114,6 +114,62 @@ def _smooth_closed(pts: np.ndarray, sigma: float) -> np.ndarray:
     return np.stack([xsm, ysm], axis=1)
 
 
+def _hull_reach(rows: list[int], cols: list[int]) -> int:
+    """Sum, over every row spanned, of the last pixel column inside the right hull.
+
+    ``cols`` is the last pixel of each occupied row. The hull is that of each
+    pixel's four edge midpoints (scikit-image's definition), in doubled
+    coordinates so that every step is exact integer arithmetic.
+    """
+    ys: list[int] = []
+    xs: list[int] = []
+    for row, col in zip(rows, cols):
+        y, x = 2 * row, 2 * col
+        if ys and ys[-1] == y - 1:
+            xs[-1] = max(xs[-1], x)
+        else:
+            ys.append(y - 1)
+            xs.append(x)
+        ys += (y, y + 1)
+        xs += (x + 1, x)
+    hull: list[tuple[int, int]] = []
+    for y, x in zip(ys, xs):
+        while len(hull) >= 2:
+            (y0, x0), (y1, x1) = hull[-2], hull[-1]
+            if (x - x0) * (y1 - y0) < (x1 - x0) * (y - y0):
+                break
+            hull.pop()
+        hull.append((y, x))
+    total = 0
+    edge = 0
+    for y in range(2 * rows[0], 2 * rows[-1] + 1, 2):
+        while hull[edge + 1][0] < y:
+            edge += 1
+        (y0, x0), (y1, x1) = hull[edge], hull[edge + 1]
+        total += (x0 * (y1 - y0) + (x1 - x0) * (y - y0)) // (2 * (y1 - y0))
+    return total
+
+
+def region_solidity(mask: np.ndarray, area: float) -> float:
+    """``regionprops`` solidity of a non-empty 2-D region crop, without Qhull.
+
+    Same value as scikit-image (``area / convex hull pixels``), which rasterises
+    a Qhull hull per region and dominates detection time.
+    """
+    rows = np.flatnonzero(mask.any(axis=1))
+    first = mask[rows].argmax(axis=1)
+    last = mask.shape[1] - 1 - mask[rows, ::-1].argmax(axis=1)
+    row_list = rows.tolist()
+    hull_area = (
+        _hull_reach(row_list, last.tolist())
+        + _hull_reach(row_list, (-first).tolist())
+        + row_list[-1]
+        - row_list[0]
+        + 1
+    )
+    return float(area) / hull_area
+
+
 def _dedupe_close(pts: np.ndarray, tol: float = 1e-6) -> np.ndarray:
     if len(pts) < 4:
         return pts.copy()

@@ -13,6 +13,7 @@ from skimage.feature import peak_local_max
 from skimage.measure import regionprops
 from skimage.segmentation import watershed
 
+from ..geometry import region_solidity
 from ..models import Geometry, HostObject, StageDiagnostics
 
 
@@ -141,12 +142,12 @@ def segment_nuclei(
         for idx, (r, c) in enumerate(coords, start=1):
             markers[r, c] = idx
         next_id = len(coords) + 1
-        for cc_id in range(1, n_cc + 1):
-            cc_mask = cc_labels == cc_id
-            if not np.any(markers[cc_mask]):
-                sub_dist = np.where(cc_mask, dist, -1.0)
+        marked = set(cc_labels[coords[:, 0], coords[:, 1]].tolist())
+        for cc_id, crop in enumerate(ndi.find_objects(cc_labels), start=1):
+            if cc_id not in marked:
+                sub_dist = np.where(cc_labels[crop] == cc_id, dist[crop], -1.0)
                 r_max, c_max = np.unravel_index(int(np.argmax(sub_dist)), sub_dist.shape)
-                markers[r_max, c_max] = next_id
+                markers[crop[0].start + r_max, crop[1].start + c_max] = next_id
                 next_id += 1
         raw_labels = watershed(-dist_smooth, markers, mask=binary)
     else:
@@ -169,24 +170,25 @@ def segment_nuclei(
             or max_c > w - margin
         )
         if params.exclude_border and touches_border and area >= tiny_noise_area:
-            clean_labels[raw_labels == p.label] = -1
+            clean_labels[p.slice][p.image] = -1
             counts["n_border_owned"] = counts.get("n_border_owned", 0) + 1
             continue
         if area < params.min_area or area > params.max_area:
             counts["n_out_of_range"] = counts.get("n_out_of_range", 0) + 1
             continue
-        if float(p.solidity) < params.min_solidity:
+        solidity = region_solidity(p.image, p.area)
+        if solidity < params.min_solidity:
             counts["n_low_solidity"] = counts.get("n_low_solidity", 0) + 1
             continue
-        valid_props.append((p, touches_border))
+        valid_props.append((p, touches_border, solidity))
 
     valid_props.sort(key=lambda item: (int(item[0].centroid[0] // 80), item[0].centroid[1]))
     counts["n_selected"] = int(len(valid_props))
 
-    for new_id, (p, touches_border) in enumerate(valid_props, start=1):
+    for new_id, (p, touches_border, solidity) in enumerate(valid_props, start=1):
         cy, cx = p.centroid
         equiv_r = float(np.sqrt(p.area / np.pi))
-        clean_labels[raw_labels == p.label] = new_id
+        clean_labels[p.slice][p.image] = new_id
         detections.append(
             HostObject(
                 id=new_id,
@@ -194,7 +196,7 @@ def segment_nuclei(
                     x=float(cx),
                     y=float(cy),
                     area=int(p.area),
-                    solidity=float(p.solidity),
+                    solidity=solidity,
                     equiv_radius=equiv_r,
                     mean_intensity=float(p.intensity_mean),
                 ),
@@ -228,7 +230,8 @@ def extract_border_nuclei(
     for p in regionprops(cc_labels):
         if int(p.area) < params.border_blocker_min_area:
             continue
-        if float(p.solidity) < params.min_solidity:
+        solidity = region_solidity(p.image, p.area)
+        if solidity < params.min_solidity:
             continue
         idx = len(blockers) + 1
         cy, cx = p.centroid
@@ -239,7 +242,7 @@ def extract_border_nuclei(
                     x=float(cx),
                     y=float(cy),
                     area=int(p.area),
-                    solidity=float(p.solidity),
+                    solidity=solidity,
                     equiv_radius=float(
                         min(np.sqrt(p.area / np.pi), params.border_blocker_max_radius)
                     ),
@@ -250,5 +253,5 @@ def extract_border_nuclei(
                 border_state="out",
             )
         )
-        assoc_labels[cc_labels == p.label] = -idx
+        assoc_labels[p.slice][p.image] = -idx
     return (blockers, assoc_labels) if return_label_map else blockers
